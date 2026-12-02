@@ -19505,10 +19505,19 @@ async function penaltyCronJob() {
     // later stalls in transit is a different (real-world logistics) problem,
     // not a fake dispatch — it has real scan history, just not recent
     // progress. Only a totally silent AWB counts here.
+    //
+    // Excludes courier 'Other' — those AWBs were booked outside ShipSagar
+    // (e.g. Shipmozo), so ShipSagar has no record of them and never will;
+    // empty tracking_history there proves nothing about real pickup, it's
+    // just the wrong tracking source. Confirmed live: order #4218/SICOS was
+    // wrongly marked 'stuck' and penalized this way while genuinely in
+    // transit on Shipmozo, the whole time showing zero ShipSagar scans by
+    // design, not by failure.
     const fakeDispatchCandidates = await mdb.collection('order_vendor_stage').find(
       {
         stage: { $in: ['ready', 'pickup'] },
         dispatched_at: { $gt: 0 },
+        courier: { $ne: 'Other' },
         $or: [{ tracking_history: { $exists: false } }, { tracking_history: { $size: 0 } }],
       },
       { projection: { _id: 0 } }
