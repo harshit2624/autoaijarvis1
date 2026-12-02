@@ -7967,7 +7967,7 @@
     };
 
     const removeRow = async (row) => {
-      if (!confirm(`Remove order ${row.order_name||row.shopify_order_id} from this invoice? It'll be free to be picked up by a future settlement for this vendor.`)) return;
+      if (!confirm(`Remove order ${row.order_name||row.shopify_order_id} from this invoice's totals? It'll stay listed below so you can include it back any time.`)) return;
       setRowBusy(row.id); setRowMsg(null);
       try {
         const r = await fetch(`${API}/admin/settlements/${init.id}/orders/${row.id}`, {
@@ -7977,7 +7977,22 @@
         if (!r.ok) throw new Error(d.error);
         setLiveTotals(d.totals);
         loadOrderRows();
-        setRowMsg({ type:'success', text:`Removed ${row.order_name||row.shopify_order_id} — invoice totals recalculated.` });
+        setRowMsg({ type:'success', text:`Removed ${row.order_name||row.shopify_order_id} from totals — invoice recalculated.` });
+      } catch(e) { setRowMsg({ type:'error', text: e.message }); }
+      setRowBusy(null);
+    };
+
+    const includeRow = async (row) => {
+      setRowBusy(row.id); setRowMsg(null);
+      try {
+        const r = await fetch(`${API}/admin/settlements/${init.id}/orders/${row.id}/include`, {
+          method: 'PUT', headers: { Authorization:`Bearer ${token}` },
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setLiveTotals(d.totals);
+        loadOrderRows();
+        setRowMsg({ type:'success', text:`Included ${row.order_name||row.shopify_order_id} back — invoice recalculated.` });
       } catch(e) { setRowMsg({ type:'error', text: e.message }); }
       setRowBusy(null);
     };
@@ -8078,47 +8093,70 @@
             </div>
 
             {/* Section: Per-order lines — edit or remove a single order without regenerating the whole invoice */}
-            <div style={{fontSize:10,fontWeight:700,color:'var(--text-muted)',letterSpacing:1,textTransform:'uppercase',marginBottom:8}}>Order Lines ({orderRows?.length ?? init.total_orders})</div>
-            <div style={{border:'1px solid var(--border)',borderRadius:8,marginBottom:16,overflow:'hidden'}}>
-              {rowMsg && <div className={`alert alert-${rowMsg.type}`} style={{margin:10,marginBottom:0}}>{rowMsg.type==='success'?'✓':'⚠'} {rowMsg.text}</div>}
-              {orderRows === null && <div style={{padding:14,fontSize:11,color:'var(--text-muted)',textAlign:'center'}}>Loading order lines…</div>}
-              {orderRows?.length === 0 && <div style={{padding:14,fontSize:11,color:'var(--text-muted)',textAlign:'center'}}>No order lines left on this invoice.</div>}
-              {orderRows?.map(row => (
-                <div key={row.id} style={{padding:10,borderBottom:'1px solid var(--border)',fontSize:11}}>
-                  {editingRowId === row.id ? (
-                    <div>
-                      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}}>
-                        <strong>#{row.order_name || row.shopify_order_id}</strong>
-                        <span style={{fontSize:9,color:'var(--text-muted)'}}>{row.payment_type}</span>
-                      </div>
-                      <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:8,marginBottom:8}}>
-                        <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Shipping (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.shipping_charge} onChange={e=>setRowEdit({...rowEdit, shipping_charge:e.target.value})}/></div>
-                        <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Discount (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.discount_amount} onChange={e=>setRowEdit({...rowEdit, discount_amount:e.target.value})}/></div>
-                        <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Advance paid (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.advance_paid} onChange={e=>setRowEdit({...rowEdit, advance_paid:e.target.value})}/></div>
-                        <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Commission (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.commission} onChange={e=>setRowEdit({...rowEdit, commission:e.target.value})}/></div>
-                        <div><label style={{fontSize:9,color:'var(--text-muted)'}}>GST (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.gst} onChange={e=>setRowEdit({...rowEdit, gst:e.target.value})}/></div>
-                        <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Net (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.net} onChange={e=>setRowEdit({...rowEdit, net:e.target.value})}/></div>
-                      </div>
-                      <div style={{display:'flex',gap:8,justifyContent:'flex-end'}}>
-                        <button className="btn btn-ghost" style={{fontSize:10,padding:'4px 10px'}} onClick={()=>setEditingRowId(null)} disabled={rowBusy===row.id}>Cancel</button>
-                        <button className="btn btn-indigo" style={{fontSize:10,padding:'4px 10px'}} onClick={()=>saveRow(row.id)} disabled={rowBusy===row.id}>{rowBusy===row.id?'Saving…':'✓ Save line'}</button>
-                      </div>
+            {(()=>{
+              const activeRows  = (orderRows||[]).filter(r=>!r.removed);
+              const removedRows = (orderRows||[]).filter(r=>r.removed);
+              return (
+              <>
+                <div style={{fontSize:10,fontWeight:700,color:'var(--text-muted)',letterSpacing:1,textTransform:'uppercase',marginBottom:8}}>Order Lines ({orderRows?.length ?? init.total_orders})</div>
+                <div style={{border:'1px solid var(--border)',borderRadius:8,marginBottom:16,overflow:'hidden'}}>
+                  {rowMsg && <div className={`alert alert-${rowMsg.type}`} style={{margin:10,marginBottom:0}}>{rowMsg.type==='success'?'✓':'⚠'} {rowMsg.text}</div>}
+                  {orderRows === null && <div style={{padding:14,fontSize:11,color:'var(--text-muted)',textAlign:'center'}}>Loading order lines…</div>}
+                  {orderRows?.length === 0 && <div style={{padding:14,fontSize:11,color:'var(--text-muted)',textAlign:'center'}}>No order lines on this invoice.</div>}
+                  {activeRows.map(row => (
+                    <div key={row.id} style={{padding:10,borderBottom:'1px solid var(--border)',fontSize:11}}>
+                      {editingRowId === row.id ? (
+                        <div>
+                          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}}>
+                            <strong>#{row.order_name || row.shopify_order_id}</strong>
+                            <span style={{fontSize:9,color:'var(--text-muted)'}}>{row.payment_type}</span>
+                          </div>
+                          <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:8,marginBottom:8}}>
+                            <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Shipping (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.shipping_charge} onChange={e=>setRowEdit({...rowEdit, shipping_charge:e.target.value})}/></div>
+                            <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Discount (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.discount_amount} onChange={e=>setRowEdit({...rowEdit, discount_amount:e.target.value})}/></div>
+                            <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Advance paid (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.advance_paid} onChange={e=>setRowEdit({...rowEdit, advance_paid:e.target.value})}/></div>
+                            <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Commission (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.commission} onChange={e=>setRowEdit({...rowEdit, commission:e.target.value})}/></div>
+                            <div><label style={{fontSize:9,color:'var(--text-muted)'}}>GST (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.gst} onChange={e=>setRowEdit({...rowEdit, gst:e.target.value})}/></div>
+                            <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Net (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.net} onChange={e=>setRowEdit({...rowEdit, net:e.target.value})}/></div>
+                          </div>
+                          <div style={{display:'flex',gap:8,justifyContent:'flex-end'}}>
+                            <button className="btn btn-ghost" style={{fontSize:10,padding:'4px 10px'}} onClick={()=>setEditingRowId(null)} disabled={rowBusy===row.id}>Cancel</button>
+                            <button className="btn btn-indigo" style={{fontSize:10,padding:'4px 10px'}} onClick={()=>saveRow(row.id)} disabled={rowBusy===row.id}>{rowBusy===row.id?'Saving…':'✓ Save line'}</button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:10}}>
+                          <div>
+                            <strong>#{row.order_name || row.shopify_order_id}</strong>
+                            <span style={{color:'var(--text-muted)',marginLeft:8}}>{row.payment_type} · rev {fmtCur(row.my_revenue)} · comm {fmtCur(row.commission)} · gst {fmtCur(row.gst)} · net {fmtCur(row.net)}{row.manually_edited && <span style={{color:'var(--yellow)',marginLeft:6}}>(edited)</span>}</span>
+                          </div>
+                          <div style={{display:'flex',gap:6,flexShrink:0}}>
+                            <button className="btn btn-ghost" style={{fontSize:10,padding:'3px 9px'}} onClick={()=>startEditRow(row)} disabled={rowBusy===row.id}>Edit</button>
+                            <button className="btn btn-ghost" style={{fontSize:10,padding:'3px 9px',color:'var(--red)'}} onClick={()=>removeRow(row)} disabled={rowBusy===row.id}>{rowBusy===row.id?'Removing…':'Remove'}</button>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  ) : (
-                    <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:10}}>
-                      <div>
-                        <strong>#{row.order_name || row.shopify_order_id}</strong>
-                        <span style={{color:'var(--text-muted)',marginLeft:8}}>{row.payment_type} · rev {fmtCur(row.my_revenue)} · comm {fmtCur(row.commission)} · gst {fmtCur(row.gst)} · net {fmtCur(row.net)}{row.manually_edited && <span style={{color:'var(--yellow)',marginLeft:6}}>(edited)</span>}</span>
-                      </div>
-                      <div style={{display:'flex',gap:6,flexShrink:0}}>
-                        <button className="btn btn-ghost" style={{fontSize:10,padding:'3px 9px'}} onClick={()=>startEditRow(row)} disabled={rowBusy===row.id}>Edit</button>
-                        <button className="btn btn-ghost" style={{fontSize:10,padding:'3px 9px',color:'var(--red)'}} onClick={()=>removeRow(row)} disabled={rowBusy===row.id}>{rowBusy===row.id?'Removing…':'Remove'}</button>
-                      </div>
-                    </div>
-                  )}
+                  ))}
                 </div>
-              ))}
-            </div>
+
+                {removedRows.length > 0 && (
+                  <div style={{border:'1px solid rgba(239,68,68,0.25)',borderRadius:8,marginBottom:16,overflow:'hidden'}}>
+                    <div style={{padding:'8px 10px',fontSize:10,fontWeight:700,color:'var(--red)',letterSpacing:1,textTransform:'uppercase',background:'rgba(239,68,68,0.06)'}}>Removed from this invoice ({removedRows.length})</div>
+                    {removedRows.map(row => (
+                      <div key={row.id} style={{padding:10,borderTop:'1px solid rgba(239,68,68,0.15)',fontSize:11,display:'flex',justifyContent:'space-between',alignItems:'center',gap:10,opacity:0.7}}>
+                        <div>
+                          <strong>#{row.order_name || row.shopify_order_id}</strong>
+                          <span style={{color:'var(--text-muted)',marginLeft:8}}>{row.payment_type} · rev {fmtCur(row.my_revenue)} · comm {fmtCur(row.commission)} · gst {fmtCur(row.gst)} · net {fmtCur(row.net)}</span>
+                        </div>
+                        <button className="btn btn-ghost" style={{fontSize:10,padding:'3px 9px',color:'var(--green)',flexShrink:0}} onClick={()=>includeRow(row)} disabled={rowBusy===row.id}>{rowBusy===row.id?'Including…':'+ Include'}</button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+              );
+            })()}
 
             {/* Section: Commission recalculation */}
             <div style={{fontSize:10,fontWeight:700,color:'var(--text-muted)',letterSpacing:1,textTransform:'uppercase',marginBottom:8}}>Commission Settings</div>

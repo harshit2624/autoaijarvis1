@@ -10432,7 +10432,8 @@ app.get("/admin/settlements/:id", adminAuth, async (req, res) => {
 // edit or removal so the invoice total never needs a full regenerate.
 async function recomputeSettlementTotals(sid) {
   const s = await mdb.collection('settlements').findOne({ id: sid });
-  const orders = await mdb.collection('settlement_orders').find({ settlement_id: sid }).toArray();
+  const allOrders = await mdb.collection('settlement_orders').find({ settlement_id: sid }).toArray();
+  const orders = allOrders.filter(o => !o.removed); // excluded rows stay on the invoice (visible, re-includable) but don't count
   const commission   = parseFloat(orders.reduce((sum, o) => sum + (o.commission || 0), 0).toFixed(2));
   const gst           = parseFloat(orders.reduce((sum, o) => sum + (o.gst || 0), 0).toFixed(2));
   const grossRevenue  = parseFloat(orders.reduce((sum, o) => sum + (o.my_revenue || 0), 0).toFixed(2));
@@ -10491,10 +10492,11 @@ app.put("/admin/settlements/:id/orders/:rowId", adminAuth, async (req, res) => {
 });
 
 // ── DELETE /admin/settlements/:id/orders/:rowId ──────────────────────────
-// Remove a single order from an invoice's calculation entirely, without
-// deleting or regenerating the rest of the invoice. The order is freed up
-// for a future settlement to pick it back up (settlement generation only
-// skips orders still present in settlement_orders).
+// Soft-remove a single order from an invoice's calculation — it stops
+// counting toward the invoice's totals but stays visible on it (flagged
+// `removed: true`) so it can be included back without regenerating the
+// invoice. The row still blocks a future settlement from re-picking up
+// this order while it sits here removed-but-present.
 app.delete("/admin/settlements/:id/orders/:rowId", adminAuth, async (req, res) => {
   try {
     const sid = parseInt(req.params.id);
@@ -10502,13 +10504,33 @@ app.delete("/admin/settlements/:id/orders/:rowId", adminAuth, async (req, res) =
     const row = await mdb.collection('settlement_orders').findOne({ id: rowId, settlement_id: sid });
     if (!row) return res.status(404).json({ error: "Order not found on this invoice." });
 
-    await mdb.collection('settlement_orders').deleteOne({ id: rowId });
+    await mdb.collection('settlement_orders').updateOne({ id: rowId }, { $set: { removed: true } });
     const totals = await recomputeSettlementTotals(sid);
     auditLog("admin", "settlement_order_removed", String(rowId), { settlement_id: sid, shopify_order_id: row.shopify_order_id, order_name: row.order_name });
     res.json({ success: true, totals });
   } catch (e) {
     console.error("settlement order remove error:", e);
     res.status(500).json({ error: "Failed to remove order." });
+  }
+});
+
+// ── PUT /admin/settlements/:id/orders/:rowId/include ─────────────────────
+// Re-include a previously soft-removed order back into the invoice's
+// calculation (clears the `removed` flag) and recomputes totals.
+app.put("/admin/settlements/:id/orders/:rowId/include", adminAuth, async (req, res) => {
+  try {
+    const sid = parseInt(req.params.id);
+    const rowId = parseInt(req.params.rowId);
+    const row = await mdb.collection('settlement_orders').findOne({ id: rowId, settlement_id: sid });
+    if (!row) return res.status(404).json({ error: "Order not found on this invoice." });
+
+    await mdb.collection('settlement_orders').updateOne({ id: rowId }, { $set: { removed: false } });
+    const totals = await recomputeSettlementTotals(sid);
+    auditLog("admin", "settlement_order_included", String(rowId), { settlement_id: sid, shopify_order_id: row.shopify_order_id, order_name: row.order_name });
+    res.json({ success: true, totals });
+  } catch (e) {
+    console.error("settlement order include error:", e);
+    res.status(500).json({ error: "Failed to include order." });
   }
 });
 
