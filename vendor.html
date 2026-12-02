@@ -481,6 +481,26 @@
     .items-table tr:last-child td { border-bottom: none; }
     .item-done { opacity: 0.45; }
 
+    /* ── Invoice (printable settlement statement) — mirrors admin's InvoiceModal ── */
+    .invoice-wrap { background: #fff; color: #111; padding: 24px 26px; font-family: Arial, Helvetica, sans-serif; font-size: 10.5px; width: 100%; box-sizing: border-box; }
+    .inv-header { border-bottom: 2px solid #111; padding-bottom: 12px; margin-bottom: 14px; }
+    .inv-title  { font-size: 17px; font-weight: 800; letter-spacing: 1px; }
+    .inv-sub    { font-size: 9px; color: #666; letter-spacing: 1px; }
+    .inv-grid   { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 18px; margin-bottom: 14px; font-size: 10.5px; }
+    .inv-grid div { display: flex; flex-direction: column; gap: 2px; }
+    .inv-label  { font-size: 8px; letter-spacing: 1px; text-transform: uppercase; color: #888; }
+    .inv-val    { font-weight: 700; font-size: 11px; }
+    .inv-table  { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 9px; table-layout: fixed; }
+    .inv-table th { padding: 5px 5px; background: #f0f0f0; text-align: left; font-size: 7.5px; letter-spacing: 0.3px; text-transform: uppercase; border-bottom: 1px solid #ccc; }
+    .inv-table td { padding: 5px 5px; border-bottom: 1px solid #eee; word-break: break-word; }
+    .inv-summary { background: #f9f9f9; border: 1px solid #ddd; border-radius: 5px; padding: 10px 13px; font-size: 10px; }
+    .inv-row { display: flex; justify-content: space-between; padding: 3px 0; }
+    .inv-total { border-top: 2px solid #111; margin-top: 6px; padding-top: 6px; font-weight: 800; font-size: 12px; }
+    .inv-footer { margin-top: 18px; font-size: 9px; color: #888; border-top: 1px solid #ddd; padding-top: 10px; }
+    .inv-pay-box { margin-top: 12px; border: 1px solid #ddd; border-radius: 5px; overflow: hidden; }
+    .inv-pay-hdr { background: #f0f0f0; padding: 5px 10px; font-size: 7.5px; letter-spacing: 1px; text-transform: uppercase; color: #666; font-weight: 700; }
+    .inv-pay-row { display: flex; justify-content: space-between; padding: 4px 10px; border-top: 1px solid #eee; font-size: 10px; }
+
     /* ── Fulfill form ── */
     .fulfill-section { background: var(--bg-card2); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
     .fulfill-title { font-size: 10px; letter-spacing: 2px; text-transform: uppercase; color: var(--green); margin-bottom: 14px; }
@@ -2987,6 +3007,363 @@
   }
 
   /* ══════════════════════════════════
+     INVOICE MODAL — printable settlement statement, same layout/fields
+     as admin's downloadable invoice (InvoiceModal in admin.html), so a
+     vendor sees and can download the exact same statement admin does.
+  ══════════════════════════════════ */
+  function VendorInvoiceModal({ settlement, orders, croscrow={}, vendorProfile={}, onClose }) {
+    const s = settlement;
+    // net_payable already contains everything: commissions, GST, advance, shipping, penalty (all baked in at generation)
+    const displayNet = parseFloat((s.net_payable||0).toFixed(2));
+    const isCredit = displayNet < 0;
+
+    const prepaidOrders   = (orders||[]).filter(o => o.payment_type === 'prepaid');
+    const codOrders       = (orders||[]).filter(o => o.payment_type !== 'prepaid');
+    const ppDiscPct        = (s.prepaid_discount_pct ?? 10) / 100;
+    const prepaidDiscount = prepaidOrders.reduce((sum,o) => sum + (o.my_revenue||0)*ppDiscPct, 0);
+    // CROSCROW collects MRP - vendor's prepaid discount % from prepaid customer
+    const prepaidCollected = prepaidOrders.reduce((sum,o) => sum + ((o.my_revenue||0)*(1-ppDiscPct)), 0);
+    const taxableValue    = (s.gross_revenue||0) - prepaidDiscount;
+    // COD shipping from settlement_orders (stored at generation time from Shopify shipping_lines)
+    const totalCodShipping = (orders||[]).reduce((sum,o) => sum + (o.shipping_charge||0), 0);
+
+    const fileName = `${s.vendor_name.replace(/\s+/g,'-')}_${s.period_start}_${s.period_end}_${s.invoice_no}`;
+
+    const handlePrint = () => {
+      const invoiceEl = document.getElementById('vendor-invoice-print-content');
+      if (!invoiceEl) return;
+      const html = invoiceEl.innerHTML;
+      const win = window.open('', '_blank', 'width=900,height=700');
+      win.document.write(`<!DOCTYPE html><html><head><title>${fileName}</title>
+        <style>
+          * { box-sizing: border-box; margin: 0; padding: 0; }
+          body { background: #fff; font-family: Arial, Helvetica, sans-serif; font-size: 10.5px; color: #111; }
+          .invoice-wrap { padding: 24px 28px; width: 100%; }
+          .inv-header { border-bottom: 2px solid #111; padding-bottom: 12px; margin-bottom: 14px; }
+          .inv-title  { font-size: 17px; font-weight: 800; letter-spacing: 1px; }
+          .inv-sub    { font-size: 9px; color: #666; letter-spacing: 1px; }
+          .inv-grid   { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 18px; margin-bottom: 14px; }
+          .inv-grid > div { display: flex; flex-direction: column; gap: 2px; }
+          .inv-label  { font-size: 8px; letter-spacing: 1px; text-transform: uppercase; color: #888; }
+          .inv-val    { font-weight: 700; font-size: 11px; }
+          table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 8.5px; table-layout: fixed; }
+          th { padding: 4px 4px; background: #f0f0f0; text-align: left; font-size: 7px; letter-spacing: 0.3px; text-transform: uppercase; border-bottom: 1px solid #ccc; }
+          td { padding: 4px 4px; border-bottom: 1px solid #eee; word-break: break-word; }
+          .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+          .inv-summary { background: #f9f9f9; border: 1px solid #ddd; border-radius: 5px; padding: 10px 13px; font-size: 10px; }
+          .inv-row { display: flex; justify-content: space-between; padding: 3px 0; }
+          .inv-total { border-top: 2px solid #111; margin-top: 6px; padding-top: 6px; font-weight: 800; font-size: 12px; }
+          .inv-pay-box { border: 1px solid #ddd; border-radius: 5px; overflow: hidden; }
+          .inv-pay-hdr { background: #f0f0f0; padding: 5px 10px; font-size: 7.5px; letter-spacing: 1px; text-transform: uppercase; color: #666; font-weight: 700; }
+          .inv-pay-row { display: flex; justify-content: space-between; padding: 4px 10px; border-top: 1px solid #eee; font-size: 10px; }
+          .inv-footer { margin-top: 18px; font-size: 9px; color: #888; border-top: 1px solid #ddd; padding-top: 10px; }
+          .inv-notes  { margin-top: 14px; background: #f9f9f9; border: 1px solid #ddd; border-radius: 5px; padding: 10px; font-size: 10px; }
+          @page { margin: 10mm; size: A4; }
+        </style>
+      </head><body><div class="invoice-wrap">${html}</div></body></html>`);
+      win.document.close();
+      win.focus();
+      setTimeout(() => { win.print(); win.close(); }, 400);
+    };
+
+    return (
+      <div className="overlay" onClick={e=>e.target===e.currentTarget&&onClose()}>
+        <div className="modal" style={{maxWidth:820,width:'95vw'}}>
+          <div className="modal-header">
+            <div className="modal-title">Invoice — {s.invoice_no}</div>
+            <div style={{display:'flex',gap:8}}>
+              <button className="btn btn-ghost btn-sm" onClick={handlePrint}>⎙ Print / Save PDF</button>
+              <button className="modal-close" onClick={onClose}>✕</button>
+            </div>
+          </div>
+          <div className="modal-body" style={{padding:0,maxHeight:'80vh',overflowY:'auto'}}>
+            <div className="invoice-wrap" id="vendor-invoice-print-content">
+              {/* Header */}
+              <div className="inv-header">
+                <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start'}}>
+                  <div>
+                    <div className="inv-title">{croscrow.company_name||'CROSCROW'}</div>
+                    <div className="inv-sub">Marketplace · GST Compliant Invoice</div>
+                    {croscrow.website && <div style={{fontSize:9,color:'#888'}}>{croscrow.website}</div>}
+                  </div>
+                  <div style={{textAlign:'right'}}>
+                    <div style={{fontWeight:800,fontSize:13,letterSpacing:1}}>{isCredit ? 'CREDIT NOTE' : 'TAX INVOICE'}</div>
+                    <div style={{fontSize:10,color:'#666',marginTop:2}}>{s.invoice_no}</div>
+                    <div style={{fontSize:10,color:'#666'}}>{fmtDate(s.created_at)}</div>
+                  </div>
+                </div>
+              </div>
+
+              {/* From / To / Period / Status */}
+              <div className="inv-grid">
+                <div>
+                  <span className="inv-label">From (Marketplace)</span>
+                  <span className="inv-val">{croscrow.company_name||'CROSCROW Marketplace'}</span>
+                  {croscrow.address && <span style={{fontSize:9,color:'#666'}}>{croscrow.address}{croscrow.city?', '+croscrow.city:''}{croscrow.state?', '+croscrow.state:''} {croscrow.pincode||''}</span>}
+                  {croscrow.gst_no  && <span style={{fontSize:9,color:'#666'}}>GSTIN: {croscrow.gst_no}</span>}
+                  {croscrow.pan_no  && <span style={{fontSize:9,color:'#666'}}>PAN: {croscrow.pan_no}</span>}
+                  {croscrow.email   && <span style={{fontSize:9,color:'#666'}}>{croscrow.email}</span>}
+                </div>
+                <div>
+                  <span className="inv-label">To (Vendor)</span>
+                  <span className="inv-val">{s.vendor_name}</span>
+                  {vendorProfile.address && <span style={{fontSize:9,color:'#666'}}>{vendorProfile.address}{vendorProfile.city?', '+vendorProfile.city:''}{vendorProfile.state?', '+vendorProfile.state:''} {vendorProfile.pincode||''}</span>}
+                  {vendorProfile.gst_no  && <span style={{fontSize:9,color:'#666'}}>GSTIN: {vendorProfile.gst_no}</span>}
+                  {vendorProfile.pan_no  && <span style={{fontSize:9,color:'#666'}}>PAN: {vendorProfile.pan_no}</span>}
+                  {vendorProfile.email   && <span style={{fontSize:9,color:'#666'}}>{vendorProfile.email}</span>}
+                </div>
+                <div>
+                  <span className="inv-label">Settlement Period</span>
+                  <span className="inv-val">{fmtDate(s.period_start)} – {fmtDate(s.period_end)}</span>
+                  <span style={{fontSize:9,color:'#666'}}>{s.total_orders} orders</span>
+                </div>
+                <div>
+                  <span className="inv-label">Payment Status</span>
+                  <span className="inv-val" style={{color:s.status==='paid'?'#10b981':'#f59e0b'}}>{s.status.toUpperCase()}</span>
+                  {s.paid_at && <span style={{fontSize:9,color:'#666'}}>Paid: {fmtDate(s.paid_at)}</span>}
+                </div>
+              </div>
+
+              {/* Order table */}
+              <table className="inv-table">
+                <colgroup>
+                  <col style={{width:'3%'}}/><col style={{width:'10%'}}/><col style={{width:'8%'}}/>
+                  <col style={{width:'7%'}}/><col style={{width:'8%'}}/><col style={{width:'8%'}}/>
+                  <col style={{width:'5%'}}/><col style={{width:'8%'}}/><col style={{width:'7%'}}/>
+                  <col style={{width:'7%'}}/><col style={{width:'8%'}}/><col style={{width:'8%'}}/><col style={{width:'8%'}}/>
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>#</th><th>Order</th><th>MRP</th><th>Type</th>
+                    <th>Disc({s.prepaid_discount_pct??10}%)</th><th>Tax Base</th><th>Comm%</th>
+                    <th>Commission</th><th>GST 18%</th><th>Advance</th>
+                    <th>Prepaid Collected</th><th>Shipping(COD)</th><th>Net</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(orders||[]).map((o,i)=>{
+                    const isPrepaid = o.payment_type === 'prepaid';
+                    const disc  = isPrepaid ? (o.my_revenue||0)*ppDiscPct : 0;
+                    const base  = (o.my_revenue||0) - disc;
+                    const prepCollected = isPrepaid ? base : 0; // MRP - vendor's prepaid disc %
+                    const shipping = (!isPrepaid && (o.shipping_charge||0)>0) ? o.shipping_charge : 0;
+                    return (
+                      <tr key={i}>
+                        <td>{i+1}</td>
+                        <td style={{fontWeight:600}}>
+                          {o.order_name}
+                          {o.has_price_override && <span title="Price overridden by admin" style={{marginLeft:4,fontSize:8,padding:'1px 4px',borderRadius:3,background:'rgba(245,158,11,0.15)',color:'#f59e0b',fontWeight:700}}>✏ OVERRIDE</span>}
+                        </td>
+                        <td>₹{(o.my_revenue||0).toFixed(2)}</td>
+                        <td style={{textTransform:'uppercase',fontSize:8,color:isPrepaid?'#e67e22':'#666'}}>{o.payment_type}</td>
+                        <td style={{color:'#e67e22'}}>{isPrepaid?`−₹${disc.toFixed(2)}`:'—'}</td>
+                        <td style={{fontWeight:600}}>₹{base.toFixed(2)}</td>
+                        <td style={{color: o.has_product_rule?'#6366f1':'#666', fontWeight: o.has_product_rule?700:400, fontSize: o.has_product_rule?7.5:undefined}}>
+                          {o.has_product_rule ? (o.rule_label||'Custom') : `${o.commission_pct}%`}
+                        </td>
+                        <td>
+                          ₹{(o.commission||0).toFixed(2)}
+                          {(o.cod_discount_borne||0)>0 && <div style={{fontSize:7.5,color:'#10b981',fontWeight:600}}>−₹{o.cod_discount_borne.toFixed(2)} CC-borne</div>}
+                        </td>
+                        <td>₹{(o.gst||0).toFixed(2)}</td>
+                        <td style={{color:'#555'}}>{(o.advance_paid||0)>0?`₹${(o.advance_paid||0).toFixed(2)}`:'—'}</td>
+                        <td style={{color:'#10b981',fontWeight:600}}>{isPrepaid?`₹${prepCollected.toFixed(2)}`:'—'}</td>
+                        <td style={{color:'#3b82f6'}}>{shipping>0?`₹${shipping.toFixed(2)}`:'—'}</td>
+                        <td style={{fontWeight:700,color:o.net<0?'#10b981':'#ef4444'}}>
+                          {o.net<0?'−':''}₹{Math.abs(o.net||0).toFixed(2)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+
+              {/* Two column layout: summary + payment breakdown */}
+              <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:14,alignItems:'start'}}>
+                {/* Left: Financial summary */}
+                <div className="inv-summary">
+                  <div style={{fontSize:8,letterSpacing:1,textTransform:'uppercase',color:'#888',marginBottom:6,fontWeight:700}}>Commission Summary</div>
+
+                  {/* Gross revenue */}
+                  <div className="inv-row"><span>Gross Revenue (MRP)</span><span>₹{(s.gross_revenue||0).toFixed(2)}</span></div>
+                  {prepaidDiscount > 0 && <>
+                    <div className="inv-row" style={{color:'#e67e22'}}><span>Prepaid Discount ({s.prepaid_discount_pct??10}%)</span><span>−₹{prepaidDiscount.toFixed(2)}</span></div>
+                    <div className="inv-row" style={{fontWeight:600,borderTop:'1px solid #ddd',paddingTop:4,marginTop:2}}><span>Taxable Base</span><span>₹{taxableValue.toFixed(2)}</span></div>
+                  </>}
+                  {s.bear_cod_discount && (s.cod_discount_total||0) > 0 &&
+                    <div className="inv-row" style={{color:'#10b981'}}><span>COD Checkout Discount Borne by CROSCROW</span><span>−₹{s.cod_discount_total.toFixed(2)}</span></div>
+                  }
+
+                  {/* Per-rule commission breakdown */}
+                  {(()=>{
+                    const flatOrders    = (orders||[]).filter(o=>o.has_product_rule);
+                    const defaultOrders = (orders||[]).filter(o=>!o.has_product_rule);
+                    const flatComm    = flatOrders.reduce((s,o)=>s+(o.commission||0),0);
+                    const flatGst     = flatOrders.reduce((s,o)=>s+(o.gst||0),0);
+                    const flatRev     = flatOrders.reduce((s,o)=>s+(o.my_revenue||0),0);
+                    const defComm     = defaultOrders.reduce((s,o)=>s+(o.commission||0),0);
+                    const defGst      = defaultOrders.reduce((s,o)=>s+(o.gst||0),0);
+                    const defRev      = defaultOrders.reduce((s,o)=>s+(o.my_revenue||0),0);
+                    // Unique rule labels used
+                    const ruleSet = [...new Set(flatOrders.map(o=>o.rule_label||'Custom').filter(Boolean))];
+
+                    return (<>
+                      {flatOrders.length > 0 && (
+                        <div style={{background:'rgba(99,102,241,0.05)',border:'1px solid rgba(99,102,241,0.15)',borderRadius:4,padding:'6px 8px',margin:'6px 0'}}>
+                          <div style={{fontSize:8,fontWeight:700,color:'#6366f1',letterSpacing:0.5,marginBottom:4,textTransform:'uppercase'}}>
+                            ★ Custom Rate Orders ({flatOrders.length} order{flatOrders.length!==1?'s':''})
+                          </div>
+                          <div className="inv-row" style={{fontSize:9}}><span style={{color:'#555'}}>Revenue</span><span>₹{flatRev.toFixed(2)}</span></div>
+                          {ruleSet.map(label=>{
+                            const these = flatOrders.filter(o=>o.rule_label===label);
+                            const c = these.reduce((s,o)=>s+(o.commission||0),0);
+                            return (
+                              <div key={label} className="inv-row" style={{fontSize:9}}>
+                                <span style={{color:'#6366f1',fontWeight:600}}>{label} commission</span>
+                                <span>₹{c.toFixed(2)}</span>
+                              </div>
+                            );
+                          })}
+                          <div className="inv-row" style={{fontSize:9,borderTop:'1px dashed #ddd',paddingTop:3,marginTop:2}}>
+                            <span style={{color:'#555'}}>GST (18%) on above</span><span>₹{flatGst.toFixed(2)}</span>
+                          </div>
+                          <div className="inv-row" style={{fontSize:9,fontWeight:700}}>
+                            <span>Subtotal (custom)</span><span>₹{(flatComm+flatGst).toFixed(2)}</span>
+                          </div>
+                        </div>
+                      )}
+
+                      {defaultOrders.length > 0 && (
+                        <div style={{background:'rgba(0,0,0,0.02)',border:'1px solid #eee',borderRadius:4,padding:'6px 8px',margin:'6px 0'}}>
+                          <div style={{fontSize:8,fontWeight:700,color:'#555',letterSpacing:0.5,marginBottom:4,textTransform:'uppercase'}}>
+                            Standard {s.custom_commission_pct||defaultOrders[0]?.commission_pct||20}% Orders ({defaultOrders.length} order{defaultOrders.length!==1?'s':''})
+                          </div>
+                          <div className="inv-row" style={{fontSize:9}}><span style={{color:'#555'}}>Revenue</span><span>₹{defRev.toFixed(2)}</span></div>
+                          <div className="inv-row" style={{fontSize:9}}><span style={{color:'#555'}}>{s.custom_commission_pct||defaultOrders[0]?.commission_pct||20}% commission</span><span>₹{defComm.toFixed(2)}</span></div>
+                          <div className="inv-row" style={{fontSize:9,borderTop:'1px dashed #ddd',paddingTop:3,marginTop:2}}>
+                            <span style={{color:'#555'}}>GST (18%) on above</span><span>₹{defGst.toFixed(2)}</span>
+                          </div>
+                          <div className="inv-row" style={{fontSize:9,fontWeight:700}}>
+                            <span>Subtotal (standard)</span><span>₹{(defComm+defGst).toFixed(2)}</span>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="inv-row" style={{borderTop:'1px solid #ddd',paddingTop:4,marginTop:2,fontWeight:600}}>
+                        {(s.total_shipping||0)>0 && (()=>{
+                          const shipBase = parseFloat(((s.total_shipping||0)*100/118).toFixed(2));
+                          const shipGst  = parseFloat(((s.total_shipping||0)*18/118).toFixed(2));
+                          return (
+                            <div style={{background:'rgba(59,130,246,0.05)',border:'1px solid rgba(59,130,246,0.15)',borderRadius:4,padding:'6px 8px',margin:'4px 0'}}>
+                              <div style={{fontSize:8,fontWeight:700,color:'#3b82f6',letterSpacing:0.5,marginBottom:4,textTransform:'uppercase'}}>COD Shipping Recovery ({(s.total_shipping||0).toFixed(2)} collected, GST-inclusive)</div>
+                              <div className="inv-row" style={{fontSize:9}}><span style={{color:'#555'}}>Shipping base (excl. GST)</span><span>₹{shipBase.toFixed(2)}</span></div>
+                              <div className="inv-row" style={{fontSize:9}}><span style={{color:'#555'}}>GST on shipping (18%)</span><span>₹{shipGst.toFixed(2)}</span></div>
+                            </div>
+                          );
+                        })()}
+                        <div className="inv-row" style={{borderTop:'1px solid #ddd',paddingTop:4,marginTop:2,fontWeight:600}}>
+                          <span>Total Commission + GST</span>
+                          <span>₹{((s.commission||0)+(s.gst_amount||0)+(s.total_shipping||0)).toFixed(2)}</span>
+                        </div>
+                      </div>
+                    </>);
+                  })()}
+
+                  <div style={{borderTop:'1px solid #ddd',marginTop:4,paddingTop:6}}>
+                    {prepaidCollected>0 && <div className="inv-row" style={{color:'#10b981',fontWeight:600}}><span>Prepaid Collected by CROSCROW (MRP−{s.prepaid_discount_pct??10}%)</span><span>−₹{prepaidCollected.toFixed(2)}</span></div>}
+                    {(s.advance_total||0)>0 && <div className="inv-row" style={{color:'#555'}}><span>Advance Collected (COD partial)</span><span>−₹{(s.advance_total||0).toFixed(2)}</span></div>}
+                    {(s.penalty_deduction||0)>0 && <div className="inv-row" style={{color:'#ef4444',fontWeight:600}}><span>⚠ Penalty Deduction</span><span>+₹{(s.penalty_deduction).toFixed(2)}</span></div>}
+                    {(s.penalty_waiver_amount||0)>0 && <div className="inv-row" style={{color:'#10b981',fontWeight:600}}><span>✓ Penalty Waiver ({s.penalty_waiver_pct}% off)</span><span>−₹{(s.penalty_waiver_amount).toFixed(2)}</span></div>}
+                    {(s.extra_discount||0)>0 && <div className="inv-row" style={{color:'#555'}}><span>Extra Discount</span><span>−₹{(s.extra_discount).toFixed(2)}</span></div>}
+                    {(s.extra_advance||0)>0 && <div className="inv-row" style={{color:'#555'}}><span>Extra Advance</span><span>−₹{(s.extra_advance).toFixed(2)}</span></div>}
+                    {(s.shipping_adjustment||0)!==0 && <div className="inv-row"><span>Shipping Adj.</span><span>{s.shipping_adjustment>0?'+':'−'}₹{Math.abs(s.shipping_adjustment).toFixed(2)}</span></div>}
+                    {(s.rto_credit_total||0)>0 && <div className="inv-row" style={{color:'#3b82f6',fontWeight:600}}><span>✓ RTO Partial Payment Credited</span><span>−₹{(s.rto_credit_total).toFixed(2)}</span></div>}
+                    {(s.fee_credit_total||0)>0 && <div className="inv-row" style={{color:'#a855f7',fontWeight:600}}><span>✓ Return/Exchange Fee Credited</span><span>−₹{(s.fee_credit_total).toFixed(2)}</span></div>}
+                  </div>
+                  <div className="inv-row inv-total">
+                    <span>{isCredit ? '↑ CROSCROW Pays Vendor' : '↓ Vendor Pays CROSCROW'}</span>
+                    <span>₹{Math.abs(displayNet).toFixed(2)}</span>
+                  </div>
+                </div>
+
+                {/* Right: Payment collection breakdown */}
+                <div className="inv-pay-box">
+                  <div className="inv-pay-hdr">Payment Collection Breakdown</div>
+                  {prepaidCollected > 0 && (
+                    <div className="inv-pay-row">
+                      <span style={{color:'#888'}}>Prepaid Collected by CROSCROW (MRP − {s.prepaid_discount_pct??10}%)</span>
+                      <span style={{fontWeight:700,color:'#10b981'}}>₹{prepaidCollected.toFixed(2)}</span>
+                    </div>
+                  )}
+                  {(s.advance_total||0)>0 && (
+                    <div className="inv-pay-row">
+                      <span style={{color:'#888'}}>Advance / Partial COD Collected</span>
+                      <span style={{fontWeight:700,color:'#3b82f6'}}>₹{(s.advance_total||0).toFixed(2)}</span>
+                    </div>
+                  )}
+                  {codOrders.length>0 && (
+                    <div className="inv-pay-row">
+                      <span style={{color:'#888'}}>COD Orders Value (collect from customer)</span>
+                      <span style={{fontWeight:700,color:'#f59e0b'}}>
+                        ₹{codOrders.reduce((sum,o)=>sum+(o.my_revenue||0),0).toFixed(2)}
+                      </span>
+                    </div>
+                  )}
+                  {totalCodShipping > 0 && (
+                    <div className="inv-pay-row">
+                      <span style={{color:'#888'}}>COD Shipping Collected by Vendor → CROSCROW</span>
+                      <span style={{fontWeight:700,color:'#3b82f6'}}>₹{totalCodShipping.toFixed(2)}</span>
+                    </div>
+                  )}
+                  {(s.penalty_waiver_amount||0)>0 && (
+                    <div className="inv-pay-row">
+                      <span style={{color:'#10b981'}}>✓ Penalty Waiver ({s.penalty_waiver_pct}% off)</span>
+                      <span style={{fontWeight:700,color:'#10b981'}}>−₹{(s.penalty_waiver_amount).toFixed(2)}</span>
+                    </div>
+                  )}
+                  {(s.rto_credit_total||0)>0 && (
+                    <div className="inv-pay-row">
+                      <span style={{color:'#3b82f6'}}>✓ RTO Partial Payment Credited</span>
+                      <span style={{fontWeight:700,color:'#3b82f6'}}>−₹{(s.rto_credit_total).toFixed(2)}</span>
+                    </div>
+                  )}
+                  {(s.fee_credit_total||0)>0 && (
+                    <div className="inv-pay-row">
+                      <span style={{color:'#a855f7'}}>✓ Return/Exchange Fee Credited</span>
+                      <span style={{fontWeight:700,color:'#a855f7'}}>−₹{(s.fee_credit_total).toFixed(2)}</span>
+                    </div>
+                  )}
+                  <div className="inv-pay-row" style={{borderTop:'2px solid #ddd',fontWeight:700}}>
+                    <span>Net Settlement Amount</span>
+                    <span style={{color:isCredit?'#10b981':'#ef4444'}}>
+                      {isCredit?'CC pays ':'Vendor pays '}₹{Math.abs(displayNet).toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {s.invoice_notes && (
+                <div style={{marginTop:14,background:'#f9f9f9',border:'1px solid #ddd',borderRadius:5,padding:10,fontSize:10}}>
+                  <div style={{fontSize:8,letterSpacing:1,textTransform:'uppercase',color:'#888',marginBottom:3}}>Notes</div>
+                  <div>{s.invoice_notes}</div>
+                </div>
+              )}
+
+              <div className="inv-footer">
+                <div style={{display:'flex',justifyContent:'space-between'}}>
+                  <span>Computer-generated settlement statement · {s.invoice_no}</span>
+                  <span>{croscrow.email||'settlements@croscrow.com'}</span>
+                </div>
+                <div style={{marginTop:3}}>{croscrow.company_name||'CROSCROW Marketplace'} · All rights reserved · {fmtDate(s.created_at)}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  /* ══════════════════════════════════
      SETTLEMENTS VIEW
   ══════════════════════════════════ */
   function Settlements({ token }) {
@@ -3122,140 +3499,8 @@
           </div>
         )}
 
-        {/* Invoice detail modal */}
-        {detail && (
-          <div className="overlay" onClick={e=>e.target===e.currentTarget&&setDetail(null)}>
-            <div className="modal">
-              <div className="modal-header">
-                <div><div className="modal-title">{detail.settlement.invoice_no}</div><div style={{fontSize:10,color:'var(--text-muted)',marginTop:3}}>{fmtDate(detail.settlement.period_start)} – {fmtDate(detail.settlement.period_end)}</div></div>
-                <button className="modal-close" onClick={()=>setDetail(null)}>✕</button>
-              </div>
-              <div className="modal-body">
-                <div className="detail-grid">
-                  <div className="detail-box">
-                    <div className="detail-box-title">Summary</div>
-                    <div className="detail-row"><span className="dr-label">Total Orders</span><span className="dr-val">{detail.settlement.total_orders}</span></div>
-                    <div className="detail-row"><span className="dr-label">Gross Revenue (MRP)</span><span className="dr-val" style={{color:'var(--teal)'}}>{fmtCur(detail.settlement.gross_revenue)}</span></div>
-                    {(()=>{
-                      const ppPct   = detail.settlement.prepaid_discount_pct ?? 10;
-                      const prepDisc = (detail.orders||[]).reduce((s,o)=>o.payment_type==='prepaid'?s+(o.my_revenue||0)*(ppPct/100):s, 0);
-                      const taxable  = (detail.settlement.gross_revenue||0) - prepDisc;
-                      return prepDisc > 0 ? (<>
-                        <div className="detail-row"><span className="dr-label" style={{color:'var(--orange)'}}>Prepaid Discount ({ppPct}%)</span><span className="dr-val" style={{color:'var(--orange)'}}>−₹{prepDisc.toFixed(2)}</span></div>
-                        <div className="detail-row" style={{borderTop:'1px solid var(--border)',paddingTop:6,marginTop:2}}><span className="dr-label" style={{fontWeight:700}}>Taxable Base</span><span className="dr-val" style={{fontWeight:700}}>{fmtCur(taxable)}</span></div>
-                      </>) : null;
-                    })()}
-                    {(()=>{
-                      const flatOrders    = (detail.orders||[]).filter(o=>o.has_product_rule);
-                      const defaultOrders = (detail.orders||[]).filter(o=>!o.has_product_rule);
-                      const commPct = detail.settlement.custom_commission_pct||20;
-                      const ruleSet = [...new Set(flatOrders.map(o=>o.rule_label||'Custom').filter(Boolean))];
-                      return (<>
-                        {flatOrders.length>0 && (
-                          <div style={{background:'rgba(99,102,241,0.07)',border:'1px solid rgba(99,102,241,0.2)',borderRadius:6,padding:'7px 10px',margin:'6px 0'}}>
-                            <div style={{fontSize:9,fontWeight:700,color:'var(--indigo)',letterSpacing:0.5,marginBottom:5,textTransform:'uppercase'}}>★ Custom Rate Orders ({flatOrders.length})</div>
-                            <div className="detail-row" style={{padding:'2px 0'}}><span className="dr-label" style={{fontSize:10}}>Revenue (MRP)</span><span className="dr-val" style={{fontSize:10}}>₹{flatOrders.reduce((s,o)=>s+(o.my_revenue||0),0).toFixed(2)}</span></div>
-                            {ruleSet.map(label=>{
-                              const these = flatOrders.filter(o=>o.rule_label===label);
-                              return <div key={label} className="detail-row" style={{padding:'2px 0'}}>
-                                <span className="dr-label" style={{fontSize:10,color:'var(--indigo)'}}>{label}</span>
-                                <span className="dr-val" style={{fontSize:10,color:'var(--yellow)'}}>₹{these.reduce((s,o)=>s+(o.commission||0),0).toFixed(2)}</span>
-                              </div>;
-                            })}
-                            <div className="detail-row" style={{padding:'2px 0',borderTop:'1px dashed var(--border)',marginTop:3,paddingTop:4}}>
-                              <span className="dr-label" style={{fontSize:10}}>GST on above</span>
-                              <span className="dr-val" style={{fontSize:10,color:'var(--orange)'}}>₹{flatOrders.reduce((s,o)=>s+(o.gst||0),0).toFixed(2)}</span>
-                            </div>
-                          </div>
-                        )}
-                        {defaultOrders.length>0 && (
-                          <div style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'7px 10px',margin:'6px 0'}}>
-                            <div style={{fontSize:9,fontWeight:700,color:'var(--text-muted)',letterSpacing:0.5,marginBottom:5,textTransform:'uppercase'}}>Standard {commPct}% Orders ({defaultOrders.length})</div>
-                            <div className="detail-row" style={{padding:'2px 0'}}><span className="dr-label" style={{fontSize:10}}>Revenue (MRP)</span><span className="dr-val" style={{fontSize:10}}>₹{defaultOrders.reduce((s,o)=>s+(o.my_revenue||0),0).toFixed(2)}</span></div>
-                            <div className="detail-row" style={{padding:'2px 0'}}><span className="dr-label" style={{fontSize:10}}>{commPct}% commission</span><span className="dr-val" style={{fontSize:10,color:'var(--yellow)'}}>₹{defaultOrders.reduce((s,o)=>s+(o.commission||0),0).toFixed(2)}</span></div>
-                            <div className="detail-row" style={{padding:'2px 0',borderTop:'1px dashed var(--border)',marginTop:3,paddingTop:4}}>
-                              <span className="dr-label" style={{fontSize:10}}>GST on above</span>
-                              <span className="dr-val" style={{fontSize:10,color:'var(--orange)'}}>₹{defaultOrders.reduce((s,o)=>s+(o.gst||0),0).toFixed(2)}</span>
-                            </div>
-                          </div>
-                        )}
-                        <div className="detail-row" style={{borderTop:'1px solid var(--border)',paddingTop:6,marginTop:2}}>
-                          <span className="dr-label" style={{fontWeight:700}}>Total Commission + GST</span>
-                          <span className="dr-val" style={{color:'var(--yellow)',fontWeight:700}}>₹{((detail.settlement.commission||0)+(detail.settlement.gst_amount||0)+(detail.settlement.total_shipping||0)).toFixed(2)}</span>
-                        </div>
-                      </>);
-                    })()}
-                    <div className="detail-row"><span className="dr-label">GST (18%)</span><span className="dr-val" style={{color:'var(--orange)'}}>₹{(detail.settlement.gst_amount||0).toFixed(2)}</span></div>
-                    {(()=>{
-                      const ppPct2  = detail.settlement.prepaid_discount_pct ?? 10;
-                      const prepColl = (detail.orders||[]).filter(o=>o.payment_type==='prepaid').reduce((s,o)=>s+(o.my_revenue||0)*(1-ppPct2/100),0);
-                      return (<>
-                        <div style={{borderTop:'1px solid var(--border)',marginTop:4,paddingTop:6}}>
-                          {prepColl>0 && <div className="detail-row"><span className="dr-label" style={{color:'var(--green)',fontWeight:600}}>Prepaid Collected by CROSCROW (MRP−{ppPct2}%)</span><span className="dr-val" style={{color:'var(--green)',fontWeight:600}}>−₹{prepColl.toFixed(2)}</span></div>}
-                          {(detail.settlement.advance_total||0)>0 && <div className="detail-row"><span className="dr-label">Advance Collected (COD partial)</span><span className="dr-val">−₹{(detail.settlement.advance_total||0).toFixed(2)}</span></div>}
-                          {(detail.settlement.total_shipping||0)>0 && (()=>{
-                            const sh = detail.settlement.total_shipping||0;
-                            const shBase = parseFloat((sh*100/118).toFixed(2));
-                            const shGst  = parseFloat((sh*18/118).toFixed(2));
-                            return (<div style={{background:'rgba(99,102,241,0.07)',border:'1px solid rgba(99,102,241,0.2)',borderRadius:5,padding:'5px 8px',margin:'4px 0'}}>
-                              <div style={{fontSize:9,fontWeight:700,color:'var(--indigo)',marginBottom:3}}>COD Shipping Recovery (₹{sh.toFixed(2)} collected, GST-incl.)</div>
-                              <div className="detail-row" style={{padding:'1px 0'}}><span className="dr-label" style={{fontSize:10}}>Shipping base (excl. GST)</span><span className="dr-val" style={{fontSize:10}}>₹{shBase.toFixed(2)}</span></div>
-                              <div className="detail-row" style={{padding:'1px 0'}}><span className="dr-label" style={{fontSize:10}}>GST on shipping (18%)</span><span className="dr-val" style={{fontSize:10}}>₹{shGst.toFixed(2)}</span></div>
-                            </div>);
-                          })()}
-                          {(detail.settlement.penalty_deduction||0)>0 && <div className="detail-row"><span className="dr-label" style={{color:'var(--red)',fontWeight:600}}>⚠ Penalty Deduction</span><span className="dr-val" style={{color:'var(--red)',fontWeight:600}}>+₹{(detail.settlement.penalty_deduction||0).toFixed(2)}</span></div>}
-                          {(detail.settlement.extra_discount||0)>0 && <div className="detail-row"><span className="dr-label">Extra Discount</span><span className="dr-val" style={{color:'var(--green)'}}>−₹{detail.settlement.extra_discount.toFixed(2)}</span></div>}
-                          {(detail.settlement.extra_advance||0)>0 && <div className="detail-row"><span className="dr-label">Extra Advance</span><span className="dr-val" style={{color:'var(--green)'}}>−₹{detail.settlement.extra_advance.toFixed(2)}</span></div>}
-                          {(detail.settlement.shipping_adjustment||0)!==0 && <div className="detail-row"><span className="dr-label">Shipping Adj.</span><span className="dr-val" style={{color:'var(--yellow)'}}>₹{detail.settlement.shipping_adjustment.toFixed(2)}</span></div>}
-                        </div>
-                      </>);
-                    })()}
-                    <div className="detail-row" style={{borderTop:'1px solid var(--border)',paddingTop:8,marginTop:4}}>
-                      <span className="dr-label" style={{fontWeight:700}}>Net {detail.settlement.net_payable<0?'Receivable':'Payable'}</span>
-                      <span className="dr-val" style={{color:detail.settlement.net_payable<0?'var(--green)':'var(--red)',fontWeight:700,fontSize:14}}>₹{Math.abs(detail.settlement.net_payable||0).toFixed(2)}</span>
-                    </div>
-                  </div>
-                  <div className="detail-box">
-                    <div className="detail-box-title">Status</div>
-                    <div className="detail-row"><span className="dr-label">Invoice No</span><span className="dr-val" style={{fontSize:10}}>{detail.settlement.invoice_no}</span></div>
-                    <div className="detail-row"><span className="dr-label">Status</span><span className="dr-val"><span className={`badge b-${detail.settlement.status}`}><span className="bdot"/>{detail.settlement.status.toUpperCase()}</span></span></div>
-                    {detail.settlement.paid_at && <div className="detail-row"><span className="dr-label">Paid On</span><span className="dr-val">{fmtDate(detail.settlement.paid_at)}</span></div>}
-                    <div className="detail-row"><span className="dr-label">Generated</span><span className="dr-val">{fmtDate(detail.settlement.created_at)}</span></div>
-                  </div>
-                </div>
-                <div style={{marginBottom:6,fontSize:9,letterSpacing:2,textTransform:'uppercase',color:'var(--text-muted)'}}>Order Breakdown</div>
-                <table className="items-table">
-                  <thead><tr><th>Order</th><th>MRP Value</th><th>Type</th><th>Discount</th><th>Taxable Base</th><th>Comm Rule</th><th>Commission</th><th>GST</th><th>Advance</th><th>Net</th></tr></thead>
-                  <tbody>
-                    {(detail.orders||[]).map((o,i)=>{
-                      const isPrepaid = o.payment_type==='prepaid';
-                      const ppPctRow = detail.settlement.prepaid_discount_pct ?? 10;
-                      const disc = isPrepaid?(o.my_revenue||0)*(ppPctRow/100):0;
-                      const base = (o.my_revenue||0)-disc;
-                      return (
-                      <tr key={i}>
-                        <td style={{color:'var(--green)',fontWeight:700}}>{o.order_name}</td>
-                        <td style={{color:'var(--teal)'}}>{fmtCur(o.my_revenue)}</td>
-                        <td style={{fontSize:9,textTransform:'uppercase',color:isPrepaid?'var(--orange)':'var(--text-muted)'}}>{o.payment_type}</td>
-                        <td style={{color:'var(--orange)'}}>{isPrepaid?`−₹${disc.toFixed(2)}`:'—'}</td>
-                        <td style={{fontWeight:600}}>₹{base.toFixed(2)}</td>
-                        <td style={{fontSize:9,color:o.has_product_rule?'#a5b4fc':'var(--text-muted)',fontWeight:o.has_product_rule?700:400}}>{o.has_product_rule?(o.rule_label||'Custom'):`${o.commission_pct||20}%`}</td>
-                        <td style={{color:'var(--yellow)'}}>₹{(o.commission||0).toFixed(2)}</td>
-                        <td style={{color:'var(--orange)'}}>₹{(o.gst||0).toFixed(2)}</td>
-                        <td>₹{(o.advance_paid||0).toFixed(2)}</td>
-                        <td style={{color:o.net<0?'var(--green)':'var(--red)',fontWeight:700}}>{o.net<0?'+':'−'}₹{Math.abs(o.net||0).toFixed(2)}</td>
-                      </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              <div className="modal-footer">
-                <button className="btn btn-ghost" onClick={()=>setDetail(null)}>Close</button>
-              </div>
-            </div>
-          </div>
-        )}
+        {/* Invoice detail modal — same printable statement admin downloads */}
+        {detail && <VendorInvoiceModal settlement={detail.settlement} orders={detail.orders} croscrow={detail.croscrow||{}} vendorProfile={detail.vendorProfile||{}} onClose={()=>setDetail(null)}/>}
       </div>
     );
   }
