@@ -10425,6 +10425,93 @@ app.get("/admin/settlements/:id", adminAuth, async (req, res) => {
   res.json({ settlement, orders, croscrow, vendorProfile });
 });
 
+// Re-sums a settlement's totals from its current settlement_orders rows plus
+// the settlement-level adjustment fields already saved (penalty, waiver,
+// extra discount/advance, shipping adjustment, RTO/fee credits) — same
+// formula /admin/settlements/:id/edit uses. Called after any per-order line
+// edit or removal so the invoice total never needs a full regenerate.
+async function recomputeSettlementTotals(sid) {
+  const s = await mdb.collection('settlements').findOne({ id: sid });
+  const orders = await mdb.collection('settlement_orders').find({ settlement_id: sid }).toArray();
+  const commission   = parseFloat(orders.reduce((sum, o) => sum + (o.commission || 0), 0).toFixed(2));
+  const gst           = parseFloat(orders.reduce((sum, o) => sum + (o.gst || 0), 0).toFixed(2));
+  const grossRevenue  = parseFloat(orders.reduce((sum, o) => sum + (o.my_revenue || 0), 0).toFixed(2));
+  const totalShipping = parseFloat(orders.reduce((sum, o) => sum + (o.shipping_charge || 0), 0).toFixed(2));
+  const advanceTotal  = parseFloat(orders.reduce((sum, o) => sum + (o.advance_paid || 0), 0).toFixed(2));
+  const baseNet = orders.reduce((sum, o) => sum + (o.net || 0), 0);
+  const netPayable = parseFloat((
+    baseNet
+    + (s.penalty_deduction || 0)
+    - (s.penalty_waiver_amount || 0)
+    - (s.extra_discount || 0)
+    - (s.extra_advance || 0)
+    + (s.shipping_adjustment || 0)
+    - (s.rto_credit_total || 0)
+    - (s.fee_credit_total || 0)
+  ).toFixed(2));
+  await mdb.collection('settlements').updateOne({ id: sid }, { $set: {
+    commission, gst_amount: gst, gross_revenue: grossRevenue, total_shipping: totalShipping,
+    advance_total: advanceTotal, total_orders: orders.length, net_payable: netPayable,
+  } });
+  return { commission, gst_amount: gst, gross_revenue: grossRevenue, total_shipping: totalShipping,
+    advance_total: advanceTotal, total_orders: orders.length, net_payable: netPayable };
+}
+
+// ── PUT /admin/settlements/:id/orders/:rowId ─────────────────────────────
+// Edit one order's figures within an already-generated invoice (shipping
+// charge, discount, advance, or the commission/GST/net amounts themselves)
+// without touching any other order on it or regenerating the whole invoice.
+app.put("/admin/settlements/:id/orders/:rowId", adminAuth, async (req, res) => {
+  try {
+    const sid = parseInt(req.params.id);
+    const rowId = parseInt(req.params.rowId);
+    const row = await mdb.collection('settlement_orders').findOne({ id: rowId, settlement_id: sid });
+    if (!row) return res.status(404).json({ error: "Order not found on this invoice." });
+
+    const { shipping_charge, discount_amount, advance_paid, my_revenue, commission, gst, net } = req.body || {};
+    const set = {};
+    if (shipping_charge != null) set.shipping_charge = parseFloat(shipping_charge) || 0;
+    if (discount_amount != null) set.discount_amount = parseFloat(discount_amount) || 0;
+    if (advance_paid    != null) set.advance_paid    = parseFloat(advance_paid) || 0;
+    if (my_revenue      != null) set.my_revenue      = parseFloat(my_revenue) || 0;
+    if (commission      != null) { set.commission = parseFloat(commission) || 0; set.commission_gross = set.commission; }
+    if (gst              != null) set.gst = parseFloat(gst) || 0;
+    if (net               != null) { set.net = parseFloat(net) || 0; set.net_gross = set.net; }
+    if (Object.keys(set).length === 0) return res.status(400).json({ error: "No fields to update." });
+    set.manually_edited = true;
+
+    await mdb.collection('settlement_orders').updateOne({ id: rowId }, { $set: set });
+    const totals = await recomputeSettlementTotals(sid);
+    auditLog("admin", "settlement_order_edited", String(rowId), { settlement_id: sid, shopify_order_id: row.shopify_order_id, order_name: row.order_name, changes: set });
+    res.json({ success: true, totals });
+  } catch (e) {
+    console.error("settlement order edit error:", e);
+    res.status(500).json({ error: "Failed to update order." });
+  }
+});
+
+// ── DELETE /admin/settlements/:id/orders/:rowId ──────────────────────────
+// Remove a single order from an invoice's calculation entirely, without
+// deleting or regenerating the rest of the invoice. The order is freed up
+// for a future settlement to pick it back up (settlement generation only
+// skips orders still present in settlement_orders).
+app.delete("/admin/settlements/:id/orders/:rowId", adminAuth, async (req, res) => {
+  try {
+    const sid = parseInt(req.params.id);
+    const rowId = parseInt(req.params.rowId);
+    const row = await mdb.collection('settlement_orders').findOne({ id: rowId, settlement_id: sid });
+    if (!row) return res.status(404).json({ error: "Order not found on this invoice." });
+
+    await mdb.collection('settlement_orders').deleteOne({ id: rowId });
+    const totals = await recomputeSettlementTotals(sid);
+    auditLog("admin", "settlement_order_removed", String(rowId), { settlement_id: sid, shopify_order_id: row.shopify_order_id, order_name: row.order_name });
+    res.json({ success: true, totals });
+  } catch (e) {
+    console.error("settlement order remove error:", e);
+    res.status(500).json({ error: "Failed to remove order." });
+  }
+});
+
 // ── DELETE /admin/settlements/:id ────────────────────────────────────────
 app.delete("/admin/settlements/:id", adminAuth, async (req, res) => {
   const sid = parseInt(req.params.id);

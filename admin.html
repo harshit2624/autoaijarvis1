@@ -7916,6 +7916,71 @@
     const [outstandingFeeCompleted, setOutstandingFeeCompleted] = useState(null); // { count, amount } — uncredited RR fee, completed only
     const [includeFeeAll,       setIncludeFeeAll]       = useState(false);
     const [includeFeeCompleted, setIncludeFeeCompleted] = useState(false);
+    const [orderRows,     setOrderRows]     = useState(null); // settlement_orders for this invoice
+    const [editingRowId,  setEditingRowId]  = useState(null);
+    const [rowEdit,       setRowEdit]       = useState({});
+    const [rowBusy,       setRowBusy]       = useState(null); // row id currently saving/removing
+    const [rowMsg,        setRowMsg]        = useState(null);
+    const [liveTotals,    setLiveTotals]    = useState(null); // latest totals from a row edit/remove
+
+    const loadOrderRows = () => {
+      fetch(`${API}/admin/settlements/${init.id}`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>setOrderRows(d.orders||[])).catch(()=>{});
+    };
+    useEffect(loadOrderRows, []);
+
+    const startEditRow = (row) => {
+      setEditingRowId(row.id);
+      setRowEdit({
+        shipping_charge: String(row.shipping_charge ?? 0),
+        discount_amount: String(row.discount_amount ?? 0),
+        advance_paid:    String(row.advance_paid ?? 0),
+        commission:      String(row.commission ?? 0),
+        gst:             String(row.gst ?? 0),
+        net:             String(row.net ?? 0),
+      });
+      setRowMsg(null);
+    };
+
+    const saveRow = async (rowId) => {
+      setRowBusy(rowId); setRowMsg(null);
+      try {
+        const r = await fetch(`${API}/admin/settlements/${init.id}/orders/${rowId}`, {
+          method: 'PUT', headers: {'Content-Type':'application/json','Authorization':`Bearer ${token}`},
+          body: JSON.stringify({
+            shipping_charge: parseFloat(rowEdit.shipping_charge)||0,
+            discount_amount: parseFloat(rowEdit.discount_amount)||0,
+            advance_paid:    parseFloat(rowEdit.advance_paid)||0,
+            commission:      parseFloat(rowEdit.commission)||0,
+            gst:             parseFloat(rowEdit.gst)||0,
+            net:             parseFloat(rowEdit.net)||0,
+          }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setLiveTotals(d.totals);
+        setEditingRowId(null);
+        loadOrderRows();
+        setRowMsg({ type:'success', text:'Order line updated — invoice totals recalculated.' });
+      } catch(e) { setRowMsg({ type:'error', text: e.message }); }
+      setRowBusy(null);
+    };
+
+    const removeRow = async (row) => {
+      if (!confirm(`Remove order ${row.order_name||row.shopify_order_id} from this invoice? It'll be free to be picked up by a future settlement for this vendor.`)) return;
+      setRowBusy(row.id); setRowMsg(null);
+      try {
+        const r = await fetch(`${API}/admin/settlements/${init.id}/orders/${row.id}`, {
+          method: 'DELETE', headers: { Authorization:`Bearer ${token}` },
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setLiveTotals(d.totals);
+        loadOrderRows();
+        setRowMsg({ type:'success', text:`Removed ${row.order_name||row.shopify_order_id} — invoice totals recalculated.` });
+      } catch(e) { setRowMsg({ type:'error', text: e.message }); }
+      setRowBusy(null);
+    };
 
     const penaltyAmt = init.penalty_deduction || 0;
     const outstandingAmt = includeOutstanding ? (outstandingPen?.amount || 0) : 0;
@@ -7984,30 +8049,75 @@
     };
 
     const isCredit = (preview?.netPayable ?? init.net_payable) < 0;
+    const closeModal = () => { if (liveTotals) onSaved(); else onClose(); };
 
     return (
-      <div className="overlay" onClick={e=>e.target===e.currentTarget&&onClose()}>
-        <div className="modal" style={{maxWidth:620}}>
+      <div className="overlay" onClick={e=>e.target===e.currentTarget&&closeModal()}>
+        <div className="modal" style={{maxWidth:720}}>
           <div className="modal-header">
             <div>
               <div className="modal-title">Edit Invoice — {init.invoice_no}</div>
               <div style={{fontSize:10,color:'var(--text-muted)',marginTop:3}}>{init.vendor_name} · {fmtDate(init.period_start)} – {fmtDate(init.period_end)}</div>
             </div>
-            <button className="modal-close" onClick={onClose}>✕</button>
+            <button className="modal-close" onClick={closeModal}>✕</button>
           </div>
 
           <div className="modal-body">
             {msg && <div className={`alert alert-${msg.type}`}>{msg.type==='success'?'✓':'⚠'} {msg.text}</div>}
 
             <div style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:8,padding:14,marginBottom:16}}>
-              <div className="detail-box-title" style={{marginBottom:12}}>Current Figures</div>
+              <div className="detail-box-title" style={{marginBottom:12}}>Current Figures{liveTotals && <span style={{color:'var(--green)',fontWeight:400,fontSize:10,marginLeft:8}}>(updated by order-line edit)</span>}</div>
               <div style={{display:'grid',gridTemplateColumns:'repeat(5,1fr)',gap:10,textAlign:'center',fontSize:11}}>
-                <div><div style={{color:'var(--text-muted)',fontSize:9,marginBottom:3}}>Orders</div><div style={{fontWeight:700}}>{init.total_orders}</div></div>
-                <div><div style={{color:'var(--text-muted)',fontSize:9,marginBottom:3}}>Gross Revenue</div><div style={{color:'var(--cyan)',fontWeight:700}}>{fmtCur(init.gross_revenue)}</div></div>
-                <div><div style={{color:'var(--text-muted)',fontSize:9,marginBottom:3}}>Commission</div><div style={{color:'var(--yellow)',fontWeight:700}}>{fmtCur(init.commission)}</div></div>
-                <div><div style={{color:'var(--text-muted)',fontSize:9,marginBottom:3}}>GST (18%)</div><div style={{color:'var(--orange)',fontWeight:700}}>{fmtCur(init.gst_amount)}</div></div>
+                <div><div style={{color:'var(--text-muted)',fontSize:9,marginBottom:3}}>Orders</div><div style={{fontWeight:700}}>{liveTotals?.total_orders ?? init.total_orders}</div></div>
+                <div><div style={{color:'var(--text-muted)',fontSize:9,marginBottom:3}}>Gross Revenue</div><div style={{color:'var(--cyan)',fontWeight:700}}>{fmtCur(liveTotals?.gross_revenue ?? init.gross_revenue)}</div></div>
+                <div><div style={{color:'var(--text-muted)',fontSize:9,marginBottom:3}}>Commission</div><div style={{color:'var(--yellow)',fontWeight:700}}>{fmtCur(liveTotals?.commission ?? init.commission)}</div></div>
+                <div><div style={{color:'var(--text-muted)',fontSize:9,marginBottom:3}}>GST (18%)</div><div style={{color:'var(--orange)',fontWeight:700}}>{fmtCur(liveTotals?.gst_amount ?? init.gst_amount)}</div></div>
                 {penaltyAmt > 0 && <div><div style={{color:'var(--text-muted)',fontSize:9,marginBottom:3}}>Penalty</div><div style={{color:'var(--red)',fontWeight:700}}>{fmtCur(penaltyAmt)}</div></div>}
               </div>
+              {liveTotals && <div style={{textAlign:'center',marginTop:10,fontSize:11,color:'var(--text-muted)'}}>Net payable now: <strong style={{color: liveTotals.net_payable<0?'var(--green)':'var(--red)'}}>{liveTotals.net_payable<0?'CROSCROW pays':'Vendor pays'} ₹{Math.abs(liveTotals.net_payable).toFixed(2)}</strong></div>}
+            </div>
+
+            {/* Section: Per-order lines — edit or remove a single order without regenerating the whole invoice */}
+            <div style={{fontSize:10,fontWeight:700,color:'var(--text-muted)',letterSpacing:1,textTransform:'uppercase',marginBottom:8}}>Order Lines ({orderRows?.length ?? init.total_orders})</div>
+            <div style={{border:'1px solid var(--border)',borderRadius:8,marginBottom:16,overflow:'hidden'}}>
+              {rowMsg && <div className={`alert alert-${rowMsg.type}`} style={{margin:10,marginBottom:0}}>{rowMsg.type==='success'?'✓':'⚠'} {rowMsg.text}</div>}
+              {orderRows === null && <div style={{padding:14,fontSize:11,color:'var(--text-muted)',textAlign:'center'}}>Loading order lines…</div>}
+              {orderRows?.length === 0 && <div style={{padding:14,fontSize:11,color:'var(--text-muted)',textAlign:'center'}}>No order lines left on this invoice.</div>}
+              {orderRows?.map(row => (
+                <div key={row.id} style={{padding:10,borderBottom:'1px solid var(--border)',fontSize:11}}>
+                  {editingRowId === row.id ? (
+                    <div>
+                      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:8}}>
+                        <strong>#{row.order_name || row.shopify_order_id}</strong>
+                        <span style={{fontSize:9,color:'var(--text-muted)'}}>{row.payment_type}</span>
+                      </div>
+                      <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:8,marginBottom:8}}>
+                        <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Shipping (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.shipping_charge} onChange={e=>setRowEdit({...rowEdit, shipping_charge:e.target.value})}/></div>
+                        <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Discount (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.discount_amount} onChange={e=>setRowEdit({...rowEdit, discount_amount:e.target.value})}/></div>
+                        <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Advance paid (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.advance_paid} onChange={e=>setRowEdit({...rowEdit, advance_paid:e.target.value})}/></div>
+                        <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Commission (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.commission} onChange={e=>setRowEdit({...rowEdit, commission:e.target.value})}/></div>
+                        <div><label style={{fontSize:9,color:'var(--text-muted)'}}>GST (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.gst} onChange={e=>setRowEdit({...rowEdit, gst:e.target.value})}/></div>
+                        <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Net (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.net} onChange={e=>setRowEdit({...rowEdit, net:e.target.value})}/></div>
+                      </div>
+                      <div style={{display:'flex',gap:8,justifyContent:'flex-end'}}>
+                        <button className="btn btn-ghost" style={{fontSize:10,padding:'4px 10px'}} onClick={()=>setEditingRowId(null)} disabled={rowBusy===row.id}>Cancel</button>
+                        <button className="btn btn-indigo" style={{fontSize:10,padding:'4px 10px'}} onClick={()=>saveRow(row.id)} disabled={rowBusy===row.id}>{rowBusy===row.id?'Saving…':'✓ Save line'}</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:10}}>
+                      <div>
+                        <strong>#{row.order_name || row.shopify_order_id}</strong>
+                        <span style={{color:'var(--text-muted)',marginLeft:8}}>{row.payment_type} · rev {fmtCur(row.my_revenue)} · comm {fmtCur(row.commission)} · gst {fmtCur(row.gst)} · net {fmtCur(row.net)}{row.manually_edited && <span style={{color:'var(--yellow)',marginLeft:6}}>(edited)</span>}</span>
+                      </div>
+                      <div style={{display:'flex',gap:6,flexShrink:0}}>
+                        <button className="btn btn-ghost" style={{fontSize:10,padding:'3px 9px'}} onClick={()=>startEditRow(row)} disabled={rowBusy===row.id}>Edit</button>
+                        <button className="btn btn-ghost" style={{fontSize:10,padding:'3px 9px',color:'var(--red)'}} onClick={()=>removeRow(row)} disabled={rowBusy===row.id}>{rowBusy===row.id?'Removing…':'Remove'}</button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
             </div>
 
             {/* Section: Commission recalculation */}
@@ -8187,7 +8297,7 @@
           </div>
 
           <div className="modal-footer">
-            <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
+            <button className="btn btn-ghost" onClick={closeModal}>{liveTotals ? 'Close' : 'Cancel'}</button>
             <button className="btn btn-indigo" onClick={save} disabled={saving}>
               {saving ? <><span className="spin">↻</span> Saving…</> : '✓ Save Changes'}
             </button>
