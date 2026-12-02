@@ -3137,10 +3137,11 @@
                     <div className="detail-row"><span className="dr-label">Total Orders</span><span className="dr-val">{detail.settlement.total_orders}</span></div>
                     <div className="detail-row"><span className="dr-label">Gross Revenue (MRP)</span><span className="dr-val" style={{color:'var(--teal)'}}>{fmtCur(detail.settlement.gross_revenue)}</span></div>
                     {(()=>{
-                      const prepDisc = (detail.orders||[]).reduce((s,o)=>o.payment_type==='prepaid'?s+(o.my_revenue||0)*0.1:s, 0);
+                      const ppPct   = detail.settlement.prepaid_discount_pct ?? 10;
+                      const prepDisc = (detail.orders||[]).reduce((s,o)=>o.payment_type==='prepaid'?s+(o.my_revenue||0)*(ppPct/100):s, 0);
                       const taxable  = (detail.settlement.gross_revenue||0) - prepDisc;
                       return prepDisc > 0 ? (<>
-                        <div className="detail-row"><span className="dr-label" style={{color:'var(--orange)'}}>Prepaid Discount (10%)</span><span className="dr-val" style={{color:'var(--orange)'}}>−₹{prepDisc.toFixed(2)}</span></div>
+                        <div className="detail-row"><span className="dr-label" style={{color:'var(--orange)'}}>Prepaid Discount ({ppPct}%)</span><span className="dr-val" style={{color:'var(--orange)'}}>−₹{prepDisc.toFixed(2)}</span></div>
                         <div className="detail-row" style={{borderTop:'1px solid var(--border)',paddingTop:6,marginTop:2}}><span className="dr-label" style={{fontWeight:700}}>Taxable Base</span><span className="dr-val" style={{fontWeight:700}}>{fmtCur(taxable)}</span></div>
                       </>) : null;
                     })()}
@@ -3186,10 +3187,11 @@
                     })()}
                     <div className="detail-row"><span className="dr-label">GST (18%)</span><span className="dr-val" style={{color:'var(--orange)'}}>₹{(detail.settlement.gst_amount||0).toFixed(2)}</span></div>
                     {(()=>{
-                      const prepColl = (detail.orders||[]).filter(o=>o.payment_type==='prepaid').reduce((s,o)=>s+(o.my_revenue||0)*0.9,0);
+                      const ppPct2  = detail.settlement.prepaid_discount_pct ?? 10;
+                      const prepColl = (detail.orders||[]).filter(o=>o.payment_type==='prepaid').reduce((s,o)=>s+(o.my_revenue||0)*(1-ppPct2/100),0);
                       return (<>
                         <div style={{borderTop:'1px solid var(--border)',marginTop:4,paddingTop:6}}>
-                          {prepColl>0 && <div className="detail-row"><span className="dr-label" style={{color:'var(--green)',fontWeight:600}}>Prepaid Collected by CROSCROW (MRP−10%)</span><span className="dr-val" style={{color:'var(--green)',fontWeight:600}}>−₹{prepColl.toFixed(2)}</span></div>}
+                          {prepColl>0 && <div className="detail-row"><span className="dr-label" style={{color:'var(--green)',fontWeight:600}}>Prepaid Collected by CROSCROW (MRP−{ppPct2}%)</span><span className="dr-val" style={{color:'var(--green)',fontWeight:600}}>−₹{prepColl.toFixed(2)}</span></div>}
                           {(detail.settlement.advance_total||0)>0 && <div className="detail-row"><span className="dr-label">Advance Collected (COD partial)</span><span className="dr-val">−₹{(detail.settlement.advance_total||0).toFixed(2)}</span></div>}
                           {(detail.settlement.total_shipping||0)>0 && (()=>{
                             const sh = detail.settlement.total_shipping||0;
@@ -3227,7 +3229,8 @@
                   <tbody>
                     {(detail.orders||[]).map((o,i)=>{
                       const isPrepaid = o.payment_type==='prepaid';
-                      const disc = isPrepaid?(o.my_revenue||0)*0.1:0;
+                      const ppPctRow = detail.settlement.prepaid_discount_pct ?? 10;
+                      const disc = isPrepaid?(o.my_revenue||0)*(ppPctRow/100):0;
                       const base = (o.my_revenue||0)-disc;
                       return (
                       <tr key={i}>

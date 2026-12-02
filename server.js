@@ -11748,11 +11748,17 @@ app.get("/vendor/settlements/:id", vendorAuth, async (req, res) => {
   const sid = parseInt(req.params.id);
   const s = await mdb.collection('settlements').findOne({ id: sid, vendor_name: req.vendor }, { projection: { _id: 0 } });
   if (!s) return res.status(404).json({ error: "Not found." });
-  const [croscrow, vendorProfile, orders] = await Promise.all([
+  const [croscrow, vendorProfile, allOrders] = await Promise.all([
     mdb.collection('croscrow_profile').findOne({ id: 1 }, { projection: { _id: 0 } }).then(r => r || {}),
     mdb.collection('vendor_profiles').findOne({ vendor_name: req.vendor }, { projection: { _id: 0 } }).then(r => r || {}),
     mdb.collection('settlement_orders').find({ settlement_id: sid }, { projection: { _id: 0 } }).toArray(),
   ]);
+  // Orders an admin has soft-removed from this invoice no longer count toward
+  // its totals (recomputeSettlementTotals already excludes them) — drop them
+  // here too, otherwise the vendor-facing order table still lists them with
+  // their original commission/GST, which doesn't reconcile against the
+  // invoice totals above it.
+  const orders = allOrders.filter(o => !o.removed);
   res.json({ settlement: s, orders, croscrow, vendorProfile });
 });
 
