@@ -6,157 +6,149 @@
 <title>CROSCROW — Social Media Manager Assignment</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
   :root{
-    --ink:#0a0a0a; --paper:#f3f2ed; --card:#ffffff; --border:#e4e2da;
-    --accent:#ff3b30; --dim:#6f6f68; --cream:#f5f5f2;
+    --ink:#111111; --paper:#ffffff; --line:#1d1d1d; --hair:#e4e4e4;
+    --gray:#767676; --soft:#fafafa;
   }
   *{box-sizing:border-box}
   html{scroll-behavior:smooth}
-  body{margin:0;background:var(--paper);color:var(--ink);font-family:'Inter',sans-serif;line-height:1.55;-webkit-font-smoothing:antialiased;overflow-x:hidden}
-  h1,h2,h3,.disp{font-family:'Space Grotesk',sans-serif}
-  .wrap{max-width:820px;margin:0 auto;padding:0 22px}
-  ::selection{background:var(--accent);color:#fff}
+  body{margin:0;background:var(--paper);color:var(--ink);font-family:'Inter',sans-serif;line-height:1.6;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:740px;margin:0 auto;padding:0 24px}
+  ::selection{background:var(--ink);color:#fff}
+  a{color:var(--ink)}
 
-  .progress-rail{position:fixed;top:0;left:0;height:3px;background:var(--accent);width:0%;z-index:200;transition:width .08s linear}
+  .progress-rail{position:fixed;top:0;left:0;height:2px;background:var(--ink);width:0%;z-index:200;transition:width .08s linear}
 
-  .reveal{opacity:0;transform:translateY(22px);transition:opacity .7s ease,transform .7s ease}
+  .reveal{opacity:0;transform:translateY(16px);transition:opacity .6s ease,transform .6s ease}
   .reveal.in{opacity:1;transform:translateY(0)}
 
-  /* ===== HERO ===== */
-  .hero{background:var(--ink);color:#fff;min-height:86vh;display:flex;flex-direction:column;justify-content:center;position:relative;overflow:hidden;padding:80px 0 0}
-  .hero::before{content:"";position:absolute;inset:0;background:
-    radial-gradient(ellipse 700px 500px at 85% 0%, rgba(255,59,48,.35), transparent 60%),
-    radial-gradient(ellipse 500px 400px at 0% 100%, rgba(255,59,48,.15), transparent 60%);
-    pointer-events:none}
-  .ghost-num{position:absolute;right:-30px;top:40%;transform:translateY(-50%);font-size:min(46vw,460px);font-weight:800;color:#fff;opacity:.035;line-height:1;pointer-events:none;letter-spacing:-.04em}
-  .hero-inner{position:relative;z-index:2}
-  .tag{display:inline-flex;align-items:center;gap:9px;font-size:11px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:#fff;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);padding:8px 16px;border-radius:999px;margin-bottom:28px}
-  .tag .dot{width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 10px var(--accent)}
-  .hero h1{font-size:clamp(38px,7.5vw,70px);font-weight:800;line-height:0.98;margin:0 0 20px;letter-spacing:-.03em}
-  .hero h1 span{color:var(--accent)}
-  .hero-sub{font-size:17px;color:#c8c8c3;max-width:54ch;margin:0 0 36px}
-  .hero-sub b{color:#fff}
-  .hero-stats{display:flex;gap:0;border-top:1px solid rgba(255,255,255,.14)}
-  .hstat{flex:1;padding:20px 0;border-right:1px solid rgba(255,255,255,.14)}
-  .hstat:last-child{border-right:none}
-  .hstat .v{font-family:'Space Grotesk',sans-serif;font-size:22px;font-weight:700;color:#fff}
-  .hstat .l{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:#8a8a84;margin-top:3px}
+  /* ===== NAV STRIP ===== */
+  .topstrip{border-bottom:1px solid var(--hair);padding:18px 0}
+  .topstrip .wrap{display:flex;align-items:center;justify-content:space-between}
+  .wordmark{font-weight:800;font-size:14px;letter-spacing:.22em}
+  .roletag{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--gray)}
 
-  .marquee{background:var(--accent);color:#fff;overflow:hidden;white-space:nowrap;padding:10px 0;position:relative;z-index:2}
-  .marquee-track{display:inline-block;animation:scroll 22s linear infinite}
-  .marquee span{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:13px;letter-spacing:.06em;text-transform:uppercase;margin-right:40px}
-  @keyframes scroll{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+  /* ===== HERO ===== */
+  .hero{padding:90px 0 60px;border-bottom:1px solid var(--hair)}
+  .eyebrow{font-size:11px;font-weight:600;letter-spacing:.2em;text-transform:uppercase;color:var(--gray);margin-bottom:22px}
+  .hero h1{font-size:clamp(34px,6vw,58px);font-weight:800;line-height:1.05;margin:0 0 24px;letter-spacing:-.02em}
+  .hero-sub{font-size:16px;color:#333;max-width:58ch;margin:0 0 40px;font-weight:400}
+  .hero-sub b{font-weight:700}
+  .statline{display:flex;border-top:1px solid var(--line)}
+  .hstat{flex:1;padding:18px 0;border-right:1px solid var(--hair)}
+  .hstat:last-child{border-right:none}
+  .hstat .v{font-size:20px;font-weight:800;letter-spacing:-.01em}
+  .hstat .l{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--gray);margin-top:4px}
+
+  .contents{padding:22px 0;border-bottom:1px solid var(--hair);display:flex;gap:0;font-size:12px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;color:var(--gray);flex-wrap:wrap}
+  .contents a{color:var(--gray);text-decoration:none;padding-right:26px;transition:color .15s}
+  .contents a:hover{color:var(--ink)}
 
   /* ===== SECTIONS ===== */
-  section.task{padding:90px 0;position:relative;overflow:hidden}
-  section.task.dark{background:var(--ink);color:#fff}
-  .chapter-num{position:absolute;left:50%;top:40px;transform:translateX(-50%);font-size:min(28vw,280px);font-weight:800;line-height:1;color:var(--ink);opacity:.04;pointer-events:none;font-family:'Space Grotesk',sans-serif}
-  section.task.dark .chapter-num{color:#fff;opacity:.05}
-  .kicker{display:flex;align-items:center;gap:12px;margin-bottom:18px;position:relative;z-index:1}
-  .kicker .box{width:34px;height:34px;border-radius:10px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:14px;flex:none}
-  .kicker .lbl{font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--dim)}
-  section.task.dark .kicker .lbl{color:#9a9a94}
-  h2.task-title{font-size:clamp(26px,4.6vw,38px);font-weight:800;margin:0 0 14px;letter-spacing:-.02em;position:relative;z-index:1}
-  .task-lede{font-size:15px;color:var(--dim);max-width:60ch;margin:0 0 30px;position:relative;z-index:1}
-  section.task.dark .task-lede{color:#b8b8b2}
+  section.task{padding:72px 0;border-bottom:1px solid var(--hair)}
+  .num-label{font-size:13px;font-weight:700;letter-spacing:.06em;color:var(--gray);margin-bottom:14px}
+  .num-label b{color:var(--ink)}
+  h2.task-title{font-size:clamp(24px,4vw,34px);font-weight:800;margin:0 0 16px;letter-spacing:-.015em}
+  .task-lede{font-size:15px;color:#444;max-width:62ch;margin:0 0 36px}
 
-  .slot-row{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:34px;position:relative;z-index:1}
-  .slot{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:18px 16px;text-align:center}
-  .slot .emoji{font-size:26px;margin-bottom:8px}
-  .slot .n{font-family:'Space Grotesk',sans-serif;font-weight:800;font-size:20px}
-  .slot .d{font-size:11.5px;color:var(--dim);margin-top:4px;line-height:1.4}
+  .slot-row{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--line);margin-bottom:40px}
+  .slot{padding:22px 16px;text-align:center;border-right:1px solid var(--hair)}
+  .slot:last-child{border-right:none}
+  .slot .n{font-weight:800;font-size:22px;letter-spacing:-.01em}
+  .slot .d{font-size:11.5px;color:var(--gray);margin-top:6px;line-height:1.5;text-transform:uppercase;letter-spacing:.03em}
 
-  .infogrid{display:grid;gap:10px;position:relative;z-index:1;margin-bottom:30px}
-  .infocard{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px 18px;display:flex;gap:14px;align-items:flex-start}
-  .infocard .ic{font-size:20px;flex:none;line-height:1}
-  .infocard b{display:block;font-size:13.5px;margin-bottom:2px}
-  .infocard p{margin:0;font-size:13px;color:var(--dim)}
+  .spec-list{border-top:1px solid var(--line);margin-bottom:36px}
+  .spec-row{display:flex;gap:20px;padding:14px 0;border-bottom:1px solid var(--hair)}
+  .spec-row .k{flex:0 0 120px;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--gray)}
+  .spec-row .v{font-size:13.5px;color:#333;flex:1}
 
-  /* ---- Fill-in form elements (all light, explicit ink color) ---- */
-  .formcard{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:18px;position:relative;z-index:1;margin-bottom:14px;color:var(--ink)}
-  .formcard .rowhead{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
-  .formcard .badge{font-size:10.5px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;padding:5px 10px;border-radius:7px;color:#fff}
-  .badge.barter{background:#1d7a46}
-  .badge.ugc{background:#1d3fae}
-  .badge.paid{background:#8a6500}
-  .formcard .idx{font-size:11px;color:var(--dim);font-weight:700}
-  .fgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  /* ---- form elements ---- */
+  .formcard{border:1px solid var(--line);padding:22px;margin-bottom:16px}
+  .formcard .rowhead{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;padding-bottom:14px;border-bottom:1px solid var(--hair)}
+  .formcard .tagline{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+  .formcard .idx{font-size:11px;color:var(--gray);letter-spacing:.04em}
+  .fgrid{display:grid;grid-template-columns:1fr 1fr;gap:16px 20px}
   .fgrid .full{grid-column:1/-1}
-  .fld{display:flex;flex-direction:column;gap:5px}
-  .fld label{font-size:10.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--dim)}
+  .fld{display:flex;flex-direction:column;gap:6px}
+  .fld label{font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--gray)}
   .fld input, .fld textarea{
-    width:100%;padding:10px 12px;border-radius:9px;border:1.5px solid var(--border);
-    background:#fcfcfa;color:var(--ink);font-size:13.5px;font-family:inherit;
+    width:100%;padding:9px 0;border:none;border-bottom:1px solid var(--hair);
+    background:transparent;color:var(--ink);font-size:14px;font-family:inherit;border-radius:0;
   }
-  .fld input:focus, .fld textarea:focus{outline:none;border-color:var(--accent);background:#fff}
-  .fld textarea{resize:vertical;min-height:54px}
+  .fld input:focus, .fld textarea:focus{outline:none;border-bottom-color:var(--ink)}
+  .fld textarea{resize:vertical;min-height:50px}
   @media(max-width:560px){ .fgrid{grid-template-columns:1fr} }
 
-  .callout-reject{background:linear-gradient(135deg,#171717,#0a0a0a);color:#fff;border-radius:18px;padding:24px;margin-top:4px;position:relative;z-index:1;border:1px solid #262626}
-  .callout-reject .stamp{display:inline-block;font-size:10.5px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;background:var(--accent);padding:5px 10px;border-radius:6px;margin-bottom:12px}
-  .callout-reject p{margin:0 0 14px;font-size:14px;color:#d8d8d3;line-height:1.6}
-  .callout-reject textarea{width:100%;padding:12px 14px;border-radius:10px;border:1.5px solid #2a2a2a;background:#0e0e0e;color:#fff;font-size:13.5px;font-family:inherit;min-height:70px;resize:vertical}
-  .callout-reject textarea:focus{outline:none;border-color:var(--accent)}
+  .reject-block{border-top:2px solid var(--ink);padding-top:22px;margin-top:4px}
+  .reject-block .tagline{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin-bottom:10px;display:block}
+  .reject-block p{margin:0 0 16px;font-size:13.5px;color:#444;line-height:1.7}
+  .reject-block textarea{width:100%;padding:12px 0;border:none;border-bottom:1px solid var(--hair);background:transparent;color:var(--ink);font-size:14px;font-family:inherit;min-height:70px;resize:vertical}
+  .reject-block textarea:focus{outline:none;border-bottom-color:var(--ink)}
 
-  /* DM blocks — dark section, cards stay dark-friendly with explicit colors */
-  .dm-block{margin-bottom:26px;position:relative;z-index:1;max-width:460px}
-  .bubble-in{background:#2a2a2a;color:#eee;border-radius:16px 16px 16px 4px;padding:12px 16px;font-size:14px;margin-bottom:8px;max-width:88%}
-  .bubble-meta{font-size:10.5px;color:#9a9a94;margin-bottom:12px;letter-spacing:.04em;text-transform:uppercase}
-  .dm-block textarea{width:100%;padding:12px 14px;border-radius:10px;border:1.5px solid #2a2a2a;background:#141414;color:#fff;font-size:13.5px;font-family:inherit;min-height:60px;resize:vertical}
-  .dm-block textarea::placeholder{color:#6f6f6a}
-  .dm-block textarea:focus{outline:none;border-color:var(--accent)}
-  .dm-block label.ylabel{display:block;font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--accent);margin-bottom:6px}
+  /* DM — quote style */
+  .dm-block{margin-bottom:36px;max-width:520px}
+  .dm-quote{border-left:2px solid var(--ink);padding-left:18px;margin-bottom:6px}
+  .dm-quote p{margin:0;font-size:16px;font-style:italic;color:var(--ink)}
+  .dm-meta{font-size:11px;color:var(--gray);text-transform:uppercase;letter-spacing:.05em;margin-top:6px;margin-bottom:14px}
+  .dm-block label.ylabel{display:block;font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--gray);margin-bottom:6px}
+  .dm-block textarea{width:100%;padding:10px 0;border:none;border-bottom:1px solid var(--hair);background:transparent;color:var(--ink);font-size:14px;font-family:inherit;min-height:50px;resize:vertical}
+  .dm-block textarea:focus{outline:none;border-bottom-color:var(--ink)}
 
-  .strip{display:flex;gap:10px;overflow-x:auto;padding:4px 2px 14px;position:relative;z-index:1;scrollbar-width:thin}
-  .frame{flex:none;width:190px;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:14px;color:var(--ink)}
-  .frame .t{font-size:10px;font-weight:800;color:var(--accent);letter-spacing:.08em;margin-bottom:8px}
-  .frame input, .frame textarea{width:100%;padding:8px 10px;border-radius:7px;border:1.5px solid var(--border);background:#fcfcfa;color:var(--ink);font-size:12.5px;font-family:inherit;margin-bottom:6px}
-  .frame textarea{min-height:46px;resize:vertical}
-  .frame input:focus, .frame textarea:focus{outline:none;border-color:var(--accent)}
-  .frame label{font-size:9.5px;font-weight:700;color:var(--dim);text-transform:uppercase;letter-spacing:.04em;display:block;margin-bottom:3px}
+  /* script grid — simple table */
+  .scripttable{border:1px solid var(--line);margin:28px 0}
+  .scriptrow{display:grid;grid-template-columns:110px 1fr 1.4fr;border-bottom:1px solid var(--hair)}
+  .scriptrow:last-child{border-bottom:none}
+  .scriptrow .sc-time{padding:14px;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--gray);border-right:1px solid var(--hair);display:flex;align-items:center}
+  .scriptrow .sc-cell{padding:12px 14px;border-right:1px solid var(--hair)}
+  .scriptrow .sc-cell:last-child{border-right:none}
+  .scriptrow input, .scriptrow textarea{width:100%;border:none;background:transparent;font-family:inherit;font-size:13px;padding:4px 0}
+  .scriptrow input:focus, .scriptrow textarea:focus{outline:none}
+  .scriptrow textarea{resize:vertical;min-height:34px}
+  .scriptrow .sc-label{font-size:9.5px;color:var(--gray);text-transform:uppercase;letter-spacing:.05em;display:block;margin-bottom:3px}
+  @media(max-width:600px){
+    .scriptrow{grid-template-columns:1fr}
+    .scriptrow .sc-cell, .scriptrow .sc-time{border-right:none;border-bottom:1px solid var(--hair)}
+  }
 
-  .ig-callout{display:flex;align-items:center;gap:16px;background:#fff;border:1.5px solid var(--border);border-radius:16px;padding:18px 20px;margin:26px 0;position:relative;z-index:1}
-  .ig-callout .icon{width:46px;height:46px;border-radius:13px;background:linear-gradient(135deg,#ff3b30,#ff7a6e);display:flex;align-items:center;justify-content:center;font-size:21px;flex:none}
-  .ig-callout a{color:var(--ink);font-weight:800;text-decoration-color:var(--accent)}
+  .ig-note{display:flex;gap:14px;align-items:flex-start;border-top:1px solid var(--line);padding-top:20px;margin-top:30px;font-size:13.5px;color:#333}
+  .ig-note .mk{font-weight:700;flex:none}
+  .ig-note a{text-decoration:underline}
 
   /* ===== SUBMIT ===== */
-  .submit-section{background:var(--ink);color:#fff;padding:90px 0 110px;position:relative}
-  .submit-section .ghost-num{right:auto;left:-40px;top:60px;transform:none}
-  .submit-card{background:#141414;border:1px solid #262626;border-radius:22px;padding:30px 24px;position:relative;z-index:1}
-  .submit-card h2{color:#fff;font-size:24px;margin:0 0 8px}
-  .submit-card>p.lede2{color:#a8a8a2;font-size:14px;margin:0 0 24px}
-  .field{margin-bottom:16px}
-  .field label{display:block;font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#8f8f89;margin-bottom:7px}
-  .field input{width:100%;padding:13px 14px;border-radius:10px;border:1.5px solid #2a2a2a;background:#0e0e0e;color:#fff;font-size:14px;font-family:inherit}
-  .field input:focus{outline:none;border-color:var(--accent)}
-  .submitbtn{width:100%;padding:16px;border:none;border-radius:12px;background:var(--accent);color:#fff;font-weight:800;font-size:15.5px;cursor:pointer;transition:transform .1s,box-shadow .2s;box-shadow:0 8px 24px rgba(255,59,48,.25)}
-  .submitbtn:active{transform:scale(.98)}
-  .submitbtn:disabled{opacity:.55;cursor:not-allowed}
-  .msg{font-size:13px;margin-top:10px;min-height:16px}
-  .msg.err{color:#ff8a80}
+  .submit-section{padding:80px 0 120px}
+  .submit-section h2{font-size:28px;font-weight:800;margin:0 0 10px;letter-spacing:-.015em}
+  .submit-section>p.lede2{color:var(--gray);font-size:14px;margin:0 0 30px}
+  .field{margin-bottom:20px;max-width:420px}
+  .field label{display:block;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--gray);margin-bottom:8px}
+  .field input{width:100%;padding:10px 0;border:none;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font-size:15px;font-family:inherit}
+  .field input:focus{outline:none;border-bottom-width:2px}
+  .submitbtn{padding:15px 36px;border:none;background:var(--ink);color:#fff;font-weight:700;font-size:13px;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;transition:opacity .15s}
+  .submitbtn:hover{opacity:.85}
+  .submitbtn:disabled{opacity:.4;cursor:not-allowed}
+  .msg{font-size:13px;margin-top:14px;min-height:16px}
+  .msg.err{color:#b3261e}
 
-  .success-wrap{display:none;text-align:center;padding:30px 10px}
+  .success-wrap{display:none}
   .success-wrap.show{display:block}
-  .success-wrap .big{font-size:52px;margin-bottom:14px}
-  .success-wrap h2{font-size:24px;margin:0 0 8px;color:#fff}
-  .success-wrap p{color:#a8a8a2;font-size:14px}
+  .success-wrap h2{font-size:26px;margin:0 0 10px}
+  .success-wrap p{color:var(--gray);font-size:14px;max-width:50ch}
 
-  footer{text-align:center;padding:30px 20px 40px;color:var(--dim);font-size:12px;background:var(--ink)}
-  footer b{color:#fff}
+  footer{text-align:center;padding:30px 24px 50px;color:var(--gray);font-size:11.5px;letter-spacing:.04em;text-transform:uppercase}
 
-  .floatbar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:150;background:var(--ink);color:#fff;border-radius:999px;padding:10px 10px 10px 18px;display:flex;align-items:center;gap:12px;box-shadow:0 10px 30px rgba(0,0,0,.35);max-width:94vw}
-  .floatbar .fb-text{font-size:12.5px;font-weight:600;white-space:nowrap;color:#fff}
-  .floatbar .fb-text b{color:var(--accent)}
-  .floatbar .fb-btn{background:var(--accent);color:#fff;border:none;border-radius:999px;padding:9px 16px;font-size:12.5px;font-weight:800;cursor:pointer;white-space:nowrap}
+  .floatbar{position:fixed;left:0;right:0;bottom:0;z-index:150;background:var(--ink);color:#fff;padding:13px 22px;display:flex;align-items:center;justify-content:space-between;gap:16px;font-size:12.5px;transition:transform .25s ease;transform:translateY(0)}
+  .floatbar.hide{transform:translateY(100%)}
+  .floatbar .fb-text{font-weight:500}
+  .floatbar .fb-btn{background:#fff;color:var(--ink);border:none;padding:9px 18px;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;cursor:pointer}
 
   @media(max-width:600px){
     .slot-row{grid-template-columns:1fr}
-    .hero-stats{flex-wrap:wrap}
-    .hstat{flex:1 1 50%;border-bottom:1px solid rgba(255,255,255,.14)}
-    .floatbar{padding:9px 9px 9px 14px}
-    .floatbar .fb-text{display:none}
+    .slot{border-right:none;border-bottom:1px solid var(--hair)}
+    .slot:last-child{border-bottom:none}
+    .statline{flex-wrap:wrap}
+    .hstat{flex:1 1 50%;border-bottom:1px solid var(--hair)}
+    .contents a{padding-right:16px;font-size:11px}
   }
 </style>
 </head>
@@ -164,180 +156,181 @@
 
 <div class="progress-rail" id="progressRail"></div>
 
+<div class="topstrip">
+  <div class="wrap">
+    <div class="wordmark">CROSCROW</div>
+    <div class="roletag">Hiring — Social Media Manager</div>
+  </div>
+</div>
+
 <!-- ============ HERO ============ -->
 <div class="hero">
-  <div class="ghost-num">SM</div>
-  <div class="wrap hero-inner reveal in">
-    <div class="tag"><span class="dot"></span>CROSCROW × HIRING</div>
-    <h1>Your shot at<br>Social Media<br><span>Manager.</span></h1>
-    <p class="hero-sub">Hey <b id="applicantName">there</b> — fill it all in right here on this page. No Google Docs, no formatting headaches. Three tasks, real decisions, done in one sitting.</p>
-    <div class="hero-stats">
-      <div class="hstat"><div class="v">3</div><div class="l">Tasks</div></div>
+  <div class="wrap reveal in">
+    <div class="eyebrow">Assignment</div>
+    <h1>The work, before<br>the job offer.</h1>
+    <p class="hero-sub">Hi <b id="applicantName">there</b> — this is exactly the kind of work you'd do in week one at CROSCROW. Fill it in right here on the page. No formatting, no Google Docs.</p>
+    <div class="statline">
+      <div class="hstat"><div class="v">03</div><div class="l">Tasks</div></div>
       <div class="hstat"><div class="v">2–3h</div><div class="l">Time needed</div></div>
-      <div class="hstat"><div class="v" id="deadlineStat">3d</div><div class="l">Deadline</div></div>
-      <div class="hstat"><div class="v">0</div><div class="l">Docs to create</div></div>
+      <div class="hstat"><div class="v" id="deadlineStat">3 days</div><div class="l">Deadline</div></div>
+      <div class="hstat"><div class="v">0</div><div class="l">Attachments</div></div>
     </div>
   </div>
 </div>
 
-<div class="marquee"><div class="marquee-track">
-  <span>CREATOR SHORTLIST</span><span>·</span><span>DM REPLIES</span><span>·</span><span>REEL SCRIPT</span><span>·</span>
-  <span>SUBMIT & DONE</span><span>·</span><span>CREATOR SHORTLIST</span><span>·</span><span>DM REPLIES</span><span>·</span>
-  <span>REEL SCRIPT</span><span>·</span><span>SUBMIT & DONE</span><span>·</span>
-</div></div>
+<div class="contents">
+  <div class="wrap" style="display:flex">
+    <a href="#t1">01 Shortlist</a>
+    <a href="#t2">02 DM Replies</a>
+    <a href="#t3">03 Reel Script</a>
+    <a href="#t4">Submit</a>
+  </div>
+</div>
 
 <!-- ============ TASK 1 ============ -->
 <section class="task" id="t1">
-  <div class="chapter-num">01</div>
   <div class="wrap">
-    <div class="kicker reveal"><div class="box">1</div><div class="lbl">Task One</div></div>
+    <div class="num-label reveal"><b>01</b> &nbsp;/&nbsp; 03</div>
     <h2 class="task-title reveal">Build a 5-creator shortlist</h2>
-    <p class="task-lede reveal">Real Instagram handles. We'll click every link, so pick people who actually belong in a CROSCROW reel — not just whoever has the biggest number. Fill in each row below.</p>
+    <p class="task-lede reveal">Real Instagram handles — we check every link. Pick people who genuinely belong in a CROSCROW reel, not just whoever has the biggest number.</p>
 
     <div class="slot-row reveal">
-      <div class="slot"><div class="emoji">🤝</div><div class="n">×3</div><div class="d">Barter<br>5K–25K followers</div></div>
-      <div class="slot"><div class="emoji">🎬</div><div class="n">×1</div><div class="d">UGC creator<br>50K+, we own the video</div></div>
-      <div class="slot"><div class="emoji">💰</div><div class="n">×1</div><div class="d">Paid collab<br>50K+, posts on their page</div></div>
+      <div class="slot"><div class="n">× 3</div><div class="d">Barter<br>5K–25K followers</div></div>
+      <div class="slot"><div class="n">× 1</div><div class="d">UGC creator<br>50K+ — we own the video</div></div>
+      <div class="slot"><div class="n">× 1</div><div class="d">Paid collab<br>50K+ — posts on their page</div></div>
     </div>
 
     <div id="creatorRows"></div>
 
-    <div class="callout-reject reveal">
-      <div class="stamp">The curveball</div>
-      <p>Also name <b>one creator you'd reject</b> — someone who looks great on paper but isn't right for us. This is the line that tells us you can tell good-fit from big-numbers.</p>
-      <textarea id="rejection" placeholder="Their handle + 2-3 lines on why you'd pass on them..."></textarea>
+    <div class="reject-block reveal">
+      <span class="tagline">One you'd reject</span>
+      <p>Name a creator who looks good on paper but isn't right for CROSCROW — 2 to 3 lines on why. This is the answer that shows whether you can tell good-fit from big-numbers.</p>
+      <textarea id="rejection" placeholder="Handle + why you'd pass on them..."></textarea>
     </div>
   </div>
 </section>
 
 <!-- ============ TASK 2 ============ -->
-<section class="task dark" id="t2">
-  <div class="chapter-num">02</div>
+<section class="task" id="t2">
   <div class="wrap">
-    <div class="kicker reveal"><div class="box">2</div><div class="lbl">Task Two</div></div>
+    <div class="num-label reveal"><b>02</b> &nbsp;/&nbsp; 03</div>
     <h2 class="task-title reveal">Reply to 3 real DMs</h2>
-    <p class="task-lede reveal">Write your <i>exact</i> reply — word for word, like you're actually typing it right now. Not a strategy summary.</p>
+    <p class="task-lede reveal">Write your exact reply — word for word, as if you were typing it right now. Not a summary of your strategy.</p>
 
     <div class="dm-block reveal">
-      <div class="bubble-in">"Hey I'd love to collab, what's the budget?"</div>
-      <div class="bubble-meta">— 2K followers</div>
+      <div class="dm-quote"><p>"Hey I'd love to collab, what's the budget?"</p></div>
+      <div class="dm-meta">2K followers</div>
       <label class="ylabel">Your reply</label>
       <textarea id="dm1" placeholder="Type exactly what you'd send back..."></textarea>
     </div>
     <div class="dm-block reveal">
-      <div class="bubble-in">"Send me 4 pieces and I'll post a story"</div>
-      <div class="bubble-meta">— 40K followers</div>
+      <div class="dm-quote"><p>"Send me 4 pieces and I'll post a story"</p></div>
+      <div class="dm-meta">40K followers</div>
       <label class="ylabel">Your reply</label>
       <textarea id="dm2" placeholder="Type exactly what you'd send back..."></textarea>
     </div>
     <div class="dm-block reveal">
-      <div class="bubble-in">"My video is ready but I'll post next week, busy rn"</div>
-      <div class="bubble-meta">— already shipped their product</div>
+      <div class="dm-quote"><p>"My video is ready but I'll post next week, busy rn"</p></div>
+      <div class="dm-meta">Already shipped their product</div>
       <label class="ylabel">Your reply</label>
       <textarea id="dm3" placeholder="Type exactly what you'd send back..."></textarea>
     </div>
 
-    <div class="infogrid reveal" style="margin-top:10px">
-      <div class="infocard"><div class="ic">💸</div><div><b>Protect the budget</b><p>Without sounding cheap or robotic about it.</p></div></div>
-      <div class="infocard"><div class="ic">⚖️</div><div><b>Know the trade isn't fair</b><p>A story ≠ a reel. 4 pieces for a story that disappears in 24h is a bad deal for us.</p></div></div>
-      <div class="infocard"><div class="ic">🤝</div><div><b>Hold the line, kindly</b><p>Keep someone accountable without torching the relationship.</p></div></div>
+    <div class="spec-list reveal">
+      <div class="spec-row"><div class="k">Watch for</div><div class="v">Protecting the budget without sounding cheap or robotic.</div></div>
+      <div class="spec-row"><div class="k">Watch for</div><div class="v">A story isn't a reel — 4 pieces for a 24-hour story is a bad trade for us.</div></div>
+      <div class="spec-row"><div class="k">Watch for</div><div class="v">Holding someone accountable without losing the relationship.</div></div>
     </div>
   </div>
 </section>
 
 <!-- ============ TASK 3 ============ -->
 <section class="task" id="t3">
-  <div class="chapter-num">03</div>
   <div class="wrap">
-    <div class="kicker reveal"><div class="box">3</div><div class="lbl">Task Three</div></div>
+    <div class="num-label reveal"><b>03</b> &nbsp;/&nbsp; 03</div>
     <h2 class="task-title reveal">Script one reel, start to finish</h2>
-    <p class="task-lede reveal">Pick <b>one creator</b> from your Task 1 shortlist and actually plan their reel — like you're the one directing it.</p>
+    <p class="task-lede reveal">Pick one creator from your Task 1 shortlist and actually plan their reel, like you're the one directing it.</p>
 
     <div class="formcard reveal">
-      <div class="rowhead"><span class="idx">Which creator is this for?</span></div>
-      <div class="fgrid"><div class="fld full"><label>Creator handle (from Task 1)</label><input id="reelCreator" placeholder="@handle"></div></div>
+      <div class="rowhead"><span class="tagline">Creator</span></div>
+      <div class="fgrid"><div class="fld full"><label>Which creator is this for?</label><input id="reelCreator" placeholder="@handle"></div></div>
     </div>
 
-    <p style="font-weight:700;font-size:13px;margin:22px 0 10px;position:relative;z-index:1">🛍️ 2–3 product links + why each suits them</p>
     <div class="formcard reveal">
+      <div class="rowhead"><span class="tagline">Products featured</span><span class="idx">2–3 links</span></div>
       <div class="fgrid">
         <div class="fld"><label>Product link 1</label><input id="prod1link" placeholder="https://..."></div>
         <div class="fld"><label>Why it fits</label><input id="prod1why" placeholder="One line"></div>
         <div class="fld"><label>Product link 2</label><input id="prod2link" placeholder="https://..."></div>
         <div class="fld"><label>Why it fits</label><input id="prod2why" placeholder="One line"></div>
-        <div class="fld"><label>Product link 3 <span style="text-transform:none;font-weight:500">(optional)</span></label><input id="prod3link" placeholder="https://..."></div>
+        <div class="fld"><label>Product link 3 (optional)</label><input id="prod3link" placeholder="https://..."></div>
         <div class="fld"><label>Why it fits</label><input id="prod3why" placeholder="One line"></div>
       </div>
     </div>
 
-    <p style="font-weight:700;font-size:13px;margin:22px 0 10px;position:relative;z-index:1">🎥 20–30 second script</p>
-    <div class="strip reveal">
-      <div class="frame">
-        <div class="t">0–3s · HOOK</div>
-        <label>Shot</label><input id="s1shot" placeholder="e.g. Cold open">
-        <label>Dialogue / text on screen</label><textarea id="s1text" placeholder="..."></textarea>
+    <div class="num-label reveal" style="margin-top:30px;margin-bottom:0">20–30 second script</div>
+    <div class="scripttable reveal">
+      <div class="scriptrow">
+        <div class="sc-time">0–3s · Hook</div>
+        <div class="sc-cell"><span class="sc-label">Shot</span><input id="s1shot" placeholder="e.g. Cold open"></div>
+        <div class="sc-cell"><span class="sc-label">Dialogue / on-screen text</span><textarea id="s1text"></textarea></div>
       </div>
-      <div class="frame">
-        <div class="t">3–15s · PRODUCT</div>
-        <label>Shot</label><input id="s2shot" placeholder="e.g. In action">
-        <label>Dialogue / text on screen</label><textarea id="s2text" placeholder="..."></textarea>
+      <div class="scriptrow">
+        <div class="sc-time">3–15s · Product</div>
+        <div class="sc-cell"><span class="sc-label">Shot</span><input id="s2shot" placeholder="e.g. In action"></div>
+        <div class="sc-cell"><span class="sc-label">Dialogue / on-screen text</span><textarea id="s2text"></textarea></div>
       </div>
-      <div class="frame">
-        <div class="t">15–25s · DETAIL</div>
-        <label>Shot</label><input id="s3shot" placeholder="e.g. Styling">
-        <label>Dialogue / text on screen</label><textarea id="s3text" placeholder="..."></textarea>
+      <div class="scriptrow">
+        <div class="sc-time">15–25s · Detail</div>
+        <div class="sc-cell"><span class="sc-label">Shot</span><input id="s3shot" placeholder="e.g. Styling"></div>
+        <div class="sc-cell"><span class="sc-label">Dialogue / on-screen text</span><textarea id="s3text"></textarea></div>
       </div>
-      <div class="frame">
-        <div class="t">25–30s · CTA</div>
-        <label>Shot</label><input id="s4shot" placeholder="e.g. Close">
-        <label>Dialogue / text on screen</label><textarea id="s4text" placeholder="..."></textarea>
+      <div class="scriptrow">
+        <div class="sc-time">25–30s · CTA</div>
+        <div class="sc-cell"><span class="sc-label">Shot</span><input id="s4shot" placeholder="e.g. Close"></div>
+        <div class="sc-cell"><span class="sc-label">Dialogue / on-screen text</span><textarea id="s4text"></textarea></div>
       </div>
     </div>
 
-    <div class="formcard reveal" style="margin-top:16px">
-      <div class="fgrid"><div class="fld full"><label>📣 Your CTA line</label><input id="ctaLine" placeholder="What should someone watching actually do?"></div></div>
+    <div class="formcard reveal">
+      <div class="fgrid"><div class="fld full"><label>CTA line</label><input id="ctaLine" placeholder="What should someone watching actually do?"></div></div>
     </div>
 
-    <div class="ig-callout reveal">
-      <div class="icon">📸</div>
-      <div>Scroll <a href="https://www.instagram.com/croscrow.official/" target="_blank">@croscrow.official</a> before you write a word of this — your script should sound like us, not a generic streetwear brand.</div>
+    <div class="ig-note reveal">
+      <span class="mk">Note —</span>
+      <div>Scroll <a href="https://www.instagram.com/croscrow.official/" target="_blank">@croscrow.official</a> before writing a word of this. Your script should sound like us, not a generic streetwear brand.</div>
     </div>
   </div>
 </section>
 
 <!-- ============ SUBMIT ============ -->
 <section class="submit-section" id="t4">
-  <div class="ghost-num">GO</div>
-  <div class="wrap" style="position:relative;z-index:1">
-    <div class="kicker reveal" style="margin-bottom:22px"><div class="box">✓</div><div class="lbl">Final step</div></div>
-    <h2 class="task-title reveal" style="color:#fff">That's everything. Send it over.</h2>
-    <p class="task-lede reveal" style="color:#b8b8b2;margin-bottom:28px">Just your details below — everything you filled in above gets submitted with it. No file to attach, no link to share.</p>
+  <div class="wrap">
+    <div class="num-label reveal"><b>Final step</b></div>
+    <h2 class="reveal">That's everything. Send it over.</h2>
+    <p class="lede2 reveal">Just your details below — everything you filled in above gets submitted with it.</p>
 
-    <div class="submit-card reveal">
-      <h2>Submit your assignment</h2>
-      <p class="lede2">We review every submission and reply either way, win or lose.</p>
-
+    <div class="reveal">
       <div id="formWrap">
-        <div class="field"><label>Your name</label><input type="text" id="fName" placeholder="Full name"></div>
+        <div class="field"><label>Full name</label><input type="text" id="fName" placeholder="Your name"></div>
         <div class="field"><label>WhatsApp / phone number</label><input type="text" id="fPhone" placeholder="For us to reach you"></div>
-        <button class="submitbtn" id="submitBtn" onclick="submitAssignment()">Submit assignment →</button>
+        <button class="submitbtn" id="submitBtn" onclick="submitAssignment()">Submit assignment</button>
         <div class="msg" id="formMsg"></div>
       </div>
 
       <div class="success-wrap" id="successWrap">
-        <div class="big">🎉</div>
-        <h2>Got it — thank you!</h2>
-        <p>We'll review your assignment and reach out on WhatsApp either way. Appreciate the effort 🙌</p>
+        <h2>Received — thank you.</h2>
+        <p>We'll review your assignment and reach out on WhatsApp either way. Appreciate the time you put in.</p>
       </div>
     </div>
   </div>
 </section>
 
-<footer>CROSCROW · Hiring Team · Questions? Just reply on <b>WhatsApp</b></footer>
+<footer>CROSCROW — Hiring Team — Questions? Reply on WhatsApp</footer>
 
 <div class="floatbar" id="floatbar">
-  <div class="fb-text">Don't forget to <b>submit</b> before you close this tab</div>
-  <button class="fb-btn" onclick="document.getElementById('t4').scrollIntoView({behavior:'smooth'})">Submit →</button>
+  <div class="fb-text">Don't forget to submit before you close this tab</div>
+  <button class="fb-btn" onclick="document.getElementById('t4').scrollIntoView({behavior:'smooth'})">Submit</button>
 </div>
 
 <script>
@@ -348,27 +341,26 @@
   if (qName) { document.getElementById('applicantName').textContent = qName.split(' ')[0]; document.getElementById('fName').value = qName; }
   if (qPhone) document.getElementById('fPhone').value = qPhone;
 
-  // Build the 5 creator rows
   const CREATOR_SLOTS = [
-    { key: 'barter1', badge: 'barter', label: 'Barter' },
-    { key: 'barter2', badge: 'barter', label: 'Barter' },
-    { key: 'barter3', badge: 'barter', label: 'Barter' },
-    { key: 'ugc1',    badge: 'ugc',    label: 'UGC (50K+)' },
-    { key: 'paid1',   badge: 'paid',   label: 'Paid (50K+)' },
+    { key: 'barter1', label: 'Barter' },
+    { key: 'barter2', label: 'Barter' },
+    { key: 'barter3', label: 'Barter' },
+    { key: 'ugc1',    label: 'UGC (50K+)' },
+    { key: 'paid1',   label: 'Paid (50K+)' },
   ];
   const rowsEl = document.getElementById('creatorRows');
   CREATOR_SLOTS.forEach((slot, i) => {
     const div = document.createElement('div');
     div.className = 'formcard reveal';
     div.innerHTML = `
-      <div class="rowhead"><span class="badge ${slot.badge}">${slot.label}</span><span class="idx">Creator ${i+1} of 5</span></div>
+      <div class="rowhead"><span class="tagline">${slot.label}</span><span class="idx">Creator ${i+1} of 5</span></div>
       <div class="fgrid">
         <div class="fld"><label>Handle (link)</label><input data-f="${slot.key}_handle" placeholder="@handle or profile link"></div>
         <div class="fld"><label>Followers</label><input data-f="${slot.key}_followers" placeholder="e.g. 12K"></div>
         <div class="fld"><label>Avg reel views</label><input data-f="${slot.key}_views" placeholder="e.g. 8K"></div>
         <div class="fld"><label>Product link</label><input data-f="${slot.key}_product" placeholder="https://..."></div>
-        <div class="fld full"><label>Why they fit (1 line)</label><input data-f="${slot.key}_fit" placeholder="..."></div>
-        <div class="fld full"><label>Offer (products / fee)</label><input data-f="${slot.key}_offer" placeholder="e.g. 2 tees + ₹500, or ₹3000 flat"></div>
+        <div class="fld full"><label>Why they fit</label><input data-f="${slot.key}_fit" placeholder="One line"></div>
+        <div class="fld full"><label>Offer</label><input data-f="${slot.key}_offer" placeholder="e.g. 2 tees + ₹500, or ₹3000 flat"></div>
       </div>`;
     rowsEl.appendChild(div);
   });
@@ -386,7 +378,6 @@
   }, { threshold: 0.1 });
   document.querySelectorAll('.reveal').forEach(el => io.observe(el));
 
-  // Autosave all field values to localStorage so nothing is lost on a closed tab
   const STORE_KEY = 'croscrow_assignment_social_draft';
   function allFieldEls() { return document.querySelectorAll('input[id], textarea[id], input[data-f]'); }
   function loadDraft() {
@@ -402,7 +393,7 @@
     allFieldEls().forEach(el => { draft[el.id || el.dataset.f] = el.value; });
     try { localStorage.setItem(STORE_KEY, JSON.stringify(draft)); } catch {}
   }
-  setTimeout(loadDraft, 50); // after rows are injected
+  setTimeout(loadDraft, 50);
   document.addEventListener('input', e => { if (e.target.matches('input,textarea')) saveDraft(); });
 
   function val(id) { const el = document.getElementById(id); return el ? el.value.trim() : ''; }
@@ -414,7 +405,7 @@
     msg.className = 'msg'; msg.textContent = '';
     if (!name || !phone) { msg.className = 'msg err'; msg.textContent = 'Name and phone are required.'; return; }
 
-    const creators = CREATOR_SLOTS.map((slot, i) => ({
+    const creators = CREATOR_SLOTS.map((slot) => ({
       type: slot.label,
       handle: fval(slot.key+'_handle'), followers: fval(slot.key+'_followers'),
       avg_views: fval(slot.key+'_views'), product_link: fval(slot.key+'_product'),
@@ -458,18 +449,15 @@
         if (!ok) throw new Error(d.error || 'Something went wrong.');
         document.getElementById('formWrap').style.display = 'none';
         document.getElementById('successWrap').classList.add('show');
-        document.getElementById('floatbar').style.display = 'none';
+        document.getElementById('floatbar').classList.add('hide');
         try { localStorage.removeItem(STORE_KEY); } catch {}
       })
-      .catch(e => { msg.className = 'msg err'; msg.textContent = e.message; btn.disabled = false; btn.textContent = 'Submit assignment →'; });
+      .catch(e => { msg.className = 'msg err'; msg.textContent = e.message; btn.disabled = false; btn.textContent = 'Submit assignment'; });
   }
 
   const submitSection = document.getElementById('t4');
   const fbIo = new IntersectionObserver(entries => {
-    entries.forEach(e => {
-      document.getElementById('floatbar').style.opacity = e.isIntersecting ? '0' : '1';
-      document.getElementById('floatbar').style.pointerEvents = e.isIntersecting ? 'none' : 'auto';
-    });
+    entries.forEach(e => { document.getElementById('floatbar').classList.toggle('hide', e.isIntersecting); });
   }, { threshold: 0.3 });
   fbIo.observe(submitSection);
 </script>
