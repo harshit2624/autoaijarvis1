@@ -3706,7 +3706,7 @@ async function buildVendorOrderWAMessage(payload, vendorName) {
     return `*${li.title}*${size} x${li.quantity}\n₹${parseFloat(li.price || 0).toFixed(0)}`;
   }).join('\n');
 
-  const caption = `🆕 *NEW ORDER* — ${payload.name}\n────────────────\n${itemLines}\n────────────────\n👤 ${customerName}\n📍 ${location}\n💰 ${paymentLine}\n────────────────\n⏱ Dispatch within *48h*\n📋 ${SERVER_URL}/vendor.html`;
+  const caption = `*NEW ORDER* — ${payload.name}\n\n${itemLines}\n\n*Customer:* ${customerName}\n*Location:* ${location}\n*Payment:* ${paymentLine}\n\nDispatch within *48h*.\nFull order: ${SERVER_URL}/vendor.html`;
 
   // Template fallback (WA_TPL.VENDOR_NEW_ORDER) needs the same fields as
   // separate params — and Meta rejects newlines inside a template
