@@ -25947,7 +25947,7 @@ app.get('/admin/onboards', adminAuth, async (req, res) => {
 app.post('/careers/apply', async (req, res) => {
   try {
     const {
-      full_name, phone, email, city, gender, age, current_status,
+      full_name, phone, email, city, gender, age, current_status, instagram,
       role, position_type, experience_years, experience_desc,
       availability, languages, tools, resume_link, portfolio_link,
       expected_compensation, linkedin, how_heard, why_join,
@@ -25975,6 +25975,7 @@ app.post('/careers/apply', async (req, res) => {
       gender,
       age: ageNum,
       current_status,
+      instagram: instagram?.trim() || '',
       role,
       role_label: ROLE_LABELS[role],
       position_type: position_type.trim(),
@@ -25996,7 +25997,7 @@ app.post('/careers/apply', async (req, res) => {
     await mdb.collection('job_applications').insertOne(doc);
     auditLog('public', 'job_application_submit', '', { email: doc.email, role: doc.role });
 
-    waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nNEW JOB APPLICATION\n────────────────\nROLE     ${doc.role_label}\nTYPE     ${doc.position_type}\nNAME     ${doc.full_name}\nPHONE    ${doc.phone}\nEMAIL    ${doc.email}\nCITY     ${doc.city}\nGENDER   ${doc.gender} · AGE ${doc.age}\nSTATUS   ${doc.current_status}\nEXP      ${doc.experience_years || '—'}\n────────────────\nAdmin → Careers\n\`\`\``).catch(() => {});
+    waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nNEW JOB APPLICATION\n────────────────\nROLE     ${doc.role_label}\nTYPE     ${doc.position_type}\nNAME     ${doc.full_name}\nPHONE    ${doc.phone}\nEMAIL    ${doc.email}\nCITY     ${doc.city}\nGENDER   ${doc.gender} · AGE ${doc.age}\nSTATUS   ${doc.current_status}\nINSTA    ${doc.instagram || '—'}\nEXP      ${doc.experience_years || '—'}\n────────────────\nAdmin → Careers\n\`\`\``).catch(() => {});
 
     res.json({ success: true });
   } catch (err) {

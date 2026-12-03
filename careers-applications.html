@@ -148,6 +148,10 @@
           if (a.resume_link) links.push('<a class="link" href="' + esc(a.resume_link) + '" target="_blank">Resume</a>');
           if (a.portfolio_link) links.push('<a class="link" href="' + esc(a.portfolio_link) + '" target="_blank">Portfolio</a>');
           if (a.linkedin) links.push('<a class="link" href="' + esc(a.linkedin) + '" target="_blank">LinkedIn</a>');
+          if (a.instagram) {
+            var igUrl = /^https?:\/\//.test(a.instagram) ? a.instagram : 'https://instagram.com/' + a.instagram.replace(/^@/, '');
+            links.push('<a class="link" href="' + esc(igUrl) + '" target="_blank">Instagram</a>');
+          }
           return '<tr>' +
             '<td class="muted">' + new Date(a.submitted_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) + '</td>' +
             '<td><strong>' + esc(a.full_name) + '</strong></td>' +
