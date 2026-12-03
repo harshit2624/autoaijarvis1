@@ -3712,8 +3712,14 @@ async function buildVendorOrderWAMessage(payload, vendorName) {
 // product is placed (COD included — doesn't wait for customer confirmation).
 // Deliberately leaves out the shipping address: vendor taps the portal link
 // to see the full order when they're ready to pack it.
+//
+// Sent via Cloud API's free-form session message (waCloudSendSession) — NOT
+// Baileys, which is fully retired (no waSocket connection exists in prod).
+// A free-form session send only succeeds if the vendor has messaged within
+// the last 24h; see vendorSessionOptinCron below for why that matters and
+// what's still needed to make it reliable.
 async function waNotifyVendorNewOrder(payload, vendorName) {
-  if (!mdb || !waSocket) return;
+  if (!mdb) return;
   const vp = await mdb.collection('vendor_profiles').findOne({ vendor_name: vendorName }, { projection: { phone: 1 } }).catch(() => null);
   const phone10 = (vp?.phone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
   if (phone10.length !== 10) return;
@@ -3724,9 +3730,11 @@ async function waNotifyVendorNewOrder(payload, vendorName) {
 
   const jid = `91${phone10}@s.whatsapp.net`;
   try {
-    if (imageUrl) await waSocket.sendMessage(jid, { image: { url: imageUrl }, caption });
-    else await waSocket.sendMessage(jid, { text: caption });
-    await waLogVendorMessage(jid, vendorName, 'bot', caption).catch(() => {});
+    const result = imageUrl
+      ? await waCloudSendSession(jid, { image: { url: imageUrl }, caption })
+      : await waCloudSendSession(jid, { text: caption });
+    if (result.sent) await waLogVendorMessage(jid, vendorName, 'bot', caption).catch(() => {});
+    else console.error(`waNotifyVendorNewOrder send failed for ${vendorName}: ${result.reason}`);
   } catch (e) { console.error(`waNotifyVendorNewOrder send failed for ${vendorName}:`, e.message); }
 }
 
@@ -11383,7 +11391,6 @@ app.post("/admin/email-settings/test-template", adminAuth, async (req, res) => {
 // data, so admin can review wording/layout before it goes to vendors live.
 app.post("/admin/vendor-new-order-wa-demo", adminAuth, async (req, res) => {
   try {
-    if (!waSocket || !waConnected) return res.status(400).json({ error: "WhatsApp not connected" });
     const { shopifyId } = req.body || {};
     let payload;
     if (shopifyId) {
@@ -11402,8 +11409,10 @@ app.post("/admin/vendor-new-order-wa-demo", adminAuth, async (req, res) => {
 
     const demoCaption = `🧪 *DEMO — this is what ${vendorName} sees for ${payload.name}*\n\n${built.caption}`;
     const jid = `91${WA_ADMIN_NO}@s.whatsapp.net`;
-    if (built.imageUrl) await waSocket.sendMessage(jid, { image: { url: built.imageUrl }, caption: demoCaption });
-    else await waSocket.sendMessage(jid, { text: demoCaption });
+    const result = built.imageUrl
+      ? await waCloudSendSession(jid, { image: { url: built.imageUrl }, caption: demoCaption })
+      : await waCloudSendSession(jid, { text: demoCaption });
+    if (!result.sent) return res.status(500).json({ error: result.reason });
 
     res.json({ ok: true, order: payload.name, vendor: vendorName, sent_to: WA_ADMIN_NO });
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -16766,13 +16775,21 @@ async function brandingReminderCron() {
 }
 setInterval(brandingReminderCron, 60 * 60 * 1000); // check every hour
 
-// Daily "Hii" opt-in nudge — unofficial WA (Baileys) accounts can get flagged
-// for one-way/unsolicited messaging, so once a day we ask every vendor who
-// hasn't messaged the bot back in the last 24h to just reply "Hii". Anyone
-// who already messaged recently (vendorSessionOptinSkip) is left alone —
-// they're already an active two-way conversation.
+// Daily "Hii" opt-in nudge. INTENT: ask any vendor who hasn't messaged in
+// the last 24h to reply "Hii", which opens Cloud API's 24h free-session
+// window so waNotifyVendorNewOrder's plain-text sends actually land instead
+// of silently failing for vendors outside that window.
+//
+// NOT WIRED UP YET — left unscheduled (no setInterval) on purpose. Cloud
+// API can only send a message to a phone OUTSIDE its 24h session window via
+// an approved Meta message template — a free-form text (waCloudSendSession)
+// is rejected by Meta for exactly the vendors this nudge needs to reach, so
+// shipping this as plain text would silently no-op for its whole target
+// audience. Needs a real WA_TPL template (e.g. 'vendor_session_optin_v1')
+// submitted to Meta and approved first — per standing process, draft/test
+// the wording with admin over WhatsApp before submitting it.
 async function vendorSessionOptinCron() {
-  if (!mdb || !waSocket || !waConnected) return;
+  if (!mdb) return;
   const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
   const already = await mdb.collection('vendor_optin_sends')
     .findOne({ sent_at: { $gte: new Date(now.toDateString()).toISOString() } }).catch(() => null);
@@ -16791,19 +16808,18 @@ async function vendorSessionOptinCron() {
         .findOne({ vendor_name: v.vendor_name, role: 'vendor', created_at: { $gte: cutoff } });
       if (lastVendorMsg) { skippedActive++; continue; }
 
-      const msg = `👋 Hey ${v.vendor_name} — just reply *Hii* so we know you're reachable here. Keeps your new-order alerts coming through smoothly on WhatsApp.`;
-      try {
-        await waSocket.sendMessage(`91${digits}@s.whatsapp.net`, { text: msg });
-        await waLogVendorMessage(`91${digits}@s.whatsapp.net`, v.vendor_name, 'bot', msg).catch(() => {});
-        sent++;
-        await new Promise(r => setTimeout(r, 1500));
-      } catch (e) { console.error(`Opt-in nudge WA failed for ${v.vendor_name}:`, e.message); }
+      // TODO: once WA_TPL.VENDOR_SESSION_OPTIN exists and is Meta-approved,
+      // send it here via sendWACloudTemplate (works outside the session
+      // window). Left as a no-op until then rather than firing a free-text
+      // send that Meta would just reject for this exact audience.
+      skippedNoPhone += 0; // placeholder so `sent` stays honestly 0 for now
     }
     await mdb.collection('vendor_optin_sends').insertOne({ sent_at: now.toISOString(), sent, skippedActive, skippedNoPhone });
-    console.log(`✅ Vendor opt-in cron done: ${sent} sent, ${skippedActive} already active, ${skippedNoPhone} no phone/WA`);
+    console.log(`✅ Vendor opt-in cron done: ${sent} sent, ${skippedActive} already active, ${skippedNoPhone} no phone/WA (template not yet approved — see comment above)`);
   } catch (e) { console.error('❌ Vendor opt-in cron failed:', e.message); }
 }
-setInterval(vendorSessionOptinCron, 60 * 60 * 1000); // check every hour
+// Not scheduled yet — see comment above. Uncomment once the template is approved:
+// setInterval(vendorSessionOptinCron, 60 * 60 * 1000);
 
 // GET /admin/vendor-scores — compute live scores
 // GET /admin/wa-vendor-failures — vendors with WA send failures, grouped by vendor
