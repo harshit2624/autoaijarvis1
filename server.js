@@ -2377,6 +2377,10 @@ app.post("/webhooks/orders", (req, res) => {
               });
             }
           }
+          // WhatsApp heads-up to the vendor — fires on every order (COD included),
+          // immediately, independent of the email above (vendor may lack an email
+          // on file but still have a WA number, and WA gets opened faster).
+          waNotifyVendorNewOrder(payload, vendorName).catch(e => console.error('waNotifyVendorNewOrder error:', e.message));
         }
         // CC inventory check — flag if any line item variant is in stock at admin
         const orderVariantIds = (payload.line_items || []).map(li => String(li.variant_id)).filter(Boolean);
@@ -3662,6 +3666,57 @@ function templateNewOrderVendor({ order, vendorName }) {
     ])}
     ${vendorCTAA()}
   `);
+}
+
+// WhatsApp heads-up sent to a vendor the moment any order containing their
+// product is placed (COD included — doesn't wait for customer confirmation).
+// Deliberately leaves out the shipping address: vendor taps the portal link
+// to see the full order when they're ready to pack it.
+async function waNotifyVendorNewOrder(payload, vendorName) {
+  if (!mdb || !waSocket) return;
+  const vp = await mdb.collection('vendor_profiles').findOne({ vendor_name: vendorName }, { projection: { phone: 1 } }).catch(() => null);
+  const phone10 = (vp?.phone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
+  if (phone10.length !== 10) return;
+
+  const myItems = (payload.line_items || []).filter(li => li.vendor === vendorName);
+  if (!myItems.length) return;
+
+  const enriched = await enrichOrderImages({ line_items: myItems.map(li => ({ ...li })) }).catch(() => null);
+  const imageUrl = enriched?.line_items?.find(li => li.image_url)?.image_url || null;
+
+  const isPrepaid       = payload.financial_status === 'paid';
+  const isPartiallyPaid = payload.financial_status === 'partially_paid';
+  const subTotalMRP = myItems.reduce((s, li) => s + parseFloat(li.price || 0) * (li.quantity || 1), 0);
+  const myDiscount  = myItems.reduce((s, li) => s + (li.discount_allocations || []).reduce((a, d) => a + parseFloat(d.amount || 0), 0), 0);
+  const subTotal    = Math.max(0, subTotalMRP - myDiscount);
+  const shipping    = parseFloat(payload.total_shipping_price_set?.shop_money?.amount || 0);
+  const advance     = isPartiallyPaid
+    ? Math.max(0, parseFloat((parseFloat(payload.total_price || 0) - parseFloat(payload.total_outstanding || 0)).toFixed(2)))
+    : 0;
+  const codAmount   = isPrepaid ? 0 : Math.max(0, parseFloat((subTotal + shipping - advance).toFixed(2)));
+
+  const paymentLine = isPrepaid
+    ? 'PAYMENT  Prepaid — no COD to collect'
+    : advance > 0
+      ? `PAYMENT  ₹${advance.toFixed(0)} advance paid — collect ₹${codAmount.toFixed(0)} COD`
+      : `PAYMENT  COD — collect ₹${codAmount.toFixed(0)}`;
+
+  const customerName = `${payload.customer?.first_name || ''} ${payload.customer?.last_name || ''}`.trim()
+    || payload.shipping_address?.name || 'Customer';
+
+  const itemLines = myItems.map(li => {
+    const size = li.variant_title && li.variant_title !== 'Default Title' ? ` (${li.variant_title})` : '';
+    return `• ${li.title}${size} x${li.quantity} — ₹${parseFloat(li.price || 0).toFixed(0)}`;
+  }).join('\n');
+
+  const caption = `🆕 *NEW ORDER* — ${payload.name}\n\n${itemLines}\n\nCUSTOMER  ${customerName}\n${paymentLine}\n\n⏱ Pack & dispatch within 48h.\n📋 Full order + address: ${SERVER_URL}/vendor.html`;
+
+  const jid = `91${phone10}@s.whatsapp.net`;
+  try {
+    if (imageUrl) await waSocket.sendMessage(jid, { image: { url: imageUrl }, caption });
+    else await waSocket.sendMessage(jid, { text: caption });
+    await waLogVendorMessage(jid, vendorName, 'bot', caption).catch(() => {});
+  } catch (e) { console.error(`waNotifyVendorNewOrder send failed for ${vendorName}:`, e.message); }
 }
 
 function templateVendorWelcome({ vendorName, username, password }) {
@@ -16667,6 +16722,45 @@ async function brandingReminderCron() {
   } catch (e) { console.error('❌ Branding reminder cron failed:', e.message); }
 }
 setInterval(brandingReminderCron, 60 * 60 * 1000); // check every hour
+
+// Daily "Hii" opt-in nudge — unofficial WA (Baileys) accounts can get flagged
+// for one-way/unsolicited messaging, so once a day we ask every vendor who
+// hasn't messaged the bot back in the last 24h to just reply "Hii". Anyone
+// who already messaged recently (vendorSessionOptinSkip) is left alone —
+// they're already an active two-way conversation.
+async function vendorSessionOptinCron() {
+  if (!mdb || !waSocket || !waConnected) return;
+  const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+  const already = await mdb.collection('vendor_optin_sends')
+    .findOne({ sent_at: { $gte: new Date(now.toDateString()).toISOString() } }).catch(() => null);
+  if (already) return; // already ran today
+
+  console.log('👋 Running vendor "Hii" opt-in cron...');
+  try {
+    const vendors = await mdb.collection('vendor_profiles').find({}, { projection: { vendor_name: 1, phone: 1, _id: 0 } }).toArray();
+    const cutoff = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+    let sent = 0, skippedActive = 0, skippedNoPhone = 0;
+    for (const v of vendors) {
+      const digits = (v.phone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
+      if (digits.length !== 10) { skippedNoPhone++; continue; }
+
+      const lastVendorMsg = await mdb.collection('vendor_wa_messages')
+        .findOne({ vendor_name: v.vendor_name, role: 'vendor', created_at: { $gte: cutoff } });
+      if (lastVendorMsg) { skippedActive++; continue; }
+
+      const msg = `👋 Hey ${v.vendor_name} — just reply *Hii* so we know you're reachable here. Keeps your new-order alerts coming through smoothly on WhatsApp.`;
+      try {
+        await waSocket.sendMessage(`91${digits}@s.whatsapp.net`, { text: msg });
+        await waLogVendorMessage(`91${digits}@s.whatsapp.net`, v.vendor_name, 'bot', msg).catch(() => {});
+        sent++;
+        await new Promise(r => setTimeout(r, 1500));
+      } catch (e) { console.error(`Opt-in nudge WA failed for ${v.vendor_name}:`, e.message); }
+    }
+    await mdb.collection('vendor_optin_sends').insertOne({ sent_at: now.toISOString(), sent, skippedActive, skippedNoPhone });
+    console.log(`✅ Vendor opt-in cron done: ${sent} sent, ${skippedActive} already active, ${skippedNoPhone} no phone/WA`);
+  } catch (e) { console.error('❌ Vendor opt-in cron failed:', e.message); }
+}
+setInterval(vendorSessionOptinCron, 60 * 60 * 1000); // check every hour
 
 // GET /admin/vendor-scores — compute live scores
 // GET /admin/wa-vendor-failures — vendors with WA send failures, grouped by vendor
@@ -34195,6 +34289,13 @@ async function waHandleVendorReply(sock, sender, text) {
     await sock.sendMessage(sender, { text: msg });
     await waLogVendorMessage(sender, vendorNameHint || sender, 'bot', msg).catch(() => {});
   };
+
+  // Plain "Hii"/"Hi"/"Hello" — the opt-in reply we ask for via vendorSessionOptinCron
+  // to keep order alerts flowing. Short ack, skip the menu/session logic below.
+  if (/^(hii+|hi|hello|hey)[.! ]*$/i.test(trimmed)) {
+    await sendAndLog('👍 Got it — you\'ll keep getting your order alerts here.');
+    return;
+  }
 
   // Check session for pending menu interaction
   const session = await waSessionGet(sender);
