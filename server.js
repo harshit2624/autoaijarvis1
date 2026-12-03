@@ -26028,6 +26028,70 @@ app.put('/admin/careers/applications/:id', adminAuth, async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// POST /assignments/submit — public, from assignment-<role>.html pages.
+// Stores the applicant's Doc link and flags their job_applications row so
+// admin can see who's actually completed the assignment vs. just applied.
+app.post('/assignments/submit', async (req, res) => {
+  try {
+    const { application_id, role, full_name, phone, doc_link, notes } = req.body || {};
+    if (!full_name?.trim() || !phone?.trim() || !doc_link?.trim())
+      return res.status(400).json({ error: 'Name, phone and Doc link are required.' });
+    if (!/^https?:\/\/.*docs\.google\.com/.test(doc_link.trim()))
+      return res.status(400).json({ error: 'Please paste a valid Google Docs link.' });
+
+    const doc = {
+      application_id: application_id || '',
+      role: role || '',
+      full_name: full_name.trim(),
+      phone: phone.trim(),
+      doc_link: doc_link.trim(),
+      notes: notes?.trim() || '',
+      status: 'new',
+      submitted_at: new Date().toISOString(),
+    };
+    await mdb.collection('assignment_submissions').insertOne(doc);
+
+    if (application_id) {
+      try {
+        await mdb.collection('job_applications').updateOne(
+          { _id: new ObjectId(application_id) },
+          { $set: { assignment_submitted: true, assignment_submitted_at: doc.submitted_at, assignment_doc_link: doc.doc_link } }
+        );
+      } catch {}
+    }
+
+    waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nASSIGNMENT SUBMITTED\n────────────────\nROLE   ${role || '—'}\nNAME   ${doc.full_name}\nPHONE  ${doc.phone}\nDOC    ${doc.doc_link}\n\`\`\``).catch(() => {});
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error('❌ /assignments/submit:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /admin/assignments/submissions — list all assignment submissions
+app.get('/admin/assignments/submissions', adminAuth, async (req, res) => {
+  try {
+    const { role, status } = req.query;
+    const q = {};
+    if (role) q.role = role;
+    if (status) q.status = status;
+    const docs = await mdb.collection('assignment_submissions').find(q).sort({ submitted_at: -1 }).toArray();
+    res.json({ submissions: docs });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// PUT /admin/assignments/submissions/:id — update review status
+app.put('/admin/assignments/submissions/:id', adminAuth, async (req, res) => {
+  try {
+    const { status } = req.body || {};
+    if (!['new', 'shortlisted', 'rejected', 'hired'].includes(status))
+      return res.status(400).json({ error: 'Invalid status.' });
+    await mdb.collection('assignment_submissions').updateOne({ _id: new ObjectId(req.params.id) }, { $set: { status, updated_at: new Date().toISOString() } });
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 // POST /admin/onboards/:email/approve — approve and create vendor account
 app.post('/admin/onboards/:email/approve', adminAuth, async (req, res) => {
   try {

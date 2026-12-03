@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CROSCROW — Social Media Manager Assignment</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:#0a0a0a; --paper:#f5f5f2; --card:#ffffff; --border:#e8e6e0;
+    --accent:#ff3b30; --dim:#6b6b66; --mono:#111;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--paper);color:var(--ink);font-family:'Inter',sans-serif;line-height:1.55;-webkit-font-smoothing:antialiased}
+  h1,h2,h3,.disp{font-family:'Space Grotesk',sans-serif}
+  .wrap{max-width:860px;margin:0 auto;padding:0 20px}
+
+  /* Hero */
+  .hero{background:var(--ink);color:#fff;padding:56px 0 64px;position:relative;overflow:hidden}
+  .hero::after{content:"";position:absolute;right:-80px;top:-80px;width:280px;height:280px;border-radius:50%;background:radial-gradient(circle,var(--accent) 0%,transparent 70%);opacity:.35}
+  .eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#f5f5f2;opacity:.6;margin-bottom:18px}
+  .eyebrow .dot{width:6px;height:6px;border-radius:50%;background:var(--accent)}
+  .hero h1{font-size:clamp(32px,5.5vw,48px);font-weight:800;line-height:1.08;margin:0 0 14px;letter-spacing:-.01em}
+  .hero h1 em{font-style:normal;color:var(--accent)}
+  .hero p{font-size:16px;color:#d8d8d4;max-width:60ch;margin:0 0 26px}
+  .hi-name{font-weight:700;color:#fff}
+  .pillrow{display:flex;gap:10px;flex-wrap:wrap}
+  .pill{font-size:12px;font-weight:600;padding:8px 14px;border-radius:999px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);display:flex;align-items:center;gap:7px}
+  .pill b{color:#fff}
+
+  /* Progress tracker */
+  .tracker{position:sticky;top:0;z-index:20;background:rgba(245,245,242,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--border)}
+  .tracker-inner{max-width:860px;margin:0 auto;padding:12px 20px;display:flex;gap:8px;align-items:center;overflow-x:auto}
+  .tstep{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:700;color:var(--dim);white-space:nowrap;padding:6px 10px;border-radius:8px;cursor:pointer;transition:all .15s}
+  .tstep:hover{background:#fff}
+  .tstep .n{width:18px;height:18px;border-radius:50%;background:#e4e2db;color:var(--ink);display:flex;align-items:center;justify-content:center;font-size:10px}
+  .tstep.active{color:var(--ink);background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+  .tstep.active .n{background:var(--accent);color:#fff}
+
+  /* Sections */
+  section.block{padding:48px 0}
+  section.block + section.block{border-top:1px solid var(--border)}
+  .tasklabel{display:inline-flex;align-items:center;gap:9px;font-size:12px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--accent);margin-bottom:10px}
+  .tasklabel .num{width:22px;height:22px;border-radius:50%;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px}
+  h2.title{font-size:clamp(22px,3.4vw,28px);font-weight:800;margin:0 0 14px;letter-spacing:-.01em}
+  .lede{color:var(--dim);font-size:15px;margin:0 0 22px;max-width:62ch}
+
+  .card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:22px 24px;margin-bottom:16px}
+  .card h3{font-size:14px;margin:0 0 10px;font-weight:700}
+  .card ul{margin:0;padding-left:20px;font-size:14px}
+  .card li{margin-bottom:6px}
+  .card li b{color:var(--ink)}
+
+  .chiprow{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
+  .chip{font-size:12px;font-weight:700;padding:6px 12px;border-radius:8px;background:#fff0ee;color:#b3261e;border:1px solid #ffd4d0}
+  .chip.alt{background:#eef3ff;color:#1d3fae;border-color:#d4e0ff}
+  .chip.gold{background:#fff8e1;color:#8a6500;border-color:#f3e2a8}
+
+  table.ex{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:12px;overflow-x:auto;display:block}
+  table.ex thead{display:table;width:100%;table-layout:fixed}
+  table.ex tbody{display:table;width:100%;table-layout:fixed}
+  table.ex th{background:var(--ink);color:#fff;text-align:left;padding:9px 10px;font-weight:600;text-transform:uppercase;font-size:10.5px;letter-spacing:.05em}
+  table.ex td{padding:9px 10px;border-bottom:1px solid var(--border);color:var(--dim)}
+  table.ex tr:last-child td{border-bottom:none}
+
+  .dm{background:#fafaf7;border-left:3px solid var(--accent);border-radius:0 10px 10px 0;padding:14px 16px;margin:10px 0;font-size:14px}
+  .dm .who{font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin-bottom:4px}
+
+  .reject{background:#111;color:#f5f5f2;border-radius:14px;padding:20px 22px;margin-top:18px}
+  .reject h3{color:var(--accent);margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.06em}
+
+  .checkbar{display:flex;align-items:center;gap:10px;background:#fff;border:1px solid var(--border);border-radius:12px;padding:14px 16px;margin-top:10px;cursor:pointer;transition:border-color .15s}
+  .checkbar:hover{border-color:var(--accent)}
+  .checkbar input{width:18px;height:18px;accent-color:var(--accent);flex:none}
+  .checkbar span{font-size:14px;font-weight:600}
+
+  /* Instagram check callout */
+  .ig{display:flex;align-items:center;gap:14px;background:linear-gradient(135deg,#ff3b30,#ff7a6e);color:#fff;border-radius:16px;padding:20px 22px;margin:22px 0}
+  .ig .icon{width:42px;height:42px;border-radius:12px;background:rgba(255,255,255,.18);display:flex;align-items:center;justify-content:center;font-size:20px;flex:none}
+  .ig a{color:#fff;font-weight:800;text-decoration:underline}
+
+  /* Submit */
+  .submit-card{background:var(--ink);color:#fff;border-radius:18px;padding:34px 28px}
+  .submit-card h2{color:#fff;font-size:24px;margin:0 0 8px}
+  .submit-card p{color:#cfcfca;font-size:14px;margin:0 0 22px}
+  .field{margin-bottom:16px}
+  .field label{display:block;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#aaa;margin-bottom:6px}
+  .field input,.field textarea{width:100%;padding:12px 14px;border-radius:10px;border:1.5px solid #2a2a2a;background:#161616;color:#fff;font-size:14px;font-family:inherit}
+  .field input:focus,.field textarea:focus{outline:none;border-color:var(--accent)}
+  .submitbtn{width:100%;padding:15px;border:none;border-radius:10px;background:var(--accent);color:#fff;font-weight:800;font-size:15px;cursor:pointer;transition:transform .1s}
+  .submitbtn:active{transform:scale(.98)}
+  .submitbtn:disabled{opacity:.6;cursor:not-allowed}
+  .msg{font-size:13px;margin-top:10px;min-height:16px}
+  .msg.err{color:#ff8a80}
+  .msg.ok{color:#8aff9e}
+  .deadline{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--accent);font-weight:700;margin-top:4px}
+
+  .success-wrap{display:none;text-align:center;padding:60px 20px}
+  .success-wrap.show{display:block}
+  .success-wrap .big{font-size:48px;margin-bottom:10px}
+  .success-wrap h2{font-size:24px;margin:0 0 8px}
+  .success-wrap p{color:var(--dim);font-size:14px}
+
+  footer{text-align:center;padding:30px 20px 50px;color:var(--dim);font-size:12px}
+
+  @media(max-width:600px){ .tracker-inner{display:none} }
+</style>
+</head>
+<body>
+
+<div class="hero">
+  <div class="wrap">
+    <div class="eyebrow"><span class="dot"></span>CROSCROW · HIRING ASSIGNMENT</div>
+    <h1>Hey <span class="hi-name" id="applicantName">there</span> —<br>let's see what you've got <em>:)</em></h1>
+    <p>This is your Social Media Manager assignment. It's short, real, and exactly what you'd actually do on the job — no trick questions. Budget <b>2–3 focused hours</b>.</p>
+    <div class="pillrow">
+      <div class="pill">⏱ <b>2–3 hrs</b> to complete</div>
+      <div class="pill">📅 Deadline <b id="deadlineText">3 days</b></div>
+      <div class="pill">📄 Submit as <b>1 Google Doc</b></div>
+    </div>
+  </div>
+</div>
+
+<div class="tracker">
+  <div class="tracker-inner">
+    <div class="tstep active" data-t="t1"><span class="n">1</span>Creator Shortlist</div>
+    <div class="tstep" data-t="t2"><span class="n">2</span>DM Replies</div>
+    <div class="tstep" data-t="t3"><span class="n">3</span>Reel Script</div>
+    <div class="tstep" data-t="t4"><span class="n">✓</span>Submit</div>
+  </div>
+</div>
+
+<div class="wrap">
+
+<section class="block" id="t1">
+  <div class="tasklabel"><span class="num">1</span>Creator Shortlist</div>
+  <h2 class="title">Find us 5 creators worth working with</h2>
+  <p class="lede">Go find real Instagram handles. We'll actually look them up, so pick people who genuinely fit CROSCROW's streetwear/sneaker crowd — not just big numbers.</p>
+
+  <div class="chiprow">
+    <span class="chip">3× Barter (5K–25K followers)</span>
+    <span class="chip alt">1× UGC creator (50K+)</span>
+    <span class="chip gold">1× Paid collab (50K+)</span>
+  </div>
+
+  <div class="card">
+    <h3>🤝 3 for BARTER</h3>
+    <ul><li>5K–25K followers. We send free product, they post a reel. No cash.</li></ul>
+    <h3 style="margin-top:16px">🎬 1 for UGC (50K+)</h3>
+    <ul><li>They shoot the video, <b>we</b> post it or run it as an ad. We own the content.</li></ul>
+    <h3 style="margin-top:16px">💰 1 for PAID collab (50K+)</h3>
+    <ul><li>They post on <b>their own page</b>. We pay a fee.</li></ul>
+  </div>
+
+  <p style="font-size:13px;font-weight:700;margin-bottom:6px">Build this table in your Doc:</p>
+  <table class="ex">
+    <thead><tr><th>Type</th><th>Handle (link)</th><th>Followers</th><th>Avg reel views</th><th>Why they fit</th><th>Product link</th><th>Offer</th></tr></thead>
+    <tbody>
+      <tr><td>Barter</td><td>@handle</td><td>12K</td><td>8K</td><td>1 line</td><td>link</td><td>product(s)</td></tr>
+      <tr><td>…</td><td>…</td><td>…</td><td>…</td><td>…</td><td>…</td><td>…</td></tr>
+    </tbody>
+  </table>
+
+  <div class="reject">
+    <h3>Plot twist</h3>
+    <p style="margin:0;font-size:14px">Also name <b>1 creator you'd reject</b> — someone who looks good on paper but isn't actually right for us. 2–3 lines on why. (This is the part that tells us you can actually tell good fit from big numbers.)</p>
+  </div>
+</section>
+
+<section class="block" id="t2">
+  <div class="tasklabel"><span class="num">2</span>DM Replies</div>
+  <h2 class="title">Write your exact reply — word for word</h2>
+  <p class="lede">These are real DMs you'll get constantly. Write what you'd <i>actually</i> type back, not a summary of your strategy.</p>
+
+  <div class="dm"><div class="who">2K followers</div>"Hey I'd love to collab, what's the budget?"</div>
+  <div class="dm"><div class="who">40K followers</div>"Send me 4 pieces and I'll post a story"</div>
+  <div class="dm"><div class="who">Already shipped</div>"My video is ready but I'll post next week, busy rn"</div>
+
+  <div class="card" style="margin-top:18px">
+    <h3>What we're actually checking</h3>
+    <ul>
+      <li>Do you protect the budget without sounding cheap?</li>
+      <li>Do you know a <b>story ≠ a reel</b> isn't a fair trade for 4 pieces?</li>
+      <li>Can you politely hold someone accountable without losing the relationship?</li>
+    </ul>
+  </div>
+</section>
+
+<section class="block" id="t3">
+  <div class="tasklabel"><span class="num">3</span>Reel Script</div>
+  <h2 class="title">Script a reel for one of your creators</h2>
+  <p class="lede">Pick <b>one creator</b> from your Task 1 table and actually plan their reel.</p>
+
+  <div class="card">
+    <ul>
+      <li>Pick <b>2–3 product links</b> + one line on why each suits this specific creator</li>
+      <li>Write a <b>20–30 second script</b> — see table format below</li>
+      <li>End with one <b>CTA line</b></li>
+    </ul>
+  </div>
+
+  <table class="ex">
+    <thead><tr><th>Time</th><th>Shot</th><th>Dialogue / text on screen</th></tr></thead>
+    <tbody>
+      <tr><td>0–3s</td><td>Hook shot</td><td>…</td></tr>
+      <tr><td>3–15s</td><td>Product in action</td><td>…</td></tr>
+      <tr><td>15–25s</td><td>Styling / detail</td><td>…</td></tr>
+      <tr><td>25–30s</td><td>CTA</td><td>…</td></tr>
+    </tbody>
+  </table>
+
+  <div class="ig">
+    <div class="icon">📸</div>
+    <div>Before you start — actually look at <a href="https://www.instagram.com/croscrow.official/" target="_blank">@croscrow.official</a> so your script sounds like us, not a generic brand.</div>
+  </div>
+</section>
+
+<section class="block" id="t4">
+  <div class="tasklabel"><span class="num">✓</span>Final Step</div>
+  <h2 class="title">Done? Drop your Doc link below</h2>
+  <p class="lede">Make sure the Doc has <b>view access</b> turned on — we genuinely can't open it otherwise and that's a bad first impression to accidentally give us 🙂</p>
+
+  <div class="checkbar" onclick="this.querySelector('input').checked=!this.querySelector('input').checked; updateProgress();">
+    <input type="checkbox" id="c1"><span>Task 1 — Creator shortlist table + 1 rejection</span>
+  </div>
+  <div class="checkbar" onclick="this.querySelector('input').checked=!this.querySelector('input').checked; updateProgress();">
+    <input type="checkbox" id="c2"><span>Task 2 — All 3 DM replies written out</span>
+  </div>
+  <div class="checkbar" onclick="this.querySelector('input').checked=!this.querySelector('input').checked; updateProgress();">
+    <input type="checkbox" id="c3"><span>Task 3 — Reel script table + CTA line</span>
+  </div>
+  <div class="checkbar" onclick="this.querySelector('input').checked=!this.querySelector('input').checked; updateProgress();">
+    <input type="checkbox" id="c4"><span>Doc sharing set to "Anyone with the link can view"</span>
+  </div>
+
+  <div class="submit-card" style="margin-top:22px">
+    <h2>Submit your assignment</h2>
+    <p>One link, that's it. We'll review and get back to you either way.</p>
+
+    <div id="formWrap">
+      <div class="field">
+        <label>Your name</label>
+        <input type="text" id="fName" placeholder="Full name">
+      </div>
+      <div class="field">
+        <label>WhatsApp / phone number</label>
+        <input type="text" id="fPhone" placeholder="For us to reach you">
+      </div>
+      <div class="field">
+        <label>Google Doc link (view access)</label>
+        <input type="url" id="fLink" placeholder="https://docs.google.com/document/d/...">
+      </div>
+      <div class="field">
+        <label>Anything you want to add? (optional)</label>
+        <textarea id="fNotes" rows="3" placeholder="Notes, context, questions..."></textarea>
+      </div>
+      <button class="submitbtn" id="submitBtn" onclick="submitAssignment()">Submit assignment →</button>
+      <div class="msg" id="formMsg"></div>
+    </div>
+
+    <div class="success-wrap" id="successWrap">
+      <div class="big">🎉</div>
+      <h2 style="color:#fff">Got it — thank you!</h2>
+      <p style="color:#cfcfca">We'll review your assignment and reach out on WhatsApp either way, win or lose. Appreciate the effort 🙌</p>
+    </div>
+  </div>
+</section>
+
+</div>
+
+<footer>CROSCROW · Hiring Team · Questions? Just reply on WhatsApp</footer>
+
+<script>
+  // Prefill from query params (?id=<application_id>&name=...&phone=...)
+  const params = new URLSearchParams(location.search);
+  const appId = params.get('id') || '';
+  const qName = params.get('name') || '';
+  const qPhone = params.get('phone') || '';
+  if (qName) {
+    document.getElementById('applicantName').textContent = qName.split(' ')[0];
+    document.getElementById('fName').value = qName;
+  }
+  if (qPhone) document.getElementById('fPhone').value = qPhone;
+
+  // Scrollspy for tracker
+  const steps = document.querySelectorAll('.tstep');
+  const sections = ['t1','t2','t3','t4'].map(id => document.getElementById(id));
+  steps.forEach(s => s.addEventListener('click', () => {
+    document.getElementById(s.dataset.t).scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }));
+  function onScroll() {
+    let current = sections[0].id;
+    sections.forEach(sec => { if (window.scrollY + 140 >= sec.offsetTop) current = sec.id; });
+    steps.forEach(s => s.classList.toggle('active', s.dataset.t === current));
+  }
+  window.addEventListener('scroll', onScroll);
+
+  function updateProgress() {}
+
+  function submitAssignment() {
+    const name = document.getElementById('fName').value.trim();
+    const phone = document.getElementById('fPhone').value.trim();
+    const link = document.getElementById('fLink').value.trim();
+    const notes = document.getElementById('fNotes').value.trim();
+    const msg = document.getElementById('formMsg');
+    msg.className = 'msg';
+    msg.textContent = '';
+
+    if (!name || !phone || !link) {
+      msg.className = 'msg err';
+      msg.textContent = 'Name, phone and your Doc link are required.';
+      return;
+    }
+    if (!/^https?:\/\/.*docs\.google\.com/.test(link)) {
+      msg.className = 'msg err';
+      msg.textContent = 'Please paste a valid Google Docs link.';
+      return;
+    }
+
+    const btn = document.getElementById('submitBtn');
+    btn.disabled = true;
+    btn.textContent = 'Submitting...';
+
+    fetch('/assignments/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ application_id: appId, role: 'social', full_name: name, phone, doc_link: link, notes }),
+    })
+      .then(r => r.json().then(d => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!ok) throw new Error(d.error || 'Something went wrong.');
+        document.getElementById('formWrap').style.display = 'none';
+        document.getElementById('successWrap').classList.add('show');
+      })
+      .catch(e => {
+        msg.className = 'msg err';
+        msg.textContent = e.message;
+        btn.disabled = false;
+        btn.textContent = 'Submit assignment →';
+      });
+  }
+</script>
+</body>
+</html>
