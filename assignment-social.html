@@ -446,13 +446,16 @@
     if (pct >= 80) return 'Almost there';
     if (pct >= 50) return 'More than halfway';
     if (pct >= 20) return 'Keep going';
-    return 'Just getting started';
+    return 'Started';
   }
   function updateFormProgress() {
     const creatorHandlesFilled = CREATOR_SLOTS.filter(slot => fval(slot.key + '_handle')).length;
     const otherFilled = REQUIRED_FIELD_IDS.filter(id => val(id)).length;
     const totalRequired = CREATOR_SLOTS.length + REQUIRED_FIELD_IDS.length;
-    const pct = Math.min(100, Math.round((creatorHandlesFilled + otherFilled) / totalRequired * 100));
+    // Floor at 5% — opening the assignment (from the WA link) counts as the
+    // first step taken, rather than showing 0% right up until the applicant
+    // fills something in themselves.
+    const pct = Math.max(5, Math.min(100, Math.round((creatorHandlesFilled + otherFilled) / totalRequired * 100)));
     document.getElementById('progressRail').style.width = pct + '%';
     document.getElementById('progressPctText').textContent = pct + '% · ' + progressWord(pct);
   }
