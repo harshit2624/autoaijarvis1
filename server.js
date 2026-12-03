@@ -3668,18 +3668,12 @@ function templateNewOrderVendor({ order, vendorName }) {
   `);
 }
 
-// WhatsApp heads-up sent to a vendor the moment any order containing their
-// product is placed (COD included — doesn't wait for customer confirmation).
-// Deliberately leaves out the shipping address: vendor taps the portal link
-// to see the full order when they're ready to pack it.
-async function waNotifyVendorNewOrder(payload, vendorName) {
-  if (!mdb || !waSocket) return;
-  const vp = await mdb.collection('vendor_profiles').findOne({ vendor_name: vendorName }, { projection: { phone: 1 } }).catch(() => null);
-  const phone10 = (vp?.phone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
-  if (phone10.length !== 10) return;
-
+// Builds the vendor new-order WA message (caption + header image) — shared
+// by the real send (waNotifyVendorNewOrder) and the admin demo endpoint
+// below, so the demo is byte-for-byte what a vendor actually receives.
+async function buildVendorOrderWAMessage(payload, vendorName) {
   const myItems = (payload.line_items || []).filter(li => li.vendor === vendorName);
-  if (!myItems.length) return;
+  if (!myItems.length) return null;
 
   const enriched = await enrichOrderImages({ line_items: myItems.map(li => ({ ...li })) }).catch(() => null);
   const imageUrl = enriched?.line_items?.find(li => li.image_url)?.image_url || null;
@@ -3710,6 +3704,23 @@ async function waNotifyVendorNewOrder(payload, vendorName) {
   }).join('\n');
 
   const caption = `🆕 *NEW ORDER* — ${payload.name}\n\n${itemLines}\n\nCUSTOMER  ${customerName}\n${paymentLine}\n\n⏱ Pack & dispatch within 48h.\n📋 Full order + address: ${SERVER_URL}/vendor.html`;
+
+  return { caption, imageUrl };
+}
+
+// WhatsApp heads-up sent to a vendor the moment any order containing their
+// product is placed (COD included — doesn't wait for customer confirmation).
+// Deliberately leaves out the shipping address: vendor taps the portal link
+// to see the full order when they're ready to pack it.
+async function waNotifyVendorNewOrder(payload, vendorName) {
+  if (!mdb || !waSocket) return;
+  const vp = await mdb.collection('vendor_profiles').findOne({ vendor_name: vendorName }, { projection: { phone: 1 } }).catch(() => null);
+  const phone10 = (vp?.phone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
+  if (phone10.length !== 10) return;
+
+  const built = await buildVendorOrderWAMessage(payload, vendorName);
+  if (!built) return;
+  const { caption, imageUrl } = built;
 
   const jid = `91${phone10}@s.whatsapp.net`;
   try {
@@ -11364,6 +11375,38 @@ app.post("/admin/email-settings/test-template", adminAuth, async (req, res) => {
     await transporter.sendMail({ from: `"${cfg.fromName || 'CROSCROW'}" <${cfg.fromEmail || cfg.user}>`, to, subject: tpl.subject, html: tpl.html });
     res.json({ ok: true, message: `Test "${template}" sent to ${to}` });
   } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// POST /admin/vendor-new-order-wa-demo — sends the new vendor-order WA
+// message (same builder the real send uses) to the admin's own WhatsApp
+// number instead of the vendor, using the most recent real order as sample
+// data, so admin can review wording/layout before it goes to vendors live.
+app.post("/admin/vendor-new-order-wa-demo", adminAuth, async (req, res) => {
+  try {
+    if (!waSocket || !waConnected) return res.status(400).json({ error: "WhatsApp not connected" });
+    const { shopifyId } = req.body || {};
+    let payload;
+    if (shopifyId) {
+      payload = await shopifyREST(`/orders/${shopifyId}.json`).then(d => d.order);
+    } else {
+      const d = await shopifyREST('/orders.json?limit=1&status=any');
+      payload = d.orders?.[0];
+    }
+    if (!payload) return res.status(404).json({ error: "No order found" });
+
+    const vendorName = payload.line_items?.find(li => li.vendor)?.vendor;
+    if (!vendorName) return res.status(400).json({ error: "Order has no vendor on its line items" });
+
+    const built = await buildVendorOrderWAMessage(payload, vendorName);
+    if (!built) return res.status(400).json({ error: "Could not build message" });
+
+    const demoCaption = `🧪 *DEMO — this is what ${vendorName} sees for ${payload.name}*\n\n${built.caption}`;
+    const jid = `91${WA_ADMIN_NO}@s.whatsapp.net`;
+    if (built.imageUrl) await waSocket.sendMessage(jid, { image: { url: built.imageUrl }, caption: demoCaption });
+    else await waSocket.sendMessage(jid, { text: demoCaption });
+
+    res.json({ ok: true, order: payload.name, vendor: vendorName, sent_to: WA_ADMIN_NO });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 // POST /admin/resend-order-email — send real template for a real order
