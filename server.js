@@ -26033,18 +26033,19 @@ app.put('/admin/careers/applications/:id', adminAuth, async (req, res) => {
 // admin can see who's actually completed the assignment vs. just applied.
 app.post('/assignments/submit', async (req, res) => {
   try {
-    const { application_id, role, full_name, phone, doc_link, notes } = req.body || {};
-    if (!full_name?.trim() || !phone?.trim() || !doc_link?.trim())
-      return res.status(400).json({ error: 'Name, phone and Doc link are required.' });
-    if (!/^https?:\/\/.*docs\.google\.com/.test(doc_link.trim()))
-      return res.status(400).json({ error: 'Please paste a valid Google Docs link.' });
+    const { application_id, role, full_name, phone, creators, rejection, dm_replies, reel, notes } = req.body || {};
+    if (!full_name?.trim() || !phone?.trim())
+      return res.status(400).json({ error: 'Name and phone are required.' });
 
     const doc = {
       application_id: application_id || '',
       role: role || '',
       full_name: full_name.trim(),
       phone: phone.trim(),
-      doc_link: doc_link.trim(),
+      creators: Array.isArray(creators) ? creators : [],
+      rejection: rejection?.trim() || '',
+      dm_replies: Array.isArray(dm_replies) ? dm_replies : [],
+      reel: reel && typeof reel === 'object' ? reel : {},
       notes: notes?.trim() || '',
       status: 'new',
       submitted_at: new Date().toISOString(),
@@ -26055,12 +26056,13 @@ app.post('/assignments/submit', async (req, res) => {
       try {
         await mdb.collection('job_applications').updateOne(
           { _id: new ObjectId(application_id) },
-          { $set: { assignment_submitted: true, assignment_submitted_at: doc.submitted_at, assignment_doc_link: doc.doc_link } }
+          { $set: { assignment_submitted: true, assignment_submitted_at: doc.submitted_at } }
         );
       } catch {}
     }
 
-    waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nASSIGNMENT SUBMITTED\n────────────────\nROLE   ${role || '—'}\nNAME   ${doc.full_name}\nPHONE  ${doc.phone}\nDOC    ${doc.doc_link}\n\`\`\``).catch(() => {});
+    const creatorLines = doc.creators.map((c, i) => `${i + 1}. ${c.type || '—'} — ${c.handle || '(blank)'}`).join('\n');
+    waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nASSIGNMENT SUBMITTED\n────────────────\nROLE   ${role || '—'}\nNAME   ${doc.full_name}\nPHONE  ${doc.phone}\n────────────────\n${creatorLines}\n────────────────\nReview in admin → Job Applications → Assignments\n\`\`\``).catch(() => {});
 
     res.json({ success: true });
   } catch (err) {

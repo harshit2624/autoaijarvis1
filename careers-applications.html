@@ -31,6 +31,16 @@
   .exp-cell { max-width: 260px; white-space: pre-wrap; }
   a.link { color: #1d4ed8; }
   .count { font-size: 12px; color: var(--dim); margin-bottom: 10px; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 16px; }
+  .tabs button { padding: 8px 16px; border-radius: 7px; border: 1.5px solid var(--border); background: #fff; font-size: 13px; font-weight: 700; cursor: pointer; }
+  .tabs button.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+  details.sub-detail { margin-top: 6px; }
+  details.sub-detail summary { cursor: pointer; font-size: 12px; color: #1d4ed8; font-weight: 700; }
+  .sub-block { background: #fafaf8; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 8px; font-size: 12.5px; }
+  .sub-block h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--dim); }
+  .sub-block + .sub-block { margin-top: 10px; }
+  .sub-block table.mini { width: 100%; font-size: 12px; }
+  .sub-block table.mini td { padding: 4px 6px; border: none; }
 </style>
 </head>
 <body>
@@ -46,31 +56,57 @@
 <div class="wrap" id="appWrap" style="display:none">
   <h1>Job Applications</h1>
   <div class="sub">All submissions from the careers page, newest first.</div>
-  <div class="filters">
-    <select id="fRole" onchange="load()">
-      <option value="">All roles</option>
-      <option value="ops">Operations</option>
-      <option value="support">Support</option>
-      <option value="social">Social/Content</option>
-    </select>
-    <select id="fStatus" onchange="load()">
-      <option value="">All statuses</option>
-      <option value="new">New</option>
-      <option value="shortlisted">Shortlisted</option>
-      <option value="rejected">Rejected</option>
-      <option value="hired">Hired</option>
-    </select>
+
+  <div class="tabs">
+    <button id="tabApps" class="active" onclick="switchTab('apps')">Applications</button>
+    <button id="tabAssign" onclick="switchTab('assign')">Assignments</button>
   </div>
-  <div class="count" id="count"></div>
-  <table>
-    <thead>
-      <tr>
-        <th>Submitted</th><th>Name</th><th>Role</th><th>Type</th><th>Gender</th><th>Age</th>
-        <th>Status</th><th>City</th><th>Contact</th><th>Experience</th><th>Links</th><th></th>
-      </tr>
-    </thead>
-    <tbody id="rows"></tbody>
-  </table>
+
+  <div id="viewApps">
+    <div class="filters">
+      <select id="fRole" onchange="load()">
+        <option value="">All roles</option>
+        <option value="ops">Operations</option>
+        <option value="support">Support</option>
+        <option value="social">Social/Content</option>
+      </select>
+      <select id="fStatus" onchange="load()">
+        <option value="">All statuses</option>
+        <option value="new">New</option>
+        <option value="shortlisted">Shortlisted</option>
+        <option value="rejected">Rejected</option>
+        <option value="hired">Hired</option>
+      </select>
+    </div>
+    <div class="count" id="count"></div>
+    <table>
+      <thead>
+        <tr>
+          <th>Submitted</th><th>Name</th><th>Role</th><th>Type</th><th>Gender</th><th>Age</th>
+          <th>Status</th><th>City</th><th>Contact</th><th>Experience</th><th>Links</th><th></th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+
+  <div id="viewAssign" style="display:none">
+    <div class="filters">
+      <select id="fAssignRole" onchange="loadAssignments()">
+        <option value="">All roles</option>
+        <option value="ops">Operations</option>
+        <option value="support">Support</option>
+        <option value="social">Social/Content</option>
+      </select>
+    </div>
+    <div class="count" id="assignCount"></div>
+    <table>
+      <thead>
+        <tr><th>Submitted</th><th>Name</th><th>Role</th><th>Contact</th><th>Details</th><th></th></tr>
+      </thead>
+      <tbody id="assignRows"></tbody>
+    </table>
+  </div>
 </div>
 
 <script>
@@ -135,6 +171,62 @@
   function setStatus(id, status) {
     fetch('/admin/careers/applications/' + id, { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN }, body: JSON.stringify({ status: status }) })
       .catch(function () { alert('Failed to update status'); });
+  }
+
+  function switchTab(tab) {
+    document.getElementById('tabApps').classList.toggle('active', tab === 'apps');
+    document.getElementById('tabAssign').classList.toggle('active', tab === 'assign');
+    document.getElementById('viewApps').style.display = tab === 'apps' ? 'block' : 'none';
+    document.getElementById('viewAssign').style.display = tab === 'assign' ? 'block' : 'none';
+    if (tab === 'assign') loadAssignments();
+  }
+
+  function setAssignStatus(id, status) {
+    fetch('/admin/assignments/submissions/' + id, { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN }, body: JSON.stringify({ status: status }) })
+      .catch(function () { alert('Failed to update status'); });
+  }
+
+  function renderCreatorsTable(creators) {
+    if (!creators || !creators.length) return '<span class="muted">—</span>';
+    var rows = creators.map(function (c) {
+      return '<tr><td>' + esc(c.type) + '</td><td>' + esc(c.handle) + '</td><td>' + esc(c.followers) + '</td><td>' + esc(c.avg_views) + '</td>' +
+        '<td>' + esc(c.fit) + '</td><td>' + esc(c.offer) + '</td></tr>';
+    }).join('');
+    return '<table class="mini"><tr><th>Type</th><th>Handle</th><th>Followers</th><th>Views</th><th>Fit</th><th>Offer</th></tr>' + rows + '</table>';
+  }
+
+  function loadAssignments() {
+    var role = document.getElementById('fAssignRole').value;
+    var qs = role ? ('?role=' + role) : '';
+    fetch('/admin/assignments/submissions' + qs, { headers: { Authorization: 'Bearer ' + TOKEN } })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        var subs = d.submissions || [];
+        document.getElementById('assignCount').textContent = subs.length + ' submission' + (subs.length === 1 ? '' : 's');
+        document.getElementById('assignRows').innerHTML = subs.map(function (s) {
+          var detailId = 'detail_' + s._id;
+          var creatorsHtml = renderCreatorsTable(s.creators);
+          var dmHtml = (s.dm_replies || []).map(function (r, i) { return '<div style="margin-bottom:6px"><b>DM ' + (i + 1) + ':</b> ' + esc(r) + '</div>'; }).join('');
+          var reel = s.reel || {};
+          var prodHtml = (reel.products || []).map(function (p) { return '<div>' + esc(p.link) + ' — ' + esc(p.why) + '</div>'; }).join('');
+          var scriptHtml = (reel.script || []).map(function (sc) { return '<div><b>' + esc(sc.time) + ':</b> ' + esc(sc.shot) + ' — ' + esc(sc.text) + '</div>'; }).join('');
+          return '<tr>' +
+            '<td class="muted">' + new Date(s.submitted_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) + '</td>' +
+            '<td><strong>' + esc(s.full_name) + '</strong></td>' +
+            '<td>' + esc(s.role) + '</td>' +
+            '<td class="muted">' + esc(s.phone) + '</td>' +
+            '<td><details class="sub-detail"><summary>View full submission</summary>' +
+              '<div class="sub-block"><h4>Creator shortlist</h4>' + creatorsHtml + '</div>' +
+              '<div class="sub-block"><h4>Rejected creator</h4>' + esc(s.rejection) + '</div>' +
+              '<div class="sub-block"><h4>DM replies</h4>' + dmHtml + '</div>' +
+              '<div class="sub-block"><h4>Reel — for ' + esc(reel.creator) + '</h4>' + prodHtml + scriptHtml + '<div style="margin-top:6px"><b>CTA:</b> ' + esc(reel.cta) + '</div></div>' +
+            '</details></td>' +
+            '<td><select class="status-sel" onchange="setAssignStatus(\'' + s._id + '\', this.value)">' +
+              ['new', 'shortlisted', 'rejected', 'hired'].map(function (st) { return '<option value="' + st + '"' + (s.status === st ? ' selected' : '') + '>' + st + '</option>'; }).join('') +
+            '</select></td>' +
+          '</tr>';
+        }).join('') || '<tr><td colspan="6" class="muted">No submissions yet.</td></tr>';
+      });
   }
 
   if (TOKEN) { document.getElementById('login').style.display = 'none'; document.getElementById('appWrap').style.display = 'block'; load(); }
