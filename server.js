@@ -16323,7 +16323,11 @@ async function triggerPenalty(shopifyId, vendorName, orderName, reason) {
     await sendEmail({ to: vcfg.email, subject: isPickupFailure ? `⚠️ Pickup Failed: ${orderName || shopifyId}` : `⚠️ Penalty Triggered: ${orderName || shopifyId}`, html, shopifyId, trigger: isPickupFailure ? 'penalty_triggered_pickup_failure' : 'penalty_triggered' });
   }
 
-  // WA penalty notification — Cloud API template first, Baileys fallback.
+  // WA penalty notification — free Cloud API session message first (no
+  // charge, only works if vendor messaged within the last 24h), paid
+  // template only as the fallback when that's rejected for being outside
+  // the session window. Saves the per-message template cost on every
+  // penalty where the vendor already has us engaged.
   {
     try {
       const vendorProfile = await mdb.collection('vendor_profiles').findOne({ vendor_name: vendorName }, { projection: { phone: 1, _id: 0 } });
@@ -16334,25 +16338,21 @@ async function triggerPenalty(shopifyId, vendorName, orderName, reason) {
         const reasonLabel = reason === '48hr_breach' ? 'Order not shipped within 48 hours of confirmation' : reason === 'eta_breach' ? 'Order not shipped by your committed ETA date' : isPickupFailureWA ? 'Tracking number created but courier never picked it up within 48 hours' : 'Manual penalty by admin';
         const penaltyToken = await createVendorUpdateToken(shopifyId, orderName || shopifyId, vendorName, '').catch(() => null);
         const _Fpen = '```';
-        // vendor_penalty_pickup_failure_v1 — submitted to Meta 2026-10-29,
-        // PENDING approval; falls through to the Baileys plain-text message
-        // below until approved. Previously this reused the generic
-        // VENDOR_PENALTY_TRIGGERED template for a pickup failure too, with
-        // only the reasonLabel param differing — easy to miss at a glance.
         const penaltyMsg = isPickupFailureWA
           ? `${_Fpen}\n▪ C R O S C R O W ▪\nPICKUP NEVER HAPPENED 📦\n────────────────\nORDER  ${orderName || shopifyId}\nVENDOR ${vendorName}\n────────────────\nREASON ${reasonLabel}\nAMT    ₹100\n────────────────\nTreated same as a non-\ndispatch. Already re-shipped\nwith a new AWB? Reply to\nthis message with it.\n${penaltyToken ? `\nUPDATE HERE (no login)\ndashboard.croscrow.com/vendor/update/${penaltyToken}` : ''}\n${_Fpen}`
           : `${_Fpen}\n▪ C R O S C R O W ▪\nPENALTY TRIGGERED 🚨\n────────────────\nORDER  ${orderName || shopifyId}\nVENDOR ${vendorName}\n────────────────\nREASON ${reasonLabel}\nAMT    ₹100\n────────────────\nDeducted from next\nsettlement. To dispute,\nreply to this message.\n${penaltyToken ? `\nUPDATE HERE (no login)\ndashboard.croscrow.com/vendor/update/${penaltyToken}` : ''}\n${_Fpen}`;
-        const cloudResult = isPickupFailureWA
-          ? await sendWACloudTemplate({ phone10: rawPhone, templateName: WA_TPL.VENDOR_PENALTY_PICKUP_FAILURE, bodyParams: [orderName || shopifyId, '100'], urlButtonParam: penaltyToken || '' })
-          : await sendWACloudTemplate({ phone10: rawPhone, templateName: WA_TPL.VENDOR_PENALTY_TRIGGERED, bodyParams: [orderName || shopifyId, reasonLabel], urlButtonParam: penaltyToken || '' });
-        let actualJid = jid;
+
+        let via = 'cloud_session';
+        let cloudResult = await waCloudSendSession(jid, { text: penaltyMsg });
         if (!cloudResult.sent) {
-          if (!waSocket || !waConnected) throw new Error(`Cloud API failed (${cloudResult.reason}) and Baileys not connected`);
-          const sent = await waSocket.sendMessage(jid, { text: penaltyMsg });
-          actualJid = sent?.key?.remoteJid || jid;
+          via = 'cloud_template';
+          cloudResult = isPickupFailureWA
+            ? await sendWACloudTemplate({ phone10: rawPhone, templateName: WA_TPL.VENDOR_PENALTY_PICKUP_FAILURE, bodyParams: [orderName || shopifyId, '100'], urlButtonParam: penaltyToken || '' })
+            : await sendWACloudTemplate({ phone10: rawPhone, templateName: WA_TPL.VENDOR_PENALTY_TRIGGERED, bodyParams: [orderName || shopifyId, reasonLabel], urlButtonParam: penaltyToken || '' });
+          if (!cloudResult.sent) throw new Error(`Free session rejected and template failed: ${cloudResult.reason}`);
         }
-        await mdb.collection('wa_vendor_jids').updateOne({ phone: rawPhone }, { $set: { phone: rawPhone, jid: actualJid, updated_at: new Date().toISOString() } }, { upsert: true }).catch(() => {});
-        console.log(`📲 WA penalty notification sent: ${orderName} / ${vendorName} (via ${cloudResult.sent ? 'Cloud API' : 'Baileys'})`);
+        await mdb.collection('wa_vendor_jids').updateOne({ phone: rawPhone }, { $set: { phone: rawPhone, jid, updated_at: new Date().toISOString() } }, { upsert: true }).catch(() => {});
+        console.log(`📲 WA penalty notification sent: ${orderName} / ${vendorName} (via ${via})`);
       }
     } catch (e) { waLogVendorSendFailure(vendorName, rawPhone, 'penalty_triggered', orderName, e).catch(()=>{}); }
   }
