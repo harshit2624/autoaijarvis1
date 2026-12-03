@@ -26043,6 +26043,78 @@ app.put('/admin/careers/applications/:id', adminAuth, async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// Pulls a public Instagram profile's real stats (followers, posts, verified,
+// bio) via Apify's instagram-profile-scraper actor, so admin can cross-check
+// what an applicant claims about a creator against reality instead of
+// trusting the typed-in numbers at face value. Cached 24h per username —
+// each Apify call costs a fraction of a cent, but there's no reason to pay
+// for the same handle twice in one review session.
+async function fetchInstagramProfile(usernameRaw) {
+  const username = String(usernameRaw || '')
+    .trim()
+    .replace(/^https?:\/\/(www\.)?instagram\.com\//i, '')
+    .replace(/^@/, '')
+    .replace(/\/.*$/, '')
+    .replace(/\?.*$/, '');
+  if (!username || !/^[a-zA-Z0-9._]{1,30}$/.test(username)) return { found: false, reason: 'invalid_username' };
+
+  const cacheKey = username.toLowerCase();
+  const cached = await mdb.collection('instagram_lookup_cache').findOne({ _id: cacheKey });
+  if (cached && Date.now() - new Date(cached.fetched_at).getTime() < 24 * 3600 * 1000) {
+    return cached.data;
+  }
+
+  const token = process.env.APIFY_API_TOKEN;
+  if (!token) return { found: false, reason: 'not_configured' };
+
+  try {
+    const res = await fetch(`https://api.apify.com/v2/acts/apify~instagram-profile-scraper/run-sync-get-dataset-items?token=${token}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ usernames: [username] }),
+    });
+    const arr = await res.json();
+    const d = arr?.[0];
+    if (!d || d.username === undefined) {
+      const result = { found: false, reason: 'not_found' };
+      await mdb.collection('instagram_lookup_cache').updateOne({ _id: cacheKey }, { $set: { data: result, fetched_at: new Date().toISOString() } }, { upsert: true });
+      return result;
+    }
+    const result = {
+      found: true,
+      username: d.username, fullName: d.fullName || '',
+      followersCount: d.followersCount ?? null, followsCount: d.followsCount ?? null,
+      postsCount: d.postsCount ?? null, verified: !!d.verified,
+      isBusinessAccount: !!d.isBusinessAccount, private: !!d.private,
+      profilePicUrl: d.profilePicUrl || '', biography: d.biography || '',
+    };
+    await mdb.collection('instagram_lookup_cache').updateOne({ _id: cacheKey }, { $set: { data: result, fetched_at: new Date().toISOString() } }, { upsert: true });
+    return result;
+  } catch (e) {
+    return { found: false, reason: e.message };
+  }
+}
+
+// POST /assignments/instagram-lookup — public, called from the assignment
+// pages as the applicant fills in each creator's handle. Simple per-IP rate
+// limit (1 call per 2s) since each miss costs a real (tiny) Apify fee.
+const _igLookupLastCallByIp = new Map();
+app.post('/assignments/instagram-lookup', async (req, res) => {
+  try {
+    const ip = req.ip || req.connection?.remoteAddress || 'unknown';
+    const last = _igLookupLastCallByIp.get(ip) || 0;
+    if (Date.now() - last < 2000) return res.status(429).json({ error: 'Too many requests, slow down.' });
+    _igLookupLastCallByIp.set(ip, Date.now());
+
+    const { username } = req.body || {};
+    if (!username?.trim()) return res.status(400).json({ error: 'username required' });
+    const result = await fetchInstagramProfile(username);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ found: false, reason: err.message });
+  }
+});
+
 // POST /assignments/submit — public, from assignment-<role>.html pages.
 // Stores the applicant's Doc link and flags their job_applications row so
 // admin can see who's actually completed the assignment vs. just applied.

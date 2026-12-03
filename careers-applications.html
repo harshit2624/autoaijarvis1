@@ -190,13 +190,27 @@
       .catch(function () { alert('Failed to update status'); });
   }
 
+  function fmtCount(n) {
+    if (n === null || n === undefined) return '—';
+    if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
+    if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'K';
+    return String(n);
+  }
   function renderCreatorsTable(creators) {
     if (!creators || !creators.length) return '<span class="muted">—</span>';
     var rows = creators.map(function (c) {
+      var v = c.verified_ig;
+      var realCell = '<span class="muted">not checked</span>';
+      if (v && v.found) {
+        realCell = fmtCount(v.followersCount) + ' followers · ' + fmtCount(v.postsCount) + ' posts' + (v.verified ? ' · ✓' : '') + (v.private ? ' · private' : '');
+      } else if (v && !v.found) {
+        realCell = '<span style="color:#991b1b">handle not found on Instagram</span>';
+      }
       return '<tr><td>' + esc(c.type) + '</td><td>' + esc(c.handle) + '</td><td>' + esc(c.followers) + '</td><td>' + esc(c.avg_views) + '</td>' +
+        '<td style="font-size:11.5px">' + realCell + '</td>' +
         '<td>' + esc(c.fit) + '</td><td>' + esc(c.offer) + '</td></tr>';
     }).join('');
-    return '<table class="mini"><tr><th>Type</th><th>Handle</th><th>Followers</th><th>Views</th><th>Fit</th><th>Offer</th></tr>' + rows + '</table>';
+    return '<table class="mini"><tr><th>Type</th><th>Handle</th><th>Claimed Followers</th><th>Claimed Views</th><th>Real (Instagram)</th><th>Fit</th><th>Offer</th></tr>' + rows + '</table>';
   }
 
   function loadAssignments() {
