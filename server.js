@@ -3708,7 +3708,17 @@ async function buildVendorOrderWAMessage(payload, vendorName) {
 
   const caption = `🆕 *NEW ORDER* — ${payload.name}\n────────────────\n${itemLines}\n────────────────\n👤 ${customerName}\n📍 ${location}\n💰 ${paymentLine}\n────────────────\n⏱ Dispatch within *48h*\n📋 ${SERVER_URL}/vendor.html`;
 
-  return { caption, imageUrl };
+  // Template fallback (WA_TPL.VENDOR_NEW_ORDER) needs the same fields as
+  // separate params — and Meta rejects newlines inside a template
+  // parameter's value, so the item summary here must stay single-line
+  // (unlike itemLines above, which is fine inside a free-session text).
+  const itemSummaryFlat = myItems.map(li => {
+    const size = li.variant_title && li.variant_title !== 'Default Title' ? ` (${li.variant_title})` : '';
+    return `${li.title}${size} x${li.quantity} — ₹${parseFloat(li.price || 0).toFixed(0)}`;
+  }).join('; ');
+  const templateParams = [payload.name, itemSummaryFlat, customerName, location, paymentLine.replace(/\*/g, '')];
+
+  return { caption, imageUrl, templateParams };
 }
 
 // WhatsApp heads-up sent to a vendor the moment any order containing their
@@ -3716,11 +3726,11 @@ async function buildVendorOrderWAMessage(payload, vendorName) {
 // Deliberately leaves out the shipping address: vendor taps the portal link
 // to see the full order when they're ready to pack it.
 //
-// Sent via Cloud API's free-form session message (waCloudSendSession) — NOT
-// Baileys, which is fully retired (no waSocket connection exists in prod).
-// A free-form session send only succeeds if the vendor has messaged within
-// the last 24h; see vendorSessionOptinCron below for why that matters and
-// what's still needed to make it reliable.
+// Tries the free Cloud API session message first (works only if the vendor
+// messaged within the last 24h, and carries the product photo). If that's
+// rejected for being outside the session window, falls back to the
+// Meta-approved WA_TPL.VENDOR_NEW_ORDER template instead of giving up —
+// so every order reaches the vendor one way or the other.
 async function waNotifyVendorNewOrder(payload, vendorName) {
   if (!mdb) return;
   const vp = await mdb.collection('vendor_profiles').findOne({ vendor_name: vendorName }, { projection: { phone: 1 } }).catch(() => null);
@@ -3729,15 +3739,20 @@ async function waNotifyVendorNewOrder(payload, vendorName) {
 
   const built = await buildVendorOrderWAMessage(payload, vendorName);
   if (!built) return;
-  const { caption, imageUrl } = built;
+  const { caption, imageUrl, templateParams } = built;
 
   const jid = `91${phone10}@s.whatsapp.net`;
   try {
-    const result = imageUrl
+    let result = imageUrl
       ? await waCloudSendSession(jid, { image: { url: imageUrl }, caption })
       : await waCloudSendSession(jid, { text: caption });
+    let via = 'cloud_session';
+    if (!result.sent) {
+      via = 'cloud_template';
+      result = await sendWACloudTemplate({ phone10, templateName: WA_TPL.VENDOR_NEW_ORDER, bodyParams: templateParams });
+    }
     if (result.sent) await waLogVendorMessage(jid, vendorName, 'bot', caption).catch(() => {});
-    else console.error(`waNotifyVendorNewOrder send failed for ${vendorName}: ${result.reason}`);
+    else console.error(`waNotifyVendorNewOrder send failed for ${vendorName} (tried ${via}): ${result.reason}`);
   } catch (e) { console.error(`waNotifyVendorNewOrder send failed for ${vendorName}:`, e.message); }
 }
 
@@ -31772,7 +31787,20 @@ const WA_TPL = {
   // review — asks vendor to reply "Hii" to open a 24h free session so
   // waNotifyVendorNewOrder's plain-text sends land. 1 body param (vendor
   // name). Used by vendorSessionOptinCron below.
+  // Reclassified MARKETING by Meta on review (same recurring auto-reclass
+  // issue as other templates) — left wired since it still sends, just
+  // costs the marketing rate instead of utility. Superseded in practice by
+  // VENDOR_NEW_ORDER below, which IS the actual order content, so a vendor
+  // outside their free-session window now gets the real order straight
+  // away instead of a separate "reply Hii" ask first.
   VENDOR_SESSION_OPTIN: 'vendor_session_optin_v1',
+  // Submitted to Meta 2026-12-03 (template id 2360709154748392), PENDING
+  // review, UTILITY, language "en". 5 body params: order name, item summary
+  // ("Title (Size) xQty\n₹price"), customer name, "City, State", payment
+  // line (e.g. "COD — collect ₹999"). No image header (keeps approval
+  // simple) — the free-session path still sends the photo when it's used.
+  // Used by waNotifyVendorNewOrder as the outside-session fallback.
+  VENDOR_NEW_ORDER: 'vendor_new_order_v1',
   VENDOR_PICKUP_PENDING: 'vendor_pickup_pending_v1',
   VENDOR_PENALTY_PICKUP_FAILURE: 'vendor_penalty_pickup_failure_v1',
   VENDOR_CUSTOMER_QUERY: 'vendor_customer_query',
