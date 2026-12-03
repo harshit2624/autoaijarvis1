@@ -169,6 +169,28 @@
             <label>City <span class="req">*</span></label>
             <input type="text" name="city" required>
           </div>
+          <div class="field">
+            <label>Gender <span class="req">*</span></label>
+            <select name="gender" required>
+              <option value="" disabled selected>Select</option>
+              <option value="Male">Male</option>
+              <option value="Female">Female</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Age <span class="req">*</span></label>
+            <input type="number" name="age" min="16" max="80" required>
+          </div>
+          <div class="field">
+            <label>Current status <span class="req">*</span></label>
+            <select name="current_status" required>
+              <option value="" disabled selected>Select</option>
+              <option value="High School">High school</option>
+              <option value="College">In college</option>
+              <option value="Graduated">Graduated</option>
+              <option value="Working">Already working somewhere</option>
+            </select>
+          </div>
         </div>
 
         <div class="card">

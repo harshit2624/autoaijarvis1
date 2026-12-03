@@ -25854,14 +25854,18 @@ app.get('/admin/onboards', adminAuth, async (req, res) => {
 app.post('/careers/apply', async (req, res) => {
   try {
     const {
-      full_name, phone, email, city,
+      full_name, phone, email, city, gender, age, current_status,
       role, position_type, experience_years, experience_desc,
       availability, languages, tools, resume_link, portfolio_link,
       expected_compensation, linkedin, how_heard, why_join,
     } = req.body || {};
 
-    if (!full_name?.trim() || !phone?.trim() || !email?.trim() || !city?.trim() || !role?.trim() || !position_type?.trim() || !experience_desc?.trim() || !why_join?.trim())
+    if (!full_name?.trim() || !phone?.trim() || !email?.trim() || !city?.trim() || !gender?.trim() || !age || !current_status?.trim() || !role?.trim() || !position_type?.trim() || !experience_desc?.trim() || !why_join?.trim())
       return res.status(400).json({ error: 'Please fill in all required fields.' });
+    if (!['Male', 'Female'].includes(gender)) return res.status(400).json({ error: 'Invalid gender selected.' });
+    const ageNum = parseInt(age, 10);
+    if (!Number.isFinite(ageNum) || ageNum < 16 || ageNum > 80) return res.status(400).json({ error: 'Please enter a valid age.' });
+    if (!['High School', 'College', 'Graduated', 'Working'].includes(current_status)) return res.status(400).json({ error: 'Invalid current status selected.' });
 
     const ROLE_LABELS = {
       ops: 'Operations Management (Orders, Returns & Exchange)',
@@ -25875,6 +25879,9 @@ app.post('/careers/apply', async (req, res) => {
       phone: phone.trim(),
       email: email.toLowerCase().trim(),
       city: city.trim(),
+      gender,
+      age: ageNum,
+      current_status,
       role,
       role_label: ROLE_LABELS[role],
       position_type: position_type.trim(),
@@ -25896,7 +25903,7 @@ app.post('/careers/apply', async (req, res) => {
     await mdb.collection('job_applications').insertOne(doc);
     auditLog('public', 'job_application_submit', '', { email: doc.email, role: doc.role });
 
-    waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nNEW JOB APPLICATION\n────────────────\nROLE     ${doc.role_label}\nTYPE     ${doc.position_type}\nNAME     ${doc.full_name}\nPHONE    ${doc.phone}\nEMAIL    ${doc.email}\nCITY     ${doc.city}\nEXP      ${doc.experience_years || '—'}\n────────────────\nAdmin → Careers\n\`\`\``).catch(() => {});
+    waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nNEW JOB APPLICATION\n────────────────\nROLE     ${doc.role_label}\nTYPE     ${doc.position_type}\nNAME     ${doc.full_name}\nPHONE    ${doc.phone}\nEMAIL    ${doc.email}\nCITY     ${doc.city}\nGENDER   ${doc.gender} · AGE ${doc.age}\nSTATUS   ${doc.current_status}\nEXP      ${doc.experience_years || '—'}\n────────────────\nAdmin → Careers\n\`\`\``).catch(() => {});
 
     res.json({ success: true });
   } catch (err) {
