@@ -3726,6 +3726,26 @@ async function buildVendorOrderWAMessage(payload, vendorName) {
 // Deliberately leaves out the shipping address: vendor taps the portal link
 // to see the full order when they're ready to pack it.
 //
+// Checks the free session proactively, then sends via whichever channel
+// actually works (free session vs approved template). Trying the free send
+// first and catching a failure used to look right but wasn't: Meta's Graph
+// API returns a wamid synchronously for a session send even when the
+// vendor is outside their 24h window, then fails it ASYNCHRONOUSLY a
+// moment later (error 131047, "Re-engagement message") via the status
+// webhook — by which point this function had already decided `result.sent
+// === true` and moved on. Confirmed live: every new-order send on
+// 2026-12-03 "succeeded" by this function's old logic, then silently
+// failed to actually deliver (0 of ~20 ever reached a vendor's phone).
+// Checking real session state up front — same recency check
+// vendorSessionOptinCron already uses — avoids relying on that unreliable
+// synchronous success signal.
+async function waVendorHasOpenSession(vendorName) {
+  const cutoff = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const last = await mdb.collection('vendor_wa_messages')
+    .findOne({ vendor_name: vendorName, role: 'vendor', created_at: { $gte: cutoff } });
+  return !!last;
+}
+
 // Tries the free Cloud API session message first (works only if the vendor
 // messaged within the last 24h, and carries the product photo). If that's
 // rejected for being outside the session window, falls back to the
@@ -3743,11 +3763,22 @@ async function waNotifyVendorNewOrder(payload, vendorName) {
 
   const jid = `91${phone10}@s.whatsapp.net`;
   try {
-    let result = imageUrl
-      ? await waCloudSendSession(jid, { image: { url: imageUrl }, caption })
-      : await waCloudSendSession(jid, { text: caption });
-    let via = 'cloud_session';
-    if (!result.sent) {
+    const hasSession = await waVendorHasOpenSession(vendorName);
+    let result, via;
+    if (hasSession) {
+      via = 'cloud_session';
+      result = imageUrl
+        ? await waCloudSendSession(jid, { image: { url: imageUrl }, caption })
+        : await waCloudSendSession(jid, { text: caption });
+      // Rare edge case: the proactive check said there's a session but the
+      // synchronous call still failed outright (network error etc, not the
+      // async 131047 case this function exists to avoid) — template as a
+      // safety net rather than losing the order notification entirely.
+      if (!result.sent) {
+        via = 'cloud_template';
+        result = await sendWACloudTemplate({ phone10, templateName: WA_TPL.VENDOR_NEW_ORDER, bodyParams: templateParams });
+      }
+    } else {
       via = 'cloud_template';
       result = await sendWACloudTemplate({ phone10, templateName: WA_TPL.VENDOR_NEW_ORDER, bodyParams: templateParams });
     }
