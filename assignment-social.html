@@ -19,7 +19,8 @@
   ::selection{background:var(--ink);color:#fff}
   a{color:var(--ink)}
 
-  .progress-rail{position:fixed;top:0;left:0;height:2px;background:var(--ink);width:0%;z-index:200;transition:width .08s linear}
+  .progress-track{position:fixed;top:0;left:0;right:0;height:2px;background:rgba(0,0,0,.06);z-index:199}
+  .progress-rail{position:fixed;top:0;left:0;height:2px;background:var(--ink);width:0%;z-index:200;transition:width .35s ease}
 
   .reveal{opacity:0;transform:translateY(16px);transition:opacity .6s ease,transform .6s ease}
   .reveal.in{opacity:1;transform:translateY(0)}
@@ -165,6 +166,7 @@
 </head>
 <body>
 
+<div class="progress-track"></div>
 <div class="progress-rail" id="progressRail"></div>
 
 <div class="topstrip">
@@ -430,13 +432,19 @@
     });
   });
 
-  function onScroll() {
-    const h = document.documentElement;
-    const pct = (h.scrollTop) / (h.scrollHeight - h.clientHeight) * 100;
+  // Progress rail tracks actual form completion (not scroll position) — how
+  // much of the assignment is actually filled in, not how far they've
+  // scrolled past it.
+  const REQUIRED_FIELD_IDS = ['rejection', 'dm1', 'dm2', 'dm3', 'reelCreator', 'prod1link', 'prod2link', 'ctaLine', 'fName', 'fPhone'];
+  function updateFormProgress() {
+    const creatorHandlesFilled = CREATOR_SLOTS.filter(slot => fval(slot.key + '_handle')).length;
+    const otherFilled = REQUIRED_FIELD_IDS.filter(id => val(id)).length;
+    const totalRequired = CREATOR_SLOTS.length + REQUIRED_FIELD_IDS.length;
+    const pct = Math.min(100, Math.round((creatorHandlesFilled + otherFilled) / totalRequired * 100));
     document.getElementById('progressRail').style.width = pct + '%';
   }
-  window.addEventListener('scroll', onScroll);
-  onScroll();
+  document.addEventListener('input', e => { if (e.target.matches('input,textarea')) updateFormProgress(); });
+  setTimeout(updateFormProgress, 100); // after rows + any restored draft
 
   const io = new IntersectionObserver(entries => {
     entries.forEach(e => { if (e.isIntersecting) e.target.classList.add('in'); });
