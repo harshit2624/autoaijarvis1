@@ -21472,6 +21472,26 @@ async function shipsagarTrackingCron() {
           runLog.updates.push({ shopify_id: rec.shopify_id, vendor: rec.vendor_name, awb: rec.awb, from: prevStage, to: newStage, desc, tag });
           console.log(`  ✓ ${rec.shopify_id} ${rec.awb}: ${rec.stage}→${newStage} "${desc}" ${tag||''}`);
 
+          // Computed unconditionally (was previously declared only inside the
+          // `if (['pickup',...].includes(newStage))` block below, but used
+          // again further down OUTSIDE that block — a ReferenceError for
+          // every transition to any other stage (rto/stuck/cancelled/misc),
+          // silently caught by this loop's outer try/catch. That swallowed
+          // the "Customer shipped/OFD/delivered emails" loop and the
+          // newStage==='rto' fireStageEmails call below for every such
+          // transition since ~2026-11-03 (432 affected cron runs confirmed
+          // in shipsagar_cron_log) — the admin/vendor/customer RTO email
+          // never fired, even though the stage itself was already saved
+          // correctly just above (OVS.upsert already ran inside
+          // syncShipSagarStage before this point, so stage data itself was
+          // never affected — only these downstream notifications were).
+          const prevIdx = STAGE_ORDER.indexOf(prevStage);
+          const newIdx = STAGE_ORDER.indexOf(newStage);
+          const stagesToNotify = ['pickup','transit','ofd','delivered'].filter(s => {
+            const idx = STAGE_ORDER.indexOf(s);
+            return idx > prevIdx && idx <= newIdx;
+          });
+
           // ── WA customer notification on stage change ──────────────────
           // Walk every notifiable stage between prevStage and newStage, not
           // just newStage itself. The cron only ever samples the courier's
@@ -21485,12 +21505,6 @@ async function shipsagarTrackingCron() {
           // so re-walking a stage that was already notified is a harmless
           // no-op, never a duplicate message.
           if (['pickup','transit','ofd','delivered'].includes(newStage)) {
-            const prevIdx = STAGE_ORDER.indexOf(prevStage);
-            const newIdx = STAGE_ORDER.indexOf(newStage);
-            const stagesToNotify = ['pickup','transit','ofd','delivered'].filter(s => {
-              const idx = STAGE_ORDER.indexOf(s);
-              return idx > prevIdx && idx <= newIdx;
-            });
             (async () => {
               try {
                 const od = await shopifyREST(`/orders/${rec.shopify_id}.json?fields=id,name,shipping_address,billing_address,phone,financial_status,total_price,total_outstanding,line_items`).catch(() => null);
