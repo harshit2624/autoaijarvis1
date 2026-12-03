@@ -41,6 +41,13 @@
   .sub-block + .sub-block { margin-top: 10px; }
   .sub-block table.mini { width: 100%; font-size: 12px; }
   .sub-block table.mini td { padding: 4px 6px; border: none; }
+  .ai-score { display: inline-block; font-size: 18px; font-weight: 800; padding: 2px 10px; border-radius: 6px; background: #eee; }
+  .ai-rec { display: inline-block; font-size: 10.5px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; padding: 3px 8px; border-radius: 99px; margin-left: 6px; background: #eee; color: #333; }
+  .ai-rec.rec-strong, .ai-score.rec-strong { background: #dcfce7; color: #166534; }
+  .ai-rec.rec-hire, .ai-score.rec-hire { background: #e0f2fe; color: #075985; }
+  .ai-rec.rec-maybe, .ai-score.rec-maybe { background: #fef3c7; color: #92400e; }
+  .ai-rec.rec-pass, .ai-score.rec-pass { background: #fee2e2; color: #991b1b; }
+  .ai-verdict { font-size: 12px; color: #333; margin-top: 6px; line-height: 1.5; }
 </style>
 </head>
 <body>
@@ -102,7 +109,7 @@
     <div class="count" id="assignCount"></div>
     <table>
       <thead>
-        <tr><th>Submitted</th><th>Name</th><th>Role</th><th>Contact</th><th>Details</th><th></th></tr>
+        <tr><th>Submitted</th><th>Name</th><th>Role</th><th>Contact</th><th>AI Review</th><th>Details</th><th></th></tr>
       </thead>
       <tbody id="assignRows"></tbody>
     </table>
@@ -213,6 +220,36 @@
     return '<table class="mini"><tr><th>Type</th><th>Handle</th><th>Claimed Followers</th><th>Claimed Views</th><th>Real (Instagram)</th><th>Fit</th><th>Offer</th></tr>' + rows + '</table>';
   }
 
+  function parseAiReview(text) {
+    if (!text) return null;
+    var score = (text.match(/SCORE:\s*([^\n]+)/i) || [])[1] || '?';
+    var verdict = (text.match(/VERDICT:\s*([^\n]+)/i) || [])[1] || '';
+    var rec = (text.match(/RECOMMENDATION:\s*([^\n]+)/i) || [])[1] || '';
+    var greenBlock = (text.match(/GREEN FLAGS:\s*([\s\S]*?)RED FLAGS:/i) || [])[1] || '';
+    var redBlock = (text.match(/RED FLAGS:\s*([\s\S]*?)RECOMMENDATION:/i) || [])[1] || '';
+    var green = greenBlock.split('\n').map(function (l) { return l.replace(/^[-•]\s*/, '').trim(); }).filter(Boolean);
+    var red = redBlock.split('\n').map(function (l) { return l.replace(/^[-•]\s*/, '').trim(); }).filter(Boolean);
+    return { score: score, verdict: verdict, rec: rec, green: green, red: red };
+  }
+
+  function recClass(rec) {
+    rec = (rec || '').toLowerCase();
+    if (rec.indexOf('strong hire') > -1) return 'rec-strong';
+    if (rec.indexOf('hire') > -1) return 'rec-hire';
+    if (rec.indexOf('maybe') > -1) return 'rec-maybe';
+    if (rec.indexOf('pass') > -1) return 'rec-pass';
+    return '';
+  }
+
+  function regenerateReview(id) {
+    var btn = document.getElementById('regenbtn_' + id);
+    if (btn) { btn.disabled = true; btn.textContent = 'Thinking...'; }
+    fetch('/admin/assignments/submissions/' + id + '/regenerate-review', { method: 'POST', headers: { Authorization: 'Bearer ' + TOKEN } })
+      .then(function (r) { return r.json(); })
+      .then(function () { loadAssignments(); })
+      .catch(function () { alert('Review generation failed'); if (btn) { btn.disabled = false; btn.textContent = 'Regenerate review'; } });
+  }
+
   function loadAssignments() {
     var role = document.getElementById('fAssignRole').value;
     var qs = role ? ('?role=' + role) : '';
@@ -222,17 +259,33 @@
         var subs = d.submissions || [];
         document.getElementById('assignCount').textContent = subs.length + ' submission' + (subs.length === 1 ? '' : 's');
         document.getElementById('assignRows').innerHTML = subs.map(function (s) {
-          var detailId = 'detail_' + s._id;
           var creatorsHtml = renderCreatorsTable(s.creators);
           var dmHtml = (s.dm_replies || []).map(function (r, i) { return '<div style="margin-bottom:6px"><b>DM ' + (i + 1) + ':</b> ' + esc(r) + '</div>'; }).join('');
           var reel = s.reel || {};
           var prodHtml = (reel.products || []).map(function (p) { return '<div>' + esc(p.link) + ' — ' + esc(p.why) + '</div>'; }).join('');
           var scriptHtml = (reel.script || []).map(function (sc) { return '<div><b>' + esc(sc.time) + ':</b> ' + esc(sc.shot) + ' — ' + esc(sc.text) + '</div>'; }).join('');
+
+          var review = s.ai_review ? parseAiReview(s.ai_review.text) : null;
+          var reviewCell;
+          if (review) {
+            reviewCell = '<div class="ai-score ' + recClass(review.rec) + '">' + esc(review.score) + '</div>' +
+              '<div class="ai-rec ' + recClass(review.rec) + '">' + esc(review.rec.split('—')[0] || review.rec) + '</div>' +
+              '<div class="ai-verdict">' + esc(review.verdict) + '</div>' +
+              '<details class="sub-detail" style="margin-top:6px"><summary>Full AI review</summary>' +
+                '<div class="sub-block"><h4>Green flags</h4>' + review.green.map(function(g){return '<div>+ '+esc(g)+'</div>';}).join('') + '</div>' +
+                '<div class="sub-block"><h4>Red flags</h4>' + review.red.map(function(r){return '<div>- '+esc(r)+'</div>';}).join('') + '</div>' +
+              '</details>' +
+              '<button class="btn" id="regenbtn_' + s._id + '" style="margin-top:6px;font-size:11px;padding:5px 10px" onclick="regenerateReview(\'' + s._id + '\')">Regenerate review</button>';
+          } else {
+            reviewCell = '<span class="muted">Generating…</span><br><button class="btn" id="regenbtn_' + s._id + '" style="margin-top:6px;font-size:11px;padding:5px 10px" onclick="regenerateReview(\'' + s._id + '\')">Generate now</button>';
+          }
+
           return '<tr>' +
             '<td class="muted">' + new Date(s.submitted_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) + '</td>' +
             '<td><strong>' + esc(s.full_name) + '</strong></td>' +
             '<td>' + esc(s.role) + '</td>' +
             '<td class="muted">' + esc(s.phone) + '</td>' +
+            '<td style="min-width:220px">' + reviewCell + '</td>' +
             '<td><details class="sub-detail"><summary>View full submission</summary>' +
               '<div class="sub-block"><h4>Creator shortlist</h4>' + creatorsHtml + '</div>' +
               '<div class="sub-block"><h4>Rejected creator</h4>' + esc(s.rejection) + '</div>' +
@@ -243,7 +296,7 @@
               ['new', 'shortlisted', 'rejected', 'hired'].map(function (st) { return '<option value="' + st + '"' + (s.status === st ? ' selected' : '') + '>' + st + '</option>'; }).join('') +
             '</select></td>' +
           '</tr>';
-        }).join('') || '<tr><td colspan="6" class="muted">No submissions yet.</td></tr>';
+        }).join('') || '<tr><td colspan="7" class="muted">No submissions yet.</td></tr>';
       });
   }
 

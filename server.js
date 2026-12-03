@@ -26080,6 +26080,13 @@ async function fetchInstagramProfile(usernameRaw) {
       await mdb.collection('instagram_lookup_cache').updateOne({ _id: cacheKey }, { $set: { data: result, fetched_at: new Date().toISOString() } }, { upsert: true });
       return result;
     }
+    // No API (official or not) exposes reel view counts — latestPosts only
+    // carries likes/comments, so "avg views" can never be auto-verified,
+    // only estimated via likes as the closest available engagement signal.
+    const recentPosts = d.latestPosts || [];
+    const likeCounts = recentPosts.map(p => p.likesCount).filter(n => typeof n === 'number');
+    const avgLikes = likeCounts.length ? Math.round(likeCounts.reduce((a, b) => a + b, 0) / likeCounts.length) : null;
+
     const result = {
       found: true,
       username: d.username, fullName: d.fullName || '',
@@ -26087,11 +26094,87 @@ async function fetchInstagramProfile(usernameRaw) {
       postsCount: d.postsCount ?? null, verified: !!d.verified,
       isBusinessAccount: !!d.isBusinessAccount, private: !!d.private,
       profilePicUrl: d.profilePicUrl || '', biography: d.biography || '',
+      avgLikes, avgLikesSampleSize: likeCounts.length,
     };
     await mdb.collection('instagram_lookup_cache').updateOne({ _id: cacheKey }, { $set: { data: result, fetched_at: new Date().toISOString() } }, { upsert: true });
     return result;
   } catch (e) {
     return { found: false, reason: e.message };
+  }
+}
+
+// Generates a blunt, opinionated "senior social media hiring manager" verdict
+// on an assignment submission — scores it, calls out specific good/bad
+// decisions (using the verified Instagram data where available), and gives a
+// one-line hire/pass recommendation. Written once on submission and cached
+// on the doc; admin can ask for a fresh one via the regenerate endpoint.
+async function generateAssignmentReview(submission) {
+  const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY;
+  if (!ANTHROPIC_KEY) return null;
+
+  const creatorLines = (submission.creators || []).map((c, i) => {
+    const v = c.verified_ig;
+    const real = v?.found
+      ? `REAL: ${v.followersCount ?? '?'} followers, ${v.postsCount ?? '?'} posts, avg ${v.avgLikes ?? '?'} likes/post${v.verified ? ', verified' : ''}${v.private ? ', PRIVATE' : ''}`
+      : (v && !v.found ? 'REAL: not found on Instagram — handle may be fake/wrong' : 'REAL: not checked');
+    return `${i + 1}. [${c.type}] @${c.handle || '(blank)'} — claimed ${c.followers || '?'} followers, ${c.avg_views || '?'} avg views. Fit: "${c.fit || ''}". Offer: "${c.offer || ''}". ${real}`;
+  }).join('\n');
+
+  const reel = submission.reel || {};
+  const scriptLines = (reel.script || []).map(s => `  ${s.time}: ${s.shot || '(blank)'} — "${s.text || ''}"`).join('\n');
+  const prodLines = (reel.products || []).map(p => `  ${p.link || '(blank)'} — ${p.why || ''}`).join('\n');
+
+  const prompt = `You are a sharp, no-nonsense senior social media/influencer marketing hiring manager at CROSCROW, a curated Indian streetwear marketplace (70+ homegrown brands). You're reviewing a candidate's take-home assignment for a Social Media Manager role. Be blunt, specific, a little entertaining — not corporate HR-speak. Call out exactly what's good and what's weak, using the REAL Instagram data (when available) to catch inflated/fake creator picks.
+
+THE ASSIGNMENT BRIEF (what a good answer looks like):
+- Task 1: shortlist 5 creators — 3 barter (5K-25K followers), 1 UGC (50K+), 1 paid (50K+). Good answers pick creators who ACTUALLY fit streetwear/sneaker/lifestyle content, not just big numbers. Also must name 1 creator they'd REJECT and explain why — this is the key signal for whether they can tell real fit from vanity metrics.
+- Task 2: reply to 3 real DM scenarios (lowballer asking budget, someone proposing an unfair trade — 4 products for 1 story, and a creator stalling on a shipped product). Good answers protect the budget, correctly identify a story != a reel, and hold people accountable without burning the relationship.
+- Task 3: script a 20-30s reel for one of their Task-1 creators — 2-3 product picks with reasoning, a shot-by-shot script, and a CTA. Good answers sound like a real streetwear brand, not generic marketing copy.
+
+CANDIDATE'S SUBMISSION:
+
+Creator shortlist:
+${creatorLines}
+
+Rejected creator & why:
+${submission.rejection || '(blank)'}
+
+DM replies:
+1. "Hey I'd love to collab, what's the budget?" (2K followers) -> ${submission.dm_replies?.[0] || '(blank)'}
+2. "Send me 4 pieces and I'll post a story" (40K followers) -> ${submission.dm_replies?.[1] || '(blank)'}
+3. "My video is ready but I'll post next week, busy rn" (already shipped) -> ${submission.dm_replies?.[2] || '(blank)'}
+
+Reel script (for @${reel.creator || '?'}):
+Products:
+${prodLines || '  (blank)'}
+Script:
+${scriptLines || '  (blank)'}
+CTA: ${reel.cta || '(blank)'}
+
+Respond in EXACTLY this format, nothing else:
+SCORE: [X]/10
+VERDICT: [one punchy sentence]
+GREEN FLAGS:
+- [specific thing, citing real data/numbers where relevant]
+- [specific thing]
+RED FLAGS:
+- [specific thing — call out any creator whose REAL data contradicts their claim, or any weak/generic answer]
+- [specific thing]
+RECOMMENDATION: [Strong Hire / Hire / Maybe / Pass] — [one line why]`;
+
+  try {
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': ANTHROPIC_KEY, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: 'claude-opus-4-8', max_tokens: 900, messages: [{ role: 'user', content: prompt }] }),
+    });
+    const rj = await r.json();
+    const text = rj.content?.[0]?.text || '';
+    if (!text) return null;
+    return { text, generated_at: new Date().toISOString() };
+  } catch (e) {
+    console.error('generateAssignmentReview error:', e.message);
+    return null;
   }
 }
 
@@ -26137,7 +26220,13 @@ app.post('/assignments/submit', async (req, res) => {
       status: 'new',
       submitted_at: new Date().toISOString(),
     };
-    await mdb.collection('assignment_submissions').insertOne(doc);
+    const inserted = await mdb.collection('assignment_submissions').insertOne(doc);
+    const submissionId = inserted.insertedId;
+
+    // Fire-and-forget — response to the applicant doesn't wait on this.
+    generateAssignmentReview(doc).then(review => {
+      if (review) mdb.collection('assignment_submissions').updateOne({ _id: submissionId }, { $set: { ai_review: review } }).catch(() => {});
+    }).catch(e => console.error('assignment AI review error:', e.message));
 
     if (application_id) {
       try {
@@ -26178,6 +26267,20 @@ app.put('/admin/assignments/submissions/:id', adminAuth, async (req, res) => {
       return res.status(400).json({ error: 'Invalid status.' });
     await mdb.collection('assignment_submissions').updateOne({ _id: new ObjectId(req.params.id) }, { $set: { status, updated_at: new Date().toISOString() } });
     res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// POST /admin/assignments/submissions/:id/regenerate-review — re-run the AI
+// hiring-manager verdict on demand (e.g. after Instagram data changed, or
+// just to get a fresh take).
+app.post('/admin/assignments/submissions/:id/regenerate-review', adminAuth, async (req, res) => {
+  try {
+    const doc = await mdb.collection('assignment_submissions').findOne({ _id: new ObjectId(req.params.id) });
+    if (!doc) return res.status(404).json({ error: 'Not found' });
+    const review = await generateAssignmentReview(doc);
+    if (!review) return res.status(500).json({ error: 'Review generation failed (check ANTHROPIC_API_KEY).' });
+    await mdb.collection('assignment_submissions').updateOne({ _id: doc._id }, { $set: { ai_review: review } });
+    res.json({ success: true, ai_review: review });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
