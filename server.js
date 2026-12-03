@@ -3690,20 +3690,23 @@ async function buildVendorOrderWAMessage(payload, vendorName) {
   const codAmount   = isPrepaid ? 0 : Math.max(0, parseFloat((subTotal + shipping - advance).toFixed(2)));
 
   const paymentLine = isPrepaid
-    ? 'PAYMENT  Prepaid — no COD to collect'
+    ? 'Prepaid — no COD to collect'
     : advance > 0
-      ? `PAYMENT  ₹${advance.toFixed(0)} advance paid — collect ₹${codAmount.toFixed(0)} COD`
-      : `PAYMENT  COD — collect ₹${codAmount.toFixed(0)}`;
+      ? `₹${advance.toFixed(0)} advance paid — collect *₹${codAmount.toFixed(0)}*`
+      : `COD — collect *₹${codAmount.toFixed(0)}*`;
 
   const customerName = `${payload.customer?.first_name || ''} ${payload.customer?.last_name || ''}`.trim()
     || payload.shipping_address?.name || 'Customer';
+  const city  = payload.shipping_address?.city || '';
+  const state = payload.shipping_address?.province || '';
+  const location = [city, state].filter(Boolean).join(', ') || '—';
 
   const itemLines = myItems.map(li => {
     const size = li.variant_title && li.variant_title !== 'Default Title' ? ` (${li.variant_title})` : '';
-    return `• ${li.title}${size} x${li.quantity} — ₹${parseFloat(li.price || 0).toFixed(0)}`;
+    return `*${li.title}*${size} x${li.quantity}\n₹${parseFloat(li.price || 0).toFixed(0)}`;
   }).join('\n');
 
-  const caption = `🆕 *NEW ORDER* — ${payload.name}\n\n${itemLines}\n\nCUSTOMER  ${customerName}\n${paymentLine}\n\n⏱ Pack & dispatch within 48h.\n📋 Full order + address: ${SERVER_URL}/vendor.html`;
+  const caption = `🆕 *NEW ORDER* — ${payload.name}\n────────────────\n${itemLines}\n────────────────\n👤 ${customerName}\n📍 ${location}\n💰 ${paymentLine}\n────────────────\n⏱ Dispatch within *48h*\n📋 ${SERVER_URL}/vendor.html`;
 
   return { caption, imageUrl };
 }
