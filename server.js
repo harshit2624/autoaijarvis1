@@ -15980,16 +15980,21 @@ app.post("/admin/vendor-sync/sync-inventory", adminAuth, async (req, res) => {
                 vendorLiveImageCache.set(vpid, vProdData?.product?.image?.src || m.vendor_image || null);
               }
               const liveVendorImage = vendorLiveImageCache.get(vpid);
-              if (liveVendorImage && liveVendorImage !== m.vendor_image) {
-                await mdb.collection('vendor_product_mappings').updateMany(
-                  { vendor_name: m.vendor_name, vendor_product_id: m.vendor_product_id },
-                  { $set: { vendor_image: liveVendorImage } }
-                );
-              }
-              if (liveVendorImage) {
+              // Nothing to do at all if it already matches what's live on CC —
+              // skip before touching the DB or Shopify, so an unchanged photo
+              // never triggers a write/upload on every single sync run (same
+              // class of bug as the price-sync re-upload issue fixed earlier).
+              const alreadySynced = m.croscrow_image_id && liveVendorImage === m.vendor_image_synced_from;
+              if (liveVendorImage && !alreadySynced) {
+                if (liveVendorImage !== m.vendor_image) {
+                  await mdb.collection('vendor_product_mappings').updateMany(
+                    { vendor_name: m.vendor_name, vendor_product_id: m.vendor_product_id },
+                    { $set: { vendor_image: liveVendorImage } }
+                  );
+                }
                 await syncVendorImageToCCProduct({ ccToken, croscrow_product_id: m.croscrow_product_id, vendor_image: liveVendorImage, mapping: m });
-                ccImageSyncedProducts.add(String(m.croscrow_product_id));
               }
+              ccImageSyncedProducts.add(String(m.croscrow_product_id));
             } catch (imgErr) { console.warn(`⚠️ Image sync failed for CC product ${m.croscrow_product_id}: ${imgErr.message}`); }
           }
 
