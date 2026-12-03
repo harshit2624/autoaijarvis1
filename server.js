@@ -3706,7 +3706,11 @@ async function buildVendorOrderWAMessage(payload, vendorName) {
     return `*${li.title}*${size} x${li.quantity}\n₹${parseFloat(li.price || 0).toFixed(0)}`;
   }).join('\n');
 
-  const caption = `*NEW ORDER* — ${payload.name}\n\n${itemLines}\n\n*Customer:* ${customerName}\n*Location:* ${location}\n*Payment:* ${paymentLine}\n\nDispatch within *48h*.\nFull order: ${SERVER_URL}/vendor.html`;
+  // "Full order" link moved into a real tappable button (ctaUrl for the
+  // free-session message, a static URL button on the template) instead of
+  // a plain text line.
+  const caption = `*NEW ORDER* — ${payload.name}\n\n${itemLines}\n\n*Customer:* ${customerName}\n*Location:* ${location}\n*Payment:* ${paymentLine}\n\nDispatch within *48h*.`;
+  const ctaUrl = { displayText: 'View Full Order', url: `${SERVER_URL}/vendor.html` };
 
   // Template fallback (WA_TPL.VENDOR_NEW_ORDER) needs the same fields as
   // separate params — and Meta rejects newlines inside a template
@@ -3718,7 +3722,7 @@ async function buildVendorOrderWAMessage(payload, vendorName) {
   }).join('; ');
   const templateParams = [payload.name, itemSummaryFlat, customerName, location, paymentLine.replace(/\*/g, '')];
 
-  return { caption, imageUrl, templateParams };
+  return { caption, imageUrl, ctaUrl, templateParams };
 }
 
 // WhatsApp heads-up sent to a vendor the moment any order containing their
@@ -3759,7 +3763,7 @@ async function waNotifyVendorNewOrder(payload, vendorName) {
 
   const built = await buildVendorOrderWAMessage(payload, vendorName);
   if (!built) return;
-  const { caption, imageUrl, templateParams } = built;
+  const { caption, imageUrl, ctaUrl, templateParams } = built;
 
   const jid = `91${phone10}@s.whatsapp.net`;
   try {
@@ -3767,9 +3771,11 @@ async function waNotifyVendorNewOrder(payload, vendorName) {
     let result, via;
     if (hasSession) {
       via = 'cloud_session';
-      result = imageUrl
-        ? await waCloudSendSession(jid, { image: { url: imageUrl }, caption })
-        : await waCloudSendSession(jid, { text: caption });
+      // ctaUrl branch supports an optional header image + a real tappable
+      // button in one interactive message — used for both the photo and
+      // no-photo cases now, instead of a plain image/text send with the
+      // link spelled out as a text line.
+      result = await waCloudSendSession(jid, { text: caption, image: imageUrl ? { url: imageUrl } : undefined, ctaUrl });
       // Rare edge case: the proactive check said there's a session but the
       // synchronous call still failed outright (network error etc, not the
       // async 131047 case this function exists to avoid) — template as a
@@ -11458,9 +11464,7 @@ app.post("/admin/vendor-new-order-wa-demo", adminAuth, async (req, res) => {
 
     const demoCaption = `🧪 *DEMO — this is what ${vendorName} sees for ${payload.name}*\n\n${built.caption}`;
     const jid = `91${WA_ADMIN_NO}@s.whatsapp.net`;
-    const result = built.imageUrl
-      ? await waCloudSendSession(jid, { image: { url: built.imageUrl }, caption: demoCaption })
-      : await waCloudSendSession(jid, { text: demoCaption });
+    const result = await waCloudSendSession(jid, { text: demoCaption, image: built.imageUrl ? { url: built.imageUrl } : undefined, ctaUrl: built.ctaUrl });
     if (!result.sent) return res.status(500).json({ error: result.reason });
 
     res.json({ ok: true, order: payload.name, vendor: vendorName, sent_to: WA_ADMIN_NO });
@@ -31992,10 +31996,17 @@ async function waCloudSendSession(jid, content) {
       // window, which is always true here since this replies to an inbound
       // message. Use this instead of an actual template whenever the
       // content doesn't need Meta approval to send.
+      // Optional image header — same remote-URL caveat as the plain image
+      // branch below applies (link-fetch only, 5MB cap).
+      let headerImg = content.image?.url;
+      if (headerImg && /cdn\.shopify\.com/.test(headerImg) && !/[?&]width=/.test(headerImg)) {
+        headerImg += (headerImg.includes('?') ? '&' : '?') + 'width=800';
+      }
       body = {
         messaging_product: 'whatsapp', to, type: 'interactive',
         interactive: {
           type: 'cta_url',
+          ...(headerImg ? { header: { type: 'image', image: { link: headerImg } } } : {}),
           body: { text: content.text || '' },
           action: { name: 'cta_url', parameters: { display_text: content.ctaUrl.displayText, url: content.ctaUrl.url } },
         },
