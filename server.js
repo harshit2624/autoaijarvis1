@@ -15915,6 +15915,15 @@ app.post("/admin/vendor-sync/sync-inventory", adminAuth, async (req, res) => {
 
       // Track which CC products have had their image synced this run (one image upload per product)
       const ccImageSyncedProducts = new Set();
+      // Caches the vendor's CURRENT product image per vendor_product_id for
+      // this run. Without this, the image sync below used to pass the
+      // mapping's stored `vendor_image` straight through — a snapshot taken
+      // once when the mapping was first created — so if the vendor later
+      // swapped their product photo on their own store, nothing here ever
+      // noticed: the stale URL just kept "successfully" re-confirming
+      // itself as already synced, forever. Confirmed live on DED FT (20 of
+      // 24 mapped products had drifted, some ~2 months stale).
+      const vendorLiveImageCache = new Map();
 
       for (const m of vMappings) {
         try {
@@ -15960,10 +15969,27 @@ app.post("/admin/vendor-sync/sync-inventory", adminAuth, async (req, res) => {
           }
 
           // Sync vendor image to CC product (once per product, if sync_images not disabled and vendor has an image)
-          if (m.sync_images !== false && m.vendor_image && m.croscrow_product_id && !ccImageSyncedProducts.has(String(m.croscrow_product_id))) {
+          if (m.sync_images !== false && m.croscrow_product_id && !ccImageSyncedProducts.has(String(m.croscrow_product_id))) {
             try {
-              await syncVendorImageToCCProduct({ ccToken, croscrow_product_id: m.croscrow_product_id, vendor_image: m.vendor_image, mapping: m });
-              ccImageSyncedProducts.add(String(m.croscrow_product_id));
+              // Refresh the vendor's CURRENT product image first — see the
+              // comment on vendorLiveImageCache above for why this can't
+              // just reuse m.vendor_image.
+              const vpid = String(vVariant.product_id || m.vendor_product_id);
+              if (!vendorLiveImageCache.has(vpid)) {
+                const vProdData = await vendorShopifyRESTByConn(conn, `/products/${vpid}.json?fields=id,image`).catch(() => null);
+                vendorLiveImageCache.set(vpid, vProdData?.product?.image?.src || m.vendor_image || null);
+              }
+              const liveVendorImage = vendorLiveImageCache.get(vpid);
+              if (liveVendorImage && liveVendorImage !== m.vendor_image) {
+                await mdb.collection('vendor_product_mappings').updateMany(
+                  { vendor_name: m.vendor_name, vendor_product_id: m.vendor_product_id },
+                  { $set: { vendor_image: liveVendorImage } }
+                );
+              }
+              if (liveVendorImage) {
+                await syncVendorImageToCCProduct({ ccToken, croscrow_product_id: m.croscrow_product_id, vendor_image: liveVendorImage, mapping: m });
+                ccImageSyncedProducts.add(String(m.croscrow_product_id));
+              }
             } catch (imgErr) { console.warn(`⚠️ Image sync failed for CC product ${m.croscrow_product_id}: ${imgErr.message}`); }
           }
 
