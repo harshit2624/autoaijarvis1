@@ -19808,6 +19808,7 @@
       { id:'metaads',          icon:'📊', label:'Meta Ads',             section:'main' },
       { id:'vendorscores',     icon:'🏆', label:'Vendor Scores',        section:'vendors' },
       { id:'brandreport',      icon:'📄', label:'Brand Report',          section:'vendors' },
+      { id:'careers',          icon:'🧑‍💼', label:'Job Applications',   section:'finance', external:'/careers-applications.html' },
     ];
     const visibleNavItems = navItems.filter(n => n.adminOnly ? isAdmin : canSee(n.id));
     const sections = [...new Set(visibleNavItems.map(n=>n.section))];
