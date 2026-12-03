@@ -16778,19 +16778,15 @@ async function brandingReminderCron() {
 }
 setInterval(brandingReminderCron, 60 * 60 * 1000); // check every hour
 
-// Daily "Hii" opt-in nudge. INTENT: ask any vendor who hasn't messaged in
-// the last 24h to reply "Hii", which opens Cloud API's 24h free-session
-// window so waNotifyVendorNewOrder's plain-text sends actually land instead
-// of silently failing for vendors outside that window.
+// Daily "Hii" opt-in nudge. Asks any vendor who hasn't messaged in the last
+// 24h to reply "Hii", which opens Cloud API's 24h free-session window so
+// waNotifyVendorNewOrder's (and penalty's) free-session sends actually land
+// instead of silently failing for vendors outside that window.
 //
-// NOT WIRED UP YET — left unscheduled (no setInterval) on purpose. Cloud
-// API can only send a message to a phone OUTSIDE its 24h session window via
-// an approved Meta message template — a free-form text (waCloudSendSession)
-// is rejected by Meta for exactly the vendors this nudge needs to reach, so
-// shipping this as plain text would silently no-op for its whole target
-// audience. Needs a real WA_TPL template (e.g. 'vendor_session_optin_v1')
-// submitted to Meta and approved first — per standing process, draft/test
-// the wording with admin over WhatsApp before submitting it.
+// Uses WA_TPL.VENDOR_SESSION_OPTIN (submitted to Meta 2026-12-03, PENDING
+// approval as of writing). sendWACloudTemplate simply fails per-vendor with
+// a clear "template not approved" reason until Meta approves it — safe to
+// leave scheduled, no behavior change until approval lands.
 async function vendorSessionOptinCron() {
   if (!mdb) return;
   const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
@@ -16802,7 +16798,7 @@ async function vendorSessionOptinCron() {
   try {
     const vendors = await mdb.collection('vendor_profiles').find({}, { projection: { vendor_name: 1, phone: 1, _id: 0 } }).toArray();
     const cutoff = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
-    let sent = 0, skippedActive = 0, skippedNoPhone = 0;
+    let sent = 0, skippedActive = 0, skippedNoPhone = 0, failed = 0;
     for (const v of vendors) {
       const digits = (v.phone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
       if (digits.length !== 10) { skippedNoPhone++; continue; }
@@ -16811,18 +16807,18 @@ async function vendorSessionOptinCron() {
         .findOne({ vendor_name: v.vendor_name, role: 'vendor', created_at: { $gte: cutoff } });
       if (lastVendorMsg) { skippedActive++; continue; }
 
-      // TODO: once WA_TPL.VENDOR_SESSION_OPTIN exists and is Meta-approved,
-      // send it here via sendWACloudTemplate (works outside the session
-      // window). Left as a no-op until then rather than firing a free-text
-      // send that Meta would just reject for this exact audience.
-      skippedNoPhone += 0; // placeholder so `sent` stays honestly 0 for now
+      try {
+        const result = await sendWACloudTemplate({ phone10: digits, templateName: WA_TPL.VENDOR_SESSION_OPTIN, bodyParams: [v.vendor_name] });
+        if (result.sent) { sent++; await waLogVendorMessage(`91${digits}@s.whatsapp.net`, v.vendor_name, 'bot', `[template] ${WA_TPL.VENDOR_SESSION_OPTIN}`).catch(() => {}); }
+        else failed++;
+      } catch (e) { failed++; console.error(`Opt-in nudge failed for ${v.vendor_name}:`, e.message); }
+      await new Promise(r => setTimeout(r, 1000));
     }
-    await mdb.collection('vendor_optin_sends').insertOne({ sent_at: now.toISOString(), sent, skippedActive, skippedNoPhone });
-    console.log(`✅ Vendor opt-in cron done: ${sent} sent, ${skippedActive} already active, ${skippedNoPhone} no phone/WA (template not yet approved — see comment above)`);
+    await mdb.collection('vendor_optin_sends').insertOne({ sent_at: now.toISOString(), sent, skippedActive, skippedNoPhone, failed });
+    console.log(`✅ Vendor opt-in cron done: ${sent} sent, ${failed} failed (likely pending approval), ${skippedActive} already active, ${skippedNoPhone} no phone/WA`);
   } catch (e) { console.error('❌ Vendor opt-in cron failed:', e.message); }
 }
-// Not scheduled yet — see comment above. Uncomment once the template is approved:
-// setInterval(vendorSessionOptinCron, 60 * 60 * 1000);
+setInterval(vendorSessionOptinCron, 60 * 60 * 1000); // check every hour
 
 // GET /admin/vendor-scores — compute live scores
 // GET /admin/wa-vendor-failures — vendors with WA send failures, grouped by vendor
@@ -31765,6 +31761,11 @@ const WA_TPL = {
   // sendWACloudTemplate's call below will fail (template not found/not
   // approved) and silently fall through to the Baileys plain-text message
   // already written at each call site, so no behavior changes until then.
+  // Submitted to Meta 2026-12-03 (template id 1471031238572498), PENDING
+  // review — asks vendor to reply "Hii" to open a 24h free session so
+  // waNotifyVendorNewOrder's plain-text sends land. 1 body param (vendor
+  // name). Used by vendorSessionOptinCron below.
+  VENDOR_SESSION_OPTIN: 'vendor_session_optin_v1',
   VENDOR_PICKUP_PENDING: 'vendor_pickup_pending_v1',
   VENDOR_PENALTY_PICKUP_FAILURE: 'vendor_penalty_pickup_failure_v1',
   VENDOR_CUSTOMER_QUERY: 'vendor_customer_query',
