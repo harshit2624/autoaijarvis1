@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>CROSCROW — Social Media Manager Assignment</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -19,8 +19,11 @@
   ::selection{background:var(--ink);color:#fff}
   a{color:var(--ink)}
 
-  .progress-track{position:fixed;top:0;left:0;right:0;height:2px;background:rgba(0,0,0,.06);z-index:199}
-  .progress-rail{position:fixed;top:0;left:0;height:2px;background:var(--ink);width:0%;z-index:200;transition:width .35s ease}
+  .progress-bar-wrap{position:sticky;top:0;z-index:199;background:#fff;border-bottom:1px solid var(--hair);padding:9px 20px;display:flex;align-items:center;gap:12px}
+  .progress-label{font-size:12px;font-weight:700;letter-spacing:.03em;white-space:nowrap;flex:none}
+  .progress-pct{color:var(--gray);font-weight:600;margin-left:4px}
+  .progress-track{flex:1;height:6px;border-radius:99px;background:var(--hair);overflow:hidden}
+  .progress-rail{height:100%;background:var(--ink);width:0%;border-radius:99px;transition:width .35s ease}
 
   .reveal{opacity:0;transform:translateY(16px);transition:opacity .6s ease,transform .6s ease}
   .reveal.in{opacity:1;transform:translateY(0)}
@@ -76,7 +79,7 @@
   .fld label{font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--gray)}
   .fld input, .fld textarea{
     width:100%;padding:9px 0;border:none;border-bottom:1px solid var(--hair);
-    background:transparent;color:var(--ink);font-size:14px;font-family:inherit;border-radius:0;
+    background:transparent;color:var(--ink);font-size:16px;font-family:inherit;border-radius:0;
   }
   .fld input:focus, .fld textarea:focus{outline:none;border-bottom-color:var(--ink)}
   .fld textarea{resize:vertical;min-height:50px}
@@ -96,7 +99,7 @@
   .reject-block{border-top:2px solid var(--ink);padding-top:22px;margin-top:4px}
   .reject-block .tagline{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin-bottom:10px;display:block}
   .reject-block p{margin:0 0 16px;font-size:13.5px;color:#444;line-height:1.7}
-  .reject-block textarea{width:100%;padding:12px 0;border:none;border-bottom:1px solid var(--hair);background:transparent;color:var(--ink);font-size:14px;font-family:inherit;min-height:70px;resize:vertical}
+  .reject-block textarea{width:100%;padding:12px 0;border:none;border-bottom:1px solid var(--hair);background:transparent;color:var(--ink);font-size:16px;font-family:inherit;min-height:70px;resize:vertical}
   .reject-block textarea:focus{outline:none;border-bottom-color:var(--ink)}
 
   /* DM — quote style */
@@ -105,7 +108,7 @@
   .dm-quote p{margin:0;font-size:16px;font-style:italic;color:var(--ink)}
   .dm-meta{font-size:11px;color:var(--gray);text-transform:uppercase;letter-spacing:.05em;margin-top:6px;margin-bottom:14px}
   .dm-block label.ylabel{display:block;font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--gray);margin-bottom:6px}
-  .dm-block textarea{width:100%;padding:10px 0;border:none;border-bottom:1px solid var(--hair);background:transparent;color:var(--ink);font-size:14px;font-family:inherit;min-height:50px;resize:vertical}
+  .dm-block textarea{width:100%;padding:10px 0;border:none;border-bottom:1px solid var(--hair);background:transparent;color:var(--ink);font-size:16px;font-family:inherit;min-height:50px;resize:vertical}
   .dm-block textarea:focus{outline:none;border-bottom-color:var(--ink)}
 
   /* script grid — simple table */
@@ -115,7 +118,7 @@
   .scriptrow .sc-time{padding:14px;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--gray);border-right:1px solid var(--hair);display:flex;align-items:center}
   .scriptrow .sc-cell{padding:12px 14px;border-right:1px solid var(--hair)}
   .scriptrow .sc-cell:last-child{border-right:none}
-  .scriptrow input, .scriptrow textarea{width:100%;border:none;background:transparent;font-family:inherit;font-size:13px;padding:4px 0}
+  .scriptrow input, .scriptrow textarea{width:100%;border:none;background:transparent;font-family:inherit;font-size:16px;padding:4px 0}
   .scriptrow input:focus, .scriptrow textarea:focus{outline:none}
   .scriptrow textarea{resize:vertical;min-height:34px}
   .scriptrow .sc-label{font-size:9.5px;color:var(--gray);text-transform:uppercase;letter-spacing:.05em;display:block;margin-bottom:3px}
@@ -134,7 +137,7 @@
   .submit-section>p.lede2{color:var(--gray);font-size:14px;margin:0 0 30px}
   .field{margin-bottom:20px;max-width:420px}
   .field label{display:block;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--gray);margin-bottom:8px}
-  .field input{width:100%;padding:10px 0;border:none;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font-size:15px;font-family:inherit}
+  .field input{width:100%;padding:10px 0;border:none;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font-size:16px;font-family:inherit}
   .field input:focus{outline:none;border-bottom-width:2px}
   .submitbtn{padding:15px 36px;border:none;background:var(--ink);color:#fff;font-weight:700;font-size:13px;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;transition:opacity .15s}
   .submitbtn:hover{opacity:.85}
@@ -166,8 +169,10 @@
 </head>
 <body>
 
-<div class="progress-track"></div>
-<div class="progress-rail" id="progressRail"></div>
+<div class="progress-bar-wrap">
+  <div class="progress-label">Progress<span class="progress-pct" id="progressPctText">0%</span></div>
+  <div class="progress-track"><div class="progress-rail" id="progressRail"></div></div>
+</div>
 
 <div class="topstrip">
   <div class="wrap">
@@ -436,12 +441,20 @@
   // much of the assignment is actually filled in, not how far they've
   // scrolled past it.
   const REQUIRED_FIELD_IDS = ['rejection', 'dm1', 'dm2', 'dm3', 'reelCreator', 'prod1link', 'prod2link', 'ctaLine', 'fName', 'fPhone'];
+  function progressWord(pct) {
+    if (pct >= 100) return 'All done — ready to submit!';
+    if (pct >= 80) return 'Almost there';
+    if (pct >= 50) return 'More than halfway';
+    if (pct >= 20) return 'Keep going';
+    return 'Just getting started';
+  }
   function updateFormProgress() {
     const creatorHandlesFilled = CREATOR_SLOTS.filter(slot => fval(slot.key + '_handle')).length;
     const otherFilled = REQUIRED_FIELD_IDS.filter(id => val(id)).length;
     const totalRequired = CREATOR_SLOTS.length + REQUIRED_FIELD_IDS.length;
     const pct = Math.min(100, Math.round((creatorHandlesFilled + otherFilled) / totalRequired * 100));
     document.getElementById('progressRail').style.width = pct + '%';
+    document.getElementById('progressPctText').textContent = pct + '% · ' + progressWord(pct);
   }
   document.addEventListener('input', e => { if (e.target.matches('input,textarea')) updateFormProgress(); });
   setTimeout(updateFormProgress, 100); // after rows + any restored draft
