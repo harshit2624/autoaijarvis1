@@ -31872,13 +31872,18 @@ const WA_TPL = {
   // outside their free-session window now gets the real order straight
   // away instead of a separate "reply Hii" ask first.
   VENDOR_SESSION_OPTIN: 'vendor_session_optin_v1',
-  // Submitted to Meta 2026-12-03 (template id 2360709154748392), PENDING
-  // review, UTILITY, language "en". 5 body params: order name, item summary
-  // ("Title (Size) xQty\n₹price"), customer name, "City, State", payment
-  // line (e.g. "COD — collect ₹999"). No image header (keeps approval
-  // simple) — the free-session path still sends the photo when it's used.
-  // Used by waNotifyVendorNewOrder as the outside-session fallback.
-  VENDOR_NEW_ORDER: 'vendor_new_order_v1',
+  // v1 (id 2360709154748392) approved 2026-12-03, superseded same day by
+  // v2 (id 1157236370436987, also PENDING as of writing) — admin-approved
+  // wording with a "View Full Order" URL button instead of a text link,
+  // plus two minimal emoji (📦 heading, ⏱ dispatch line). Still no image
+  // header — Meta's Resumable Upload API (needed to submit a sample header
+  // image) rejects this app's token with a permissions error; the
+  // free-session path still sends the photo regardless. 5 body params:
+  // order name, item summary ("Title (Size) xQty — ₹price", single line,
+  // no newlines — Meta rejects those in template params), customer name,
+  // "City, State", payment line (e.g. "COD — collect ₹999"). Used by
+  // waNotifyVendorNewOrder as the outside-session fallback.
+  VENDOR_NEW_ORDER: 'vendor_new_order_v2',
   VENDOR_PICKUP_PENDING: 'vendor_pickup_pending_v1',
   VENDOR_PENALTY_PICKUP_FAILURE: 'vendor_penalty_pickup_failure_v1',
   VENDOR_CUSTOMER_QUERY: 'vendor_customer_query',
