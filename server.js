@@ -16419,9 +16419,17 @@ async function triggerPenalty(shopifyId, vendorName, orderName, reason) {
           ? `${_Fpen}\n▪ C R O S C R O W ▪\nPICKUP NEVER HAPPENED 📦\n────────────────\nORDER  ${orderName || shopifyId}\nVENDOR ${vendorName}\n────────────────\nREASON ${reasonLabel}\nAMT    ₹100\n────────────────\nTreated same as a non-\ndispatch. Already re-shipped\nwith a new AWB? Reply to\nthis message with it.\n${penaltyToken ? `\nUPDATE HERE (no login)\ndashboard.croscrow.com/vendor/update/${penaltyToken}` : ''}\n${_Fpen}`
           : `${_Fpen}\n▪ C R O S C R O W ▪\nPENALTY TRIGGERED 🚨\n────────────────\nORDER  ${orderName || shopifyId}\nVENDOR ${vendorName}\n────────────────\nREASON ${reasonLabel}\nAMT    ₹100\n────────────────\nDeducted from next\nsettlement. To dispute,\nreply to this message.\n${penaltyToken ? `\nUPDATE HERE (no login)\ndashboard.croscrow.com/vendor/update/${penaltyToken}` : ''}\n${_Fpen}`;
 
-        let via = 'cloud_session';
-        let cloudResult = await waCloudSendSession(jid, { text: penaltyMsg });
-        if (!cloudResult.sent) {
+        // Checks real session state up front rather than trusting
+        // waCloudSendSession's synchronous result — see waVendorHasOpenSession's
+        // comment for why: Meta accepts a session send synchronously even
+        // outside the 24h window, then fails it ASYNCHRONOUSLY via webhook,
+        // so "cloudResult.sent === true" here used to mean nothing.
+        let via, cloudResult;
+        if (await waVendorHasOpenSession(vendorName)) {
+          via = 'cloud_session';
+          cloudResult = await waCloudSendSession(jid, { text: penaltyMsg });
+        }
+        if (!cloudResult?.sent) {
           via = 'cloud_template';
           cloudResult = isPickupFailureWA
             ? await sendWACloudTemplate({ phone10: rawPhone, templateName: WA_TPL.VENDOR_PENALTY_PICKUP_FAILURE, bodyParams: [orderName || shopifyId, '100'], urlButtonParam: penaltyToken || '' })
