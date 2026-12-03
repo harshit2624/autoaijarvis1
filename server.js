@@ -16854,7 +16854,11 @@ async function vendorSessionOptinCron() {
       if (lastVendorMsg) { skippedActive++; continue; }
 
       try {
-        const result = await sendWACloudTemplate({ phone10: digits, templateName: WA_TPL.VENDOR_SESSION_OPTIN, bodyParams: [v.vendor_name] });
+        // lang: 'en_US' — this one template was submitted under en_US (not
+        // the 'en' every other WA_TPL entry uses), so sendWACloudTemplate's
+        // default 'en' made every send fail with "Template name does not
+        // exist in the translation" (confirmed: 67/67 failed over 48h).
+        const result = await sendWACloudTemplate({ phone10: digits, templateName: WA_TPL.VENDOR_SESSION_OPTIN, lang: 'en_US', bodyParams: [v.vendor_name] });
         if (result.sent) { sent++; await waLogVendorMessage(`91${digits}@s.whatsapp.net`, v.vendor_name, 'bot', `[template] ${WA_TPL.VENDOR_SESSION_OPTIN}`).catch(() => {}); }
         else failed++;
       } catch (e) { failed++; console.error(`Opt-in nudge failed for ${v.vendor_name}:`, e.message); }
