@@ -866,47 +866,6 @@ async function getAutoFlaggedDelays(vendorFilter = null) {
     .sort((a, b) => b.oldest_days - a.oldest_days);
 }
 
-app.post("/admin/delays/declare", requirePermission('orders'), async (req, res) => {
-  const { vendor_name, scope, order_ids, product_id, reason_code, eta_date } = req.body || {};
-  if (!vendor_name || !scope || !reason_code || !eta_date) return res.status(400).json({ error: "vendor_name, scope, reason_code and eta_date are required." });
-  const result = await applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, reason_code, eta_date, created_by: req.staffUsername || 'admin' });
-  if (!result.ok) return res.status(400).json({ error: result.error });
-  res.json({ success: true, ...result });
-});
-
-app.post("/vendor/delays/declare", vendorAuth, async (req, res) => {
-  const { scope, order_ids, product_id, reason_code, eta_date } = req.body || {};
-  if (!scope || !reason_code || !eta_date) return res.status(400).json({ error: "scope, reason_code and eta_date are required." });
-  const result = await applyDelayDeclaration({ vendor_name: req.vendor, scope, order_ids, product_id, reason_code, eta_date, created_by: 'vendor' });
-  if (!result.ok) return res.status(400).json({ error: result.error });
-  res.json({ success: true, ...result });
-});
-
-app.get("/admin/delays/auto-flagged", requirePermission('orders'), async (req, res) => {
-  res.json({ groups: await getAutoFlaggedDelays() });
-});
-app.get("/vendor/delays/auto-flagged", vendorAuth, async (req, res) => {
-  res.json({ groups: await getAutoFlaggedDelays(req.vendor) });
-});
-
-app.get("/admin/delays", requirePermission('orders'), async (req, res) => {
-  const delays = await mdb.collection('vendor_delays').find({ resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
-  res.json({ delays, reason_codes: DELAY_REASON_CODES });
-});
-app.get("/vendor/delays", vendorAuth, async (req, res) => {
-  const delays = await mdb.collection('vendor_delays').find({ vendor_name: req.vendor, resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
-  res.json({ delays, reason_codes: DELAY_REASON_CODES });
-});
-
-app.post("/admin/delays/:id/resolve", requirePermission('orders'), async (req, res) => {
-  await mdb.collection('vendor_delays').updateOne({ _id: new ObjectId(req.params.id) }, { $set: { resolved_at: new Date().toISOString() } });
-  res.json({ success: true });
-});
-app.post("/vendor/delays/:id/resolve", vendorAuth, async (req, res) => {
-  await mdb.collection('vendor_delays').updateOne({ _id: new ObjectId(req.params.id), vendor_name: req.vendor }, { $set: { resolved_at: new Date().toISOString() } });
-  res.json({ success: true });
-});
-
 // ── order_penalties: MongoDB primary ──────────────────────────────────────
 const OP = {
   async all(status) {
@@ -966,6 +925,49 @@ const OP = {
 };
 
 const app = express();
+
+// ── Delay declaration routes (helpers/functions defined earlier, above
+// `app`'s own declaration — these just needed to wait until `app` exists). ──
+app.post("/admin/delays/declare", requirePermission('orders'), async (req, res) => {
+  const { vendor_name, scope, order_ids, product_id, reason_code, eta_date } = req.body || {};
+  if (!vendor_name || !scope || !reason_code || !eta_date) return res.status(400).json({ error: "vendor_name, scope, reason_code and eta_date are required." });
+  const result = await applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, reason_code, eta_date, created_by: req.staffUsername || 'admin' });
+  if (!result.ok) return res.status(400).json({ error: result.error });
+  res.json({ success: true, ...result });
+});
+
+app.post("/vendor/delays/declare", vendorAuth, async (req, res) => {
+  const { scope, order_ids, product_id, reason_code, eta_date } = req.body || {};
+  if (!scope || !reason_code || !eta_date) return res.status(400).json({ error: "scope, reason_code and eta_date are required." });
+  const result = await applyDelayDeclaration({ vendor_name: req.vendor, scope, order_ids, product_id, reason_code, eta_date, created_by: 'vendor' });
+  if (!result.ok) return res.status(400).json({ error: result.error });
+  res.json({ success: true, ...result });
+});
+
+app.get("/admin/delays/auto-flagged", requirePermission('orders'), async (req, res) => {
+  res.json({ groups: await getAutoFlaggedDelays() });
+});
+app.get("/vendor/delays/auto-flagged", vendorAuth, async (req, res) => {
+  res.json({ groups: await getAutoFlaggedDelays(req.vendor) });
+});
+
+app.get("/admin/delays", requirePermission('orders'), async (req, res) => {
+  const delays = await mdb.collection('vendor_delays').find({ resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
+  res.json({ delays, reason_codes: DELAY_REASON_CODES });
+});
+app.get("/vendor/delays", vendorAuth, async (req, res) => {
+  const delays = await mdb.collection('vendor_delays').find({ vendor_name: req.vendor, resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
+  res.json({ delays, reason_codes: DELAY_REASON_CODES });
+});
+
+app.post("/admin/delays/:id/resolve", requirePermission('orders'), async (req, res) => {
+  await mdb.collection('vendor_delays').updateOne({ _id: new ObjectId(req.params.id) }, { $set: { resolved_at: new Date().toISOString() } });
+  res.json({ success: true });
+});
+app.post("/vendor/delays/:id/resolve", vendorAuth, async (req, res) => {
+  await mdb.collection('vendor_delays').updateOne({ _id: new ObjectId(req.params.id), vendor_name: req.vendor }, { $set: { resolved_at: new Date().toISOString() } });
+  res.json({ success: true });
+});
 
 function mapStatus(s) {
   if (!s) return 'unfulfilled';
