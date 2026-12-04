@@ -893,6 +893,17 @@ const STAGE_ORDER = ['new','confirmed','partial','hold','ready','pickup','transi
 // it's a dead end requiring human follow-up (re-ship for real, or cancel),
 // not something that should silently self-resolve.
 const TERMINAL_STAGES = ['rto','stuck','cancelled','misc','returned']; // permanent overrides — always win, never reversible via tags
+
+// Stages that, when an admin manually sets them, should LOCK out automated
+// cron re-writes (manually_overridden:true) — i.e. a genuine final call.
+// 'delivered' is included even though it isn't in TERMINAL_STAGES (same
+// asymmetric-escape reasoning as mergeStageWithEscapes: rto<->delivered can
+// still self-heal automatically either way, everything else cannot).
+// Forward in-progress stages (ready/pickup/transit/ofd/confirmed/partial)
+// are deliberately NOT here — an admin correcting a false 'stuck'/'cancelled'
+// into one of these is "resume tracking this", not a final decision, and
+// must not block cron from advancing it further on its own. 2026-12-04.
+const LOCKING_OVERRIDE_STAGES = new Set([...TERMINAL_STAGES, 'delivered']);
 function higherStage(a, b) {
   const aTerm = TERMINAL_STAGES.includes(a);
   const bTerm = TERMINAL_STAGES.includes(b);
@@ -8837,7 +8848,17 @@ app.put("/admin/orders/:id/stage", requirePermission('orders'), async (req, res)
       const newStartedAt = ['confirmed','partial'].includes(stage) ? (existing?.stage_started_at || nowMs) : (existing?.stage_started_at || 0);
       const newWarning   = fulfilledStages.includes(stage) ? 0 : (existing?.warning_sent || 0);
       const newPenalty   = fulfilledStages.includes(stage) ? 0 : (existing?.penalty_triggered || 0);
-      await OVS.upsert(id, vendor, { stage, updated_at: now, stage_started_at: newStartedAt, warning_sent: newWarning, penalty_triggered: newPenalty, manually_overridden: true });
+      // Only LOCK the override (manually_overridden:true, blocks cron from
+      // writing a different non-terminal stage) when admin sets a terminal
+      // outcome (rto/delivered/cancelled/stuck/misc/returned) — a genuine
+      // final call. Correcting into a forward IN-PROGRESS stage (ready/
+      // pickup/transit/ofd/confirmed/partial) is "unstick this and resume
+      // tracking it", not a final decision — locking that too meant cron
+      // could never advance it again (e.g. stuck→transit staying locked
+      // forever, blocking a later real ofd/delivered signal), turning every
+      // correction into a permanent manual chore. 2026-12-04.
+      const isTerminalOverride = LOCKING_OVERRIDE_STAGES.has(stage);
+      await OVS.upsert(id, vendor, { stage, updated_at: now, stage_started_at: newStartedAt, warning_sent: newWarning, penalty_triggered: newPenalty, manually_overridden: isTerminalOverride });
       logStageEvent({ shopifyId: id, orderName, vendor, fromStage: existing?.stage || null, toStage: stage, awb: existing?.awb || '', actor: 'admin', actorId, source: 'admin_stage_change' });
     }
   } catch(e) { console.error('vendor stage sync error:', e.message); }
@@ -8988,9 +9009,96 @@ app.put("/admin/orders/:id/vendor-stage", requirePermission('orders'), async (re
   const newWarning   = fulfilledStages.includes(stage) ? 0 : (['confirmed','partial'].includes(stage) ? 0 : (existing?.warning_sent || 0));
   const newPenalty   = fulfilledStages.includes(stage) ? 0 : (existing?.penalty_triggered || 0);
 
-  await OVS.upsert(id, vendor_name, { stage, updated_at: now, stage_started_at: newStartedAt, warning_sent: newWarning, penalty_triggered: newPenalty, manually_overridden: true });
+  // See LOCKING_OVERRIDE_STAGES note above — only lock cron out for a
+  // terminal correction; a forward in-progress correction (e.g. the manual
+  // review page unsticking stuck→transit) should let cron resume tracking.
+  const isTerminalOverride = LOCKING_OVERRIDE_STAGES.has(stage);
+  await OVS.upsert(id, vendor_name, { stage, updated_at: now, stage_started_at: newStartedAt, warning_sent: newWarning, penalty_triggered: newPenalty, manually_overridden: isTerminalOverride });
   auditLog("admin", "vendor_stage_change", id, { vendor_name, stage });
   res.json({ success: true, vendor_name, stage });
+});
+
+// ── GET /admin/tracking/manual-review ────────────────────────────────────
+// Surfaces the slice of shipments ShipSagar itself admits it stops actively
+// polling (stage stuck/cancelled — "Not Picked"/pickup-cancelled signals),
+// plus delivery-attempt-failure (NDR) shipments that may need a customer
+// call to unblock. Cron keeps running on these regardless (ShipSagar can
+// still resume on its own timeline) — this is purely a visibility/ops
+// layer on top, not a change to tracking logic. 2026-12-04.
+app.get("/admin/tracking/manual-review", requirePermission('orders'), async (req, res) => {
+  try {
+    const dismissed = await mdb.collection('manual_review_dismissals')
+      .find({ dismissed_until: { $gt: new Date().toISOString() } })
+      .project({ shopify_id: 1, vendor_name: 1, _id: 0 }).toArray();
+    const dismissedSet = new Set(dismissed.map(d => `${d.shopify_id}::${d.vendor_name}`));
+
+    const rows = await mdb.collection('order_vendor_stage').find(
+      { stage: { $in: ['stuck', 'cancelled', 'ofd', 'transit'] }, awb: { $exists: true, $ne: '' } },
+      { projection: { shopify_id: 1, vendor_name: 1, awb: 1, courier: 1, stage: 1, current_status: 1, tracking_history: 1, updated_at: 1, manually_overridden: 1, _id: 0 } }
+    ).toArray();
+
+    const shopifyIds = [...new Set(rows.map(r => r.shopify_id))];
+    const metas = await mdb.collection('order_meta').find(
+      { shopify_id: { $in: shopifyIds } },
+      { projection: { shopify_id: 1, order_name: 1, customer_name: 1, customer_phone: 1, payment_type: 1, total_price: 1, _id: 0 } }
+    ).toArray();
+    const metaById = new Map(metas.map(m => [m.shopify_id, m]));
+
+    const frozen = [];  // stuck/cancelled — ShipSagar has gone quiet, needs manual/vendor check
+    const ndr = [];     // ofd/transit sitting on a failed-delivery-attempt scan — may need a customer call
+
+    for (const r of rows) {
+      if (dismissedSet.has(`${r.shopify_id}::${r.vendor_name}`)) continue;
+      const meta = metaById.get(r.shopify_id) || {};
+      const hist = r.tracking_history || [];
+      const latest = hist[hist.length - 1];
+      const latestDesc = latest?.desc || r.current_status || '';
+      const daysSinceUpdate = r.updated_at ? Math.floor((Date.now() - new Date(r.updated_at).getTime()) / 86400000) : null;
+      const courier = (r.courier || '').toLowerCase();
+      const trackingUrl =
+        courier.includes('delhivery') ? `https://www.delhivery.com/track-v2/package/${r.awb}` :
+        courier.includes('bluedart')  ? `https://www.bluedart.com/tracking?trackNo=${r.awb}` :
+        courier.includes('dtdc')      ? `https://www.dtdc.in/tracking.asp?txtrknumber=${r.awb}` :
+        courier.includes('ekart')     ? `https://www.ekartlogistics.com/shipmenttrack/${r.awb}` :
+        courier.includes('shadowfax') ? `https://track.shadowfax.in/#/${r.awb}` : '';
+
+      const entry = {
+        shopify_id: r.shopify_id, order_name: meta.order_name || `#${r.shopify_id}`,
+        vendor_name: r.vendor_name, awb: r.awb, courier: r.courier || '', tracking_url: trackingUrl,
+        stage: r.stage, current_status: r.current_status || '', latest_desc: latestDesc,
+        updated_at: r.updated_at, days_since_update: daysSinceUpdate, manually_overridden: !!r.manually_overridden,
+        customer_name: meta.customer_name || '', customer_phone: meta.customer_phone || '',
+        payment_type: meta.payment_type || '', total_price: meta.total_price || '',
+      };
+
+      if (['stuck', 'cancelled'].includes(r.stage)) {
+        frozen.push(entry);
+      } else if (['ofd', 'transit'].includes(r.stage) && shipsagarIsFailedAttempt(latestDesc)) {
+        ndr.push({ ...entry, reason: latestDesc });
+      }
+    }
+
+    frozen.sort((a, b) => (b.days_since_update || 0) - (a.days_since_update || 0));
+    ndr.sort((a, b) => (b.days_since_update || 0) - (a.days_since_update || 0));
+
+    res.json({ frozen, ndr });
+  } catch (e) {
+    console.error('manual-review fetch error:', e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ── POST /admin/tracking/manual-review/dismiss — snooze a row for N days ──
+app.post("/admin/tracking/manual-review/dismiss", requirePermission('orders'), async (req, res) => {
+  const { shopify_id, vendor_name, days = 2 } = req.body || {};
+  if (!shopify_id || !vendor_name) return res.status(400).json({ error: "shopify_id and vendor_name required." });
+  const dismissed_until = new Date(Date.now() + days * 86400000).toISOString();
+  await mdb.collection('manual_review_dismissals').updateOne(
+    { shopify_id: String(shopify_id), vendor_name },
+    { $set: { shopify_id: String(shopify_id), vendor_name, dismissed_until, dismissed_by: req.staffUsername || 'Admin', dismissed_at: new Date().toISOString() } },
+    { upsert: true }
+  );
+  res.json({ success: true });
 });
 
 // ── POST /admin/backfill-orders — manually trigger order_meta backfill from Shopify ──
