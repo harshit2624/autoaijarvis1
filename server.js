@@ -20430,7 +20430,15 @@ function shipsagarFinalStage(history, latestStage, currentStatus) {
     // (OTP, door locked, consignee not available, etc.) — exclude those
     // from counting here even if shipsagarStatusToStage's broader 'refus'
     // match would otherwise call it rto.
-    if (shipsagarIsFailedAttempt(d)) return false;
+    // Same reasoning extends to a retry-able PICKUP failure (reschedule
+    // noise, not a real return) — this function only ever runs when the
+    // courier's LATEST scan already says 'delivered', so any earlier
+    // "Not Picked"/"Pickup Cancelled" text by definition means a later
+    // pickup attempt succeeded. Confirmed live on #3413/SICOS: "Not Picked
+    // up due to Other Reason" on 01-Oct, rescheduled, picked up 03-Oct,
+    // delivered 08-Oct — genuinely delivered, no RTO signal anywhere, but
+    // this check (before this fix) would have wrongly flagged it as 'rto'.
+    if (shipsagarIsFailedAttempt(d) || shipsagarIsPickupFailure(d)) return false;
     return shipsagarStatusToStage(d) === 'rto';
   });
   return hadEarlierRto ? 'rto' : 'delivered';
