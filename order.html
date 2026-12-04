@@ -1567,12 +1567,16 @@ function renderTrack(d) {
       // Delay banner — show if vendor submitted a delay and not yet dispatched
       const dr = vs.delay_remark;
       const skipDelayStages = ['transit','ofd','delivered','rto','cancelled'];
+      const airLineHtml = (dr && dr.delivery_start && dr.delivery_end)
+        ? `<div style="font-size:11px;color:#78350f;line-height:1.5;margin-top:4px">To make up for it, we're shipping this by <b>AIR</b> — expect delivery between ${new Date(dr.delivery_start+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'})} and ${new Date(dr.delivery_end+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'})}.</div>`
+        : '';
       const delayHtml = (dr && !skipDelayStages.includes(vsStage))
         ? `<div style="margin:8px 12px;padding:9px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;display:flex;gap:8px;align-items:flex-start">
             <span style="font-size:15px;line-height:1">⏳</span>
             <div>
               <div style="font-size:11px;font-weight:700;color:#92400e;margin-bottom:2px">Slightly Delayed${dr.eta_date ? ` — Expected dispatch by ${new Date(dr.eta_date+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'})}` : ''}</div>
               <div style="font-size:11px;color:#78350f;line-height:1.5">${esc(dr.reason)}</div>
+              ${airLineHtml}
             </div>
           </div>`
         : '';
@@ -1619,7 +1623,10 @@ function renderTrack(d) {
     if (delayEl) {
       if (sdr && !skipDelayStagesSV.includes(displayStage)) {
         const etaStr = sdr.eta_date ? ` — Expected dispatch by ${new Date(sdr.eta_date+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'})}` : '';
-        delayEl.innerHTML = `<span style="font-size:15px;line-height:1">⏳</span><div><div style="font-size:12px;font-weight:700;color:#92400e;margin-bottom:2px">Slightly Delayed${esc(etaStr)}</div><div style="font-size:12px;color:#78350f;line-height:1.5">${esc(sdr.reason)}</div></div>`;
+        const airLineSV = (sdr.delivery_start && sdr.delivery_end)
+          ? `<div style="font-size:12px;color:#78350f;line-height:1.5;margin-top:4px">To make up for it, we're shipping this by <b>AIR</b> — expect delivery between ${new Date(sdr.delivery_start+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'})} and ${new Date(sdr.delivery_end+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'})}.</div>`
+          : '';
+        delayEl.innerHTML = `<span style="font-size:15px;line-height:1">⏳</span><div><div style="font-size:12px;font-weight:700;color:#92400e;margin-bottom:2px">Slightly Delayed${esc(etaStr)}</div><div style="font-size:12px;color:#78350f;line-height:1.5">${esc(sdr.reason)}</div>${airLineSV}</div>`;
         delayEl.style.display = 'flex';
       } else {
         delayEl.style.display = 'none';

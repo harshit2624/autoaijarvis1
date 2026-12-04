@@ -7031,6 +7031,117 @@
   // may need a customer call. Cron keeps running underneath unchanged — this
   // is purely a visibility + action layer for ops, not a tracking-logic
   // change. 2026-12-04.
+  // ── Delays ──────────────────────────────────────────────────────────────
+  // Admin-side mirror of the vendor Delays page — same auto-flag/declare
+  // system, plus a vendor picker since admin can declare on any vendor's
+  // behalf. Declaring pauses penalties on affected orders (via the existing
+  // delay_remarks + ETA-breach pipeline) and notifies customers with a
+  // clean reason + new ETA. 2026-12-05.
+  function Delays({ token }) {
+    const [flagged, setFlagged] = useState([]);
+    const [active, setActive] = useState([]);
+    const [reasonCodes, setReasonCodes] = useState({});
+    const [loading, setLoading] = useState(true);
+    const [msg, setMsg] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const [form, setForm] = useState({ vendor_name: '', scope: 'single', order_ids: '', product_id: '', product_title: '', reason_code: '', eta_date: '' });
+
+    const load = () => {
+      setLoading(true);
+      Promise.all([
+        fetch(`${API}/admin/delays/auto-flagged`, { headers:{ Authorization:`Bearer ${token}` } }).then(r=>r.json()),
+        fetch(`${API}/admin/delays`, { headers:{ Authorization:`Bearer ${token}` } }).then(r=>r.json()),
+      ]).then(([f, a]) => {
+        setFlagged(f.groups || []);
+        setActive(a.delays || []);
+        setReasonCodes(a.reason_codes || {});
+      }).catch(()=>{}).finally(()=>setLoading(false));
+    };
+    useEffect(load, []);
+
+    const prefillFromFlag = (g) => setForm(f => ({ ...f, vendor_name: g.vendor_name, scope: 'product', product_id: String(g.product_id), product_title: g.product_title, order_ids: '' }));
+
+    const submit = async () => {
+      if (!form.vendor_name.trim()) { setMsg({type:'error',text:'Vendor name is required.'}); return; }
+      if (!form.reason_code || !form.eta_date) { setMsg({type:'error',text:'Pick a reason and an expected dispatch date.'}); return; }
+      if (form.scope !== 'product' && !form.order_ids.trim()) { setMsg({type:'error',text:'Enter at least one order number.'}); return; }
+      if (form.scope === 'product' && !form.product_id) { setMsg({type:'error',text:'Pick a flagged product above, or switch scope.'}); return; }
+      setBusy(true); setMsg(null);
+      try {
+        const body = {
+          vendor_name: form.vendor_name.trim(), scope: form.scope, reason_code: form.reason_code, eta_date: form.eta_date,
+          ...(form.scope === 'product' ? { product_id: form.product_id } : { order_ids: form.order_ids.split(',').map(s=>s.trim()).filter(Boolean) }),
+        };
+        const r = await fetch(`${API}/admin/delays/declare`, { method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify(body) });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Failed');
+        setMsg({type:'success', text:`Delay logged — ${d.orders_affected_count} order${d.orders_affected_count!==1?'s':''} covered, ${d.customers_notified} customer${d.customers_notified!==1?'s':''} notified. Penalties paused until ${form.eta_date}.`});
+        setForm({ vendor_name: '', scope: 'single', order_ids: '', product_id: '', product_title: '', reason_code: '', eta_date: '' });
+        load();
+      } catch(e) { setMsg({type:'error', text:e.message}); }
+      setBusy(false);
+    };
+
+    return (
+      <div>
+        <h2 style={{margin:'0 0 6px',fontSize:18}}>Delays</h2>
+        <p style={{margin:'0 0 16px',fontSize:12,color:'var(--text-muted)'}}>
+          Vendor-declared (or admin-declared) delays — pauses penalties on affected orders until the stated ETA and sends customers a clear reason + new ETA instead of a plain "running late" status.
+        </p>
+        {msg && <div style={{marginBottom:12,padding:'8px 12px',borderRadius:8,fontSize:12,background:msg.type==='error'?'rgba(239,68,68,0.12)':'rgba(34,197,94,0.12)',color:msg.type==='error'?'#ef4444':'#22c55e'}}>{msg.text}</div>}
+
+        {flagged.length > 0 && (
+          <div style={{marginBottom:20,background:'var(--bg-card)',border:'1px solid #ef4444',borderRadius:10,overflow:'hidden'}}>
+            <div style={{padding:'10px 14px',background:'rgba(239,68,68,0.08)',fontWeight:700,fontSize:12,color:'#ef4444'}}>⚠ {flagged.length} vendor+product combo{flagged.length!==1?'s':''} pending 4+ days — no delay declared yet</div>
+            {flagged.map(g => (
+              <div key={`${g.vendor_name}::${g.product_id}`} style={{padding:'12px 14px',borderTop:'1px solid var(--border)',display:'flex',justifyContent:'space-between',alignItems:'center',gap:10,flexWrap:'wrap'}}>
+                <div style={{fontSize:13}}>
+                  <b>{g.order_count} order{g.order_count!==1?'s':''}</b> of <b>{g.product_title}</b> ({g.vendor_name}) pending <span style={{color:'#ef4444'}}>{g.oldest_days}d+</span>
+                </div>
+                <button className="btn btn-indigo btn-sm" onClick={()=>prefillFromFlag(g)}>Declare delay</button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:16,marginBottom:20}}>
+          <div style={{fontWeight:700,fontSize:13,marginBottom:12}}>Declare a delay</div>
+          <input placeholder="Vendor name" value={form.vendor_name} onChange={e=>setForm(f=>({...f,vendor_name:e.target.value}))} style={{width:'100%',padding:'8px 10px',borderRadius:6,border:'1px solid var(--border)',background:'var(--bg-card2)',marginBottom:10,fontSize:13}}/>
+          <div style={{display:'flex',gap:8,marginBottom:10}}>
+            {['single','bulk','product'].map(s => (
+              <button key={s} className={`btn ${form.scope===s?'btn-indigo':'btn-ghost'} btn-sm`} onClick={()=>setForm(f=>({...f,scope:s}))} style={{textTransform:'capitalize'}}>{s}</button>
+            ))}
+          </div>
+          {form.scope === 'product' ? (
+            <div style={{fontSize:12,marginBottom:10,color:'var(--text-muted)'}}>
+              {form.product_id ? <>Product: <b>{form.product_title || form.product_id}</b> <button onClick={()=>setForm(f=>({...f,product_id:'',product_title:''}))} style={{marginLeft:6,background:'none',border:'none',color:'#ef4444',cursor:'pointer',fontSize:11}}>clear</button></> : 'Pick a flagged product above to use this scope.'}
+            </div>
+          ) : (
+            <input placeholder={form.scope==='single' ? 'Order number, e.g. 3912' : 'Order numbers, comma-separated, e.g. 3912, 3918, 3920'} value={form.order_ids} onChange={e=>setForm(f=>({...f,order_ids:e.target.value}))} style={{width:'100%',padding:'8px 10px',borderRadius:6,border:'1px solid var(--border)',background:'var(--bg-card2)',marginBottom:10,fontSize:13}}/>
+          )}
+          <select value={form.reason_code} onChange={e=>setForm(f=>({...f,reason_code:e.target.value}))} style={{width:'100%',padding:'8px 10px',borderRadius:6,border:'1px solid var(--border)',background:'var(--bg-card2)',marginBottom:10,fontSize:13}}>
+            <option value="">Reason for delay…</option>
+            {Object.entries(reasonCodes).map(([code,label]) => <option key={code} value={code}>{label}</option>)}
+          </select>
+          <label style={{fontSize:11,color:'var(--text-muted)'}}>Expected dispatch date</label>
+          <input type="date" value={form.eta_date} onChange={e=>setForm(f=>({...f,eta_date:e.target.value}))} style={{width:'100%',padding:'8px 10px',borderRadius:6,border:'1px solid var(--border)',background:'var(--bg-card2)',margin:'4px 0 12px',fontSize:13}}/>
+          <button className="btn btn-indigo btn-sm" disabled={busy} onClick={submit}>{busy ? 'Submitting…' : 'Submit delay'}</button>
+        </div>
+
+        <div style={{fontWeight:700,fontSize:13,marginBottom:10}}>Active declarations ({active.length})</div>
+        <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,overflow:'hidden'}}>
+          {loading ? <div style={{padding:20,textAlign:'center',color:'var(--text-muted)',fontSize:12}}>Loading…</div>
+            : active.length === 0 ? <div style={{padding:20,textAlign:'center',color:'var(--text-muted)',fontSize:12}}>No active delay declarations.</div>
+            : active.map(d => (
+              <div key={d.order_ids.join(',')+d.created_at} style={{padding:'12px 14px',borderTop:'1px solid var(--border)',fontSize:12}}>
+                <b>{d.vendor_name}</b> — {d.reason_label} · {d.orders_affected_count} order{d.orders_affected_count!==1?'s':''} · ETA {d.eta_date} · declared by {d.created_by}
+              </div>
+            ))}
+        </div>
+      </div>
+    );
+  }
+
   function ManualReview({ token }) {
     const [data, setData] = useState({ frozen: [], ndr: [] });
     const [loading, setLoading] = useState(true);
@@ -19946,6 +20057,7 @@
       { id:'jarvis',      icon:'⚡', label:'JARVIS AI',    section:'main' },
       { id:'returns',     icon:'↩', label:'Returns',       section:'main' },
       { id:'manualreview', icon:'🔍', label:'Manual Review', section:'main' },
+      { id:'delays',      icon:'⏳', label:'Delays',          section:'main' },
       { id:'ccinventory', icon:'🏬', label:'CC Inventory',  section:'main' },
       { id:'settlements', icon:'₹', label:'Settlements',  section:'finance' },
       { id:'settings',    icon:'⚙', label:'Settings',     section:'finance' },
@@ -20067,6 +20179,7 @@
           {view==='vendors'     && <Vendors     token={token} onNewAgreement={name=>{ setView('agreements'); window.__prefillAgreement=name; }}/>}
           {view==='returns'     && <ReturnRequests token={token}/>}
           {view==='manualreview' && <ManualReview token={token}/>}
+          {view==='delays'      && <Delays token={token}/>}
           {view==='ccinventory' && <CCInventory token={token}/>}
           {view==='jarvis'      && <JarvisChat  token={token}/>}
           {view==='settlements' && <Settlements token={token}/>}

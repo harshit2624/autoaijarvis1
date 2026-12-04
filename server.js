@@ -727,10 +727,10 @@ const DR = {
   async latest(shopify_id, vendor_name) {
     return mdb.collection('delay_remarks').findOne({ shopify_id: String(shopify_id), vendor_name }, { projection: { _id: 0 }, sort: { submitted_at: -1 } });
   },
-  async insert(shopify_id, vendor_name, reason, eta_date) {
+  async insert(shopify_id, vendor_name, reason, eta_date, extra = {}) {
     const sid = String(shopify_id);
     const submitted_at = Date.now();
-    await mdb.collection('delay_remarks').insertOne({ shopify_id: sid, vendor_name, reason, eta_date, submitted_at, eta_penalty_triggered: 0 });
+    await mdb.collection('delay_remarks').insertOne({ shopify_id: sid, vendor_name, reason, eta_date, submitted_at, eta_penalty_triggered: 0, ...extra });
   },
   async markEtaPenalty(_id) {
     await mdb.collection('delay_remarks').updateOne({ _id }, { $set: { eta_penalty_triggered: 1 } });
@@ -739,6 +739,173 @@ const DR = {
     return mdb.collection('delay_remarks').find({ eta_date: { $lt: today }, eta_penalty_triggered: 0 }, { projection: { _id: 0 } }).toArray();
   },
 };
+
+// ── Delay declaration system (2026-12-05) ──────────────────────────────────
+// Preset reason codes only — never raw vendor free text — so the customer-
+// facing WA message (WA_TPL.ORDER_DELAY_UPDATE) always reads as a clean,
+// approved sentence. 'other' still lets the vendor add an internal note,
+// but that note is never sent to the customer verbatim.
+const DELAY_REASON_CODES = {
+  size_unavailable: 'size unavailability',
+  raw_material:     'a raw material shortage',
+  high_demand:      'high demand — production backlog',
+  quality_hold:     'a quality check hold',
+  courier_pickup:   'a courier pickup delay',
+  other:            'an internal production delay',
+};
+
+async function resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id }) {
+  if (scope === 'single' || scope === 'bulk') {
+    return [...new Set((order_ids || []).map(String))];
+  }
+  if (scope === 'product') {
+    const metas = await mdb.collection('order_meta').find(
+      { items: { $elemMatch: { vendor: vendor_name, product_id: Number(product_id) } } },
+      { projection: { shopify_id: 1, _id: 0 } }
+    ).toArray();
+    const candidateIds = metas.map(m => m.shopify_id);
+    if (!candidateIds.length) return [];
+    const vsRows = await mdb.collection('order_vendor_stage').find(
+      { shopify_id: { $in: candidateIds }, vendor_name, stage: { $in: ['new', 'confirmed', 'partial', 'ready'] } },
+      { projection: { shopify_id: 1, _id: 0 } }
+    ).toArray();
+    return vsRows.map(r => r.shopify_id);
+  }
+  return [];
+}
+
+// Declares a delay across 1+ orders: logs delay_remarks (feeds the existing
+// ETA-breach penalty-skip + the public tracking page banner, both already
+// wired), keeps OVS in sync, notifies each affected customer once via the
+// approved WA template, records one vendor_delays summary doc, and alerts
+// admin. Shared by both the admin and vendor declare endpoints.
+async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, reason_code, eta_date, created_by }) {
+  const reasonLabel = DELAY_REASON_CODES[reason_code] || DELAY_REASON_CODES.other;
+  const shopifyIds = await resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id });
+  if (!shopifyIds.length) return { ok: false, error: 'No matching pending orders found for that selection.' };
+
+  // AIR-shipping makeup window: dispatch ETA + 2 days (pickup/transit) to
+  // ETA + 7 days (outer bound for a slower destination) — matches the
+  // admin-approved WA copy ("expect delivery between X and Y").
+  const etaD = new Date(eta_date + 'T00:00:00');
+  const deliveryStart = new Date(etaD.getTime() + 2 * 86400000).toISOString().slice(0, 10);
+  const deliveryEnd = new Date(etaD.getTime() + 7 * 86400000).toISOString().slice(0, 10);
+  const fmtDate = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+
+  const now = new Date().toISOString();
+  let notified = 0;
+  for (const sid of shopifyIds) {
+    const vs = await mdb.collection('order_vendor_stage').findOne({ shopify_id: sid, vendor_name }, { projection: { _id: 0 } });
+    await DR.insert(sid, vendor_name, reasonLabel, eta_date, { delivery_start: deliveryStart, delivery_end: deliveryEnd, reason_code });
+    await OVS.upsert(sid, vendor_name, { delay_reason: reasonLabel, delay_resolution_date: eta_date, updated_at: now });
+
+    try {
+      const meta = await mdb.collection('order_meta').findOne({ shopify_id: sid }, { projection: { order_name: 1, customer_name: 1, customer_phone: 1 } });
+      const phone10 = (meta?.customer_phone || '').replace(/\D/g, '').slice(-10);
+      if (phone10.length === 10) {
+        const firstName = (meta.customer_name || 'there').split(' ')[0];
+        const result = await sendWACloudTemplate({
+          phone10, templateName: WA_TPL.ORDER_DELAY_UPDATE,
+          bodyParams: [firstName, meta.order_name || `#${sid}`, reasonLabel, fmtDate(eta_date), fmtDate(deliveryStart), fmtDate(deliveryEnd)],
+        });
+        if (result.sent) notified++;
+      }
+    } catch (e) { console.error(`delay notify failed for ${sid}:`, e.message); }
+  }
+
+  const declDoc = {
+    vendor_name, scope, product_id: product_id ? Number(product_id) : null,
+    order_ids: shopifyIds, reason_code, reason_label: reasonLabel, eta_date,
+    delivery_start: deliveryStart, delivery_end: deliveryEnd,
+    created_by: created_by || 'vendor', created_at: now, resolved_at: null,
+    orders_affected_count: shopifyIds.length,
+  };
+  const inserted = await mdb.collection('vendor_delays').insertOne(declDoc);
+
+  waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nDELAY DECLARED\n────────────────\nVENDOR  ${vendor_name}\nSCOPE   ${scope}${product_id ? ` (product ${product_id})` : ''}\nREASON  ${reasonLabel}\nETA     ${eta_date}\nORDERS  ${shopifyIds.length} (${notified} customers notified)\n────────────────\nPenalties paused on these orders until the ETA.\n\`\`\``).catch(() => {});
+
+  return { ok: true, id: String(inserted.insertedId), orders_affected_count: shopifyIds.length, customers_notified: notified };
+}
+
+// Groups pending (undispatched 4+ days) orders by vendor+product so ops/
+// vendors don't have to go hunting for which orders need a delay declared —
+// excludes anything already covered by an active (future-ETA) delay_remark.
+async function getAutoFlaggedDelays(vendorFilter = null) {
+  const cutoff = Date.now() - 4 * 86400000;
+  const query = { stage: { $in: ['new', 'confirmed', 'partial', 'ready'] }, stage_started_at: { $gt: 0, $lt: cutoff } };
+  if (vendorFilter) query.vendor_name = vendorFilter;
+  const rows = await mdb.collection('order_vendor_stage').find(query, { projection: { shopify_id: 1, vendor_name: 1, stage_started_at: 1, _id: 0 } }).toArray();
+  if (!rows.length) return [];
+
+  const today = new Date().toISOString().slice(0, 10);
+  const activeRemarks = await mdb.collection('delay_remarks').find({ eta_date: { $gte: today } }, { projection: { shopify_id: 1, vendor_name: 1, _id: 0 } }).toArray();
+  const coveredSet = new Set(activeRemarks.map(r => `${r.shopify_id}::${r.vendor_name}`));
+  const uncovered = rows.filter(r => !coveredSet.has(`${r.shopify_id}::${r.vendor_name}`));
+  if (!uncovered.length) return [];
+
+  const shopifyIds = [...new Set(uncovered.map(r => r.shopify_id))];
+  const metas = await mdb.collection('order_meta').find({ shopify_id: { $in: shopifyIds } }, { projection: { shopify_id: 1, order_name: 1, items: 1, _id: 0 } }).toArray();
+  const metaById = new Map(metas.map(m => [m.shopify_id, m]));
+
+  const groups = new Map(); // key: vendor::product_id
+  for (const r of uncovered) {
+    const meta = metaById.get(r.shopify_id);
+    const vendorItems = (meta?.items || []).filter(i => i.vendor === r.vendor_name);
+    for (const item of vendorItems.length ? vendorItems : [{ product_id: 0, title: '(unknown product)' }]) {
+      const key = `${r.vendor_name}::${item.product_id}`;
+      if (!groups.has(key)) groups.set(key, { vendor_name: r.vendor_name, product_id: item.product_id, product_title: item.title, order_ids: new Set(), oldest_days: 0 });
+      const g = groups.get(key);
+      g.order_ids.add(r.shopify_id);
+      const days = Math.floor((Date.now() - r.stage_started_at) / 86400000);
+      if (days > g.oldest_days) g.oldest_days = days;
+    }
+  }
+
+  return [...groups.values()]
+    .map(g => ({ vendor_name: g.vendor_name, product_id: g.product_id, product_title: g.product_title, order_count: g.order_ids.size, order_ids: [...g.order_ids], oldest_days: g.oldest_days }))
+    .sort((a, b) => b.oldest_days - a.oldest_days);
+}
+
+app.post("/admin/delays/declare", requirePermission('orders'), async (req, res) => {
+  const { vendor_name, scope, order_ids, product_id, reason_code, eta_date } = req.body || {};
+  if (!vendor_name || !scope || !reason_code || !eta_date) return res.status(400).json({ error: "vendor_name, scope, reason_code and eta_date are required." });
+  const result = await applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, reason_code, eta_date, created_by: req.staffUsername || 'admin' });
+  if (!result.ok) return res.status(400).json({ error: result.error });
+  res.json({ success: true, ...result });
+});
+
+app.post("/vendor/delays/declare", vendorAuth, async (req, res) => {
+  const { scope, order_ids, product_id, reason_code, eta_date } = req.body || {};
+  if (!scope || !reason_code || !eta_date) return res.status(400).json({ error: "scope, reason_code and eta_date are required." });
+  const result = await applyDelayDeclaration({ vendor_name: req.vendor, scope, order_ids, product_id, reason_code, eta_date, created_by: 'vendor' });
+  if (!result.ok) return res.status(400).json({ error: result.error });
+  res.json({ success: true, ...result });
+});
+
+app.get("/admin/delays/auto-flagged", requirePermission('orders'), async (req, res) => {
+  res.json({ groups: await getAutoFlaggedDelays() });
+});
+app.get("/vendor/delays/auto-flagged", vendorAuth, async (req, res) => {
+  res.json({ groups: await getAutoFlaggedDelays(req.vendor) });
+});
+
+app.get("/admin/delays", requirePermission('orders'), async (req, res) => {
+  const delays = await mdb.collection('vendor_delays').find({ resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
+  res.json({ delays, reason_codes: DELAY_REASON_CODES });
+});
+app.get("/vendor/delays", vendorAuth, async (req, res) => {
+  const delays = await mdb.collection('vendor_delays').find({ vendor_name: req.vendor, resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
+  res.json({ delays, reason_codes: DELAY_REASON_CODES });
+});
+
+app.post("/admin/delays/:id/resolve", requirePermission('orders'), async (req, res) => {
+  await mdb.collection('vendor_delays').updateOne({ _id: new ObjectId(req.params.id) }, { $set: { resolved_at: new Date().toISOString() } });
+  res.json({ success: true });
+});
+app.post("/vendor/delays/:id/resolve", vendorAuth, async (req, res) => {
+  await mdb.collection('vendor_delays').updateOne({ _id: new ObjectId(req.params.id), vendor_name: req.vendor }, { $set: { resolved_at: new Date().toISOString() } });
+  res.json({ success: true });
+});
 
 // ── order_penalties: MongoDB primary ──────────────────────────────────────
 const OP = {
@@ -25253,7 +25420,7 @@ async function buildOrderPayload(order) {
   // Per-vendor shipment details — include full timing and delay data for bot
   const delayRemarks = await mdb.collection('delay_remarks').find(
     { shopify_id: String(order.id) },
-    { projection: { _id: 0, vendor_name: 1, reason: 1, eta_date: 1, submitted_at: 1 } }
+    { projection: { _id: 0, vendor_name: 1, reason: 1, eta_date: 1, submitted_at: 1, delivery_start: 1, delivery_end: 1, reason_code: 1 } }
   ).sort({ submitted_at: -1 }).toArray();
 
   const vendorShipments = vendorNames.map(v => {
@@ -25280,6 +25447,8 @@ async function buildOrderPayload(order) {
         reason: latestRemark.reason,
         eta_date: latestRemark.eta_date,
         submitted_at: latestRemark.submitted_at ? new Date(latestRemark.submitted_at).toISOString() : null,
+        delivery_start: latestRemark.delivery_start || null,
+        delivery_end: latestRemark.delivery_end || null,
       } : null,
       tracking_history: vs.tracking_history || [],
       items: vendorItems,
@@ -32356,6 +32525,15 @@ const WA_TPL = {
   DIWALI_SOIREE_RECOVERY: 'diwali_soiree_recovery',
   DIWALI_TICKET_CONFIRMATION: 'diwali_ticket_confirmation',
   DIWALI_EVENT_DAY_REMINDER: 'diwali_event_day_reminder',
+  // Submitted to Meta 2026-12-05 (id 1569640515002072), UTILITY, PENDING.
+  // Sent once per customer when a vendor declares a delay (single/bulk/
+  // product scope) covering their order — explains the delay reason (one
+  // of the 6 preset reason codes, never raw vendor free text), the new
+  // dispatch ETA, and the AIR-shipping makeup window. Wording approved by
+  // admin via free-form WA preview first (iterated on emoji/line breaks),
+  // per standing process. 6 body params: first name, order name, reason
+  // label, eta_date, delivery_start, delivery_end.
+  ORDER_DELAY_UPDATE: 'order_delay_update_v1',
 };
 
 // ── Cloud API session messages (free-form text/image, no template needed) ──
