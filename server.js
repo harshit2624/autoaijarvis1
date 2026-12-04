@@ -84,6 +84,11 @@ const rrUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8
   cb(null, true);
 }});
 
+const voiceUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 }, fileFilter: (req, file, cb) => {
+  if (!file.mimetype.startsWith('audio/')) return cb(new Error('Only audio allowed'));
+  cb(null, true);
+}});
+
 const signedAgreementUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 20 * 1024 * 1024 },
@@ -26308,7 +26313,7 @@ THE ASSIGNMENT BRIEF (what a good answer looks like):
 - Task 1: shortlist 5 creators — 3 barter (5K-25K followers), 1 UGC (50K+), 1 paid (50K+). Good answers pick creators who ACTUALLY fit streetwear/sneaker/lifestyle content, not just big numbers. Also must name 1 creator they'd REJECT and explain why — this is the key signal for whether they can tell real fit from vanity metrics.
 - Task 2: reply to 3 real DM scenarios (lowballer asking budget, someone proposing an unfair trade — 4 products for 1 story, and a creator stalling on a shipped product). Good answers protect the budget, correctly identify a story != a reel, and hold people accountable without burning the relationship.
 - Task 3: script a 20-30s reel for one of their Task-1 creators — 2-3 product picks with reasoning, a shot-by-shot script, and a CTA. Good answers sound like a real streetwear brand, not generic marketing copy.
-- Closing pitch: a free-text "why you / why this role" answer — not scored on content alone, it's the signal for how they actually communicate (clear and specific vs. generic/templated, confident vs. desperate, concise vs. rambling).
+- Closing pitch: a recorded VOICE note (not text) — "why you / why this role". You cannot hear it, so do not score or guess its content; just note in the review that it exists and should be listened to manually before a final call, since it's the main signal for how the candidate actually communicates out loud.
 
 CANDIDATE'S SUBMISSION:
 
@@ -26330,8 +26335,7 @@ Script:
 ${scriptLines || '  (blank)'}
 CTA: ${reel.cta || '(blank)'}
 
-Their pitch (why this role fits them, what they'd bring):
-${submission.pitch || '(blank)'}
+Their pitch: ${submission.pitch_audio_url ? 'submitted as a VOICE recording — listen to it manually, not transcribed here.' : '(not submitted)'}
 
 Respond in EXACTLY this format, nothing else:
 SCORE: [X]/10
@@ -26380,12 +26384,24 @@ app.post('/assignments/instagram-lookup', async (req, res) => {
   }
 });
 
+// POST /assignments/upload-voice — public, from assignment-<role>.html pages.
+// Stores the applicant's recorded voice pitch (not text) in GridFS.
+app.post('/assignments/upload-voice', voiceUpload.single('voice'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'No audio file received.' });
+    const id = await storeFileInDb(req.file.buffer, req.file.originalname || 'pitch.webm', req.file.mimetype, { category: 'assignment-voice' });
+    res.json({ url: `/uploads/${id}` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // POST /assignments/submit — public, from assignment-<role>.html pages.
 // Stores the applicant's Doc link and flags their job_applications row so
 // admin can see who's actually completed the assignment vs. just applied.
 app.post('/assignments/submit', async (req, res) => {
   try {
-    const { application_id, role, full_name, phone, creators, rejection, dm_replies, reel, notes, pitch } = req.body || {};
+    const { application_id, role, full_name, phone, creators, rejection, dm_replies, reel, notes, pitch_audio_url } = req.body || {};
     if (!full_name?.trim() || !phone?.trim())
       return res.status(400).json({ error: 'Name and phone are required.' });
 
@@ -26398,7 +26414,7 @@ app.post('/assignments/submit', async (req, res) => {
       rejection: rejection?.trim() || '',
       dm_replies: Array.isArray(dm_replies) ? dm_replies : [],
       reel: reel && typeof reel === 'object' ? reel : {},
-      pitch: pitch?.trim() || '',
+      pitch_audio_url: pitch_audio_url?.trim() || '',
       notes: notes?.trim() || '',
       status: 'new',
       submitted_at: new Date().toISOString(),

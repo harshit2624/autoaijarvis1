@@ -145,6 +145,19 @@
   .msg{font-size:13px;margin-top:14px;min-height:16px}
   .msg.err{color:#b3261e}
 
+  .voice-block{border:1px solid var(--hair);padding:24px;border-radius:2px}
+  .voice-controls{display:flex;align-items:center;gap:14px}
+  .voice-btn{padding:13px 28px;border:1px solid var(--ink);background:transparent;color:var(--ink);font-weight:700;font-size:12px;letter-spacing:.07em;text-transform:uppercase;cursor:pointer;transition:all .15s}
+  .voice-btn:hover{background:var(--ink);color:#fff}
+  .voice-btn.recording{background:#b3261e;border-color:#b3261e;color:#fff;animation:pulse 1.4s infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.6}}
+  .voice-timer{font-size:13px;color:var(--gray);font-variant-numeric:tabular-nums}
+  .voice-rerecord{margin-top:10px;background:none;border:none;color:var(--gray);font-size:12px;text-decoration:underline;cursor:pointer;padding:0}
+  .voice-note{font-size:12px;color:var(--gray);margin-top:16px;line-height:1.5}
+  .voice-status{font-size:12px;margin-top:8px;min-height:14px}
+  .voice-status.err{color:#b3261e}
+  .voice-status.ok{color:#2e7d32}
+
   .success-wrap{display:none}
   .success-wrap.show{display:block}
   .success-wrap h2{font-size:26px;margin:0 0 10px}
@@ -327,9 +340,18 @@
   <div class="wrap">
     <div class="num-label reveal"><b>04</b> &nbsp;/&nbsp; 04</div>
     <h2 class="task-title reveal">Your pitch</h2>
-    <p class="task-lede reveal">Tell us why this role fits you, and what you'd bring to it.</p>
-    <div class="fgrid reveal" style="margin-top:20px">
-      <div class="fld full"><textarea id="pitch" placeholder="Why you, why this role, how you'd approach it..." style="min-height:110px"></textarea></div>
+    <p class="task-lede reveal">Tell us why this role fits you, and what you'd bring to it. <b>Record it</b> — don't type it.</p>
+    <div class="voice-block reveal" style="margin-top:20px">
+      <div class="voice-controls">
+        <button type="button" class="voice-btn" id="voiceRecBtn" onclick="toggleVoiceRecording()">● Record your pitch</button>
+        <span id="voiceTimer" class="voice-timer"></span>
+      </div>
+      <div id="voicePlayback" style="display:none;margin-top:14px">
+        <audio id="voiceAudioEl" controls style="width:100%"></audio>
+        <button type="button" class="voice-rerecord" onclick="toggleVoiceRecording()">↻ Re-record</button>
+      </div>
+      <p class="voice-note">A quick 30–60 second voice note — why you, why this role, how you'd approach it. This gives us a feel for how you actually communicate, not just what you write.</p>
+      <div id="voiceStatus" class="voice-status"></div>
     </div>
   </div>
 </section>
@@ -453,7 +475,7 @@
   // Progress rail tracks actual form completion (not scroll position) — how
   // much of the assignment is actually filled in, not how far they've
   // scrolled past it.
-  const REQUIRED_FIELD_IDS = ['rejection', 'dm1', 'dm2', 'dm3', 'reelCreator', 'prod1link', 'prod2link', 'ctaLine', 'pitch', 'fName', 'fPhone'];
+  const REQUIRED_FIELD_IDS = ['rejection', 'dm1', 'dm2', 'dm3', 'reelCreator', 'prod1link', 'prod2link', 'ctaLine', 'fName', 'fPhone'];
   function progressWord(pct) {
     if (pct >= 100) return 'All done — ready to submit!';
     if (pct >= 80) return 'Almost there';
@@ -463,8 +485,8 @@
   }
   function updateFormProgress() {
     const creatorHandlesFilled = CREATOR_SLOTS.filter(slot => fval(slot.key + '_handle')).length;
-    const otherFilled = REQUIRED_FIELD_IDS.filter(id => val(id)).length;
-    const totalRequired = CREATOR_SLOTS.length + REQUIRED_FIELD_IDS.length;
+    const otherFilled = REQUIRED_FIELD_IDS.filter(id => val(id)).length + (voiceBlob ? 1 : 0);
+    const totalRequired = CREATOR_SLOTS.length + REQUIRED_FIELD_IDS.length + 1; // +1 for the voice pitch
     // Floor at 5% — opening the assignment (from the WA link) counts as the
     // first step taken, rather than showing 0% right up until the applicant
     // fills something in themselves.
@@ -501,6 +523,71 @@
   function val(id) { const el = document.getElementById(id); return el ? el.value.trim() : ''; }
   function fval(k) { const el = document.querySelector(`[data-f="${k}"]`); return el ? el.value.trim() : ''; }
 
+  // ── Voice pitch recording ──────────────────────────────────────────────
+  let mediaRecorder = null, recordedChunks = [], voiceBlob = null, voiceStream = null, voiceTimerInterval = null, voiceSeconds = 0;
+  function fmtTimer(s) { return String(Math.floor(s/60)).padStart(2,'0') + ':' + String(s%60).padStart(2,'0'); }
+  async function toggleVoiceRecording() {
+    const statusEl = document.getElementById('voiceStatus');
+    const btn = document.getElementById('voiceRecBtn');
+    statusEl.className = 'voice-status'; statusEl.textContent = '';
+
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+      mediaRecorder.stop();
+      return;
+    }
+    // Re-record: reset and go again
+    voiceBlob = null;
+    document.getElementById('voicePlayback').style.display = 'none';
+
+    try {
+      voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+      statusEl.className = 'voice-status err';
+      statusEl.textContent = 'Could not access your microphone — check browser permissions and try again.';
+      return;
+    }
+    recordedChunks = [];
+    const mimeType = ['audio/webm','audio/mp4','audio/ogg'].find(t => MediaRecorder.isTypeSupported(t)) || '';
+    mediaRecorder = new MediaRecorder(voiceStream, mimeType ? { mimeType } : undefined);
+    mediaRecorder.ondataavailable = e => { if (e.data.size > 0) recordedChunks.push(e.data); };
+    mediaRecorder.onstop = () => {
+      voiceStream.getTracks().forEach(t => t.stop());
+      clearInterval(voiceTimerInterval);
+      voiceBlob = new Blob(recordedChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+      document.getElementById('voiceAudioEl').src = URL.createObjectURL(voiceBlob);
+      document.getElementById('voicePlayback').style.display = 'block';
+      btn.textContent = '● Record your pitch';
+      btn.classList.remove('recording');
+      document.getElementById('voiceTimer').textContent = '';
+      updateFormProgress();
+      saveVoiceToSession();
+    };
+    mediaRecorder.start();
+    btn.textContent = '■ Stop recording';
+    btn.classList.add('recording');
+    voiceSeconds = 0;
+    document.getElementById('voiceTimer').textContent = fmtTimer(0);
+    voiceTimerInterval = setInterval(() => {
+      voiceSeconds++;
+      document.getElementById('voiceTimer').textContent = fmtTimer(voiceSeconds);
+      if (voiceSeconds >= 120) mediaRecorder.stop(); // 2 min hard cap
+    }, 1000);
+  }
+  // Voice can't round-trip through localStorage (too big / not JSON-safe) —
+  // keep it in memory only for this tab session, same as the rest of the
+  // draft would be lost on a hard refresh, but at least survives scrolling
+  // around the page and switching tasks before submitting.
+  function saveVoiceToSession() { /* intentionally no-op beyond the in-memory voiceBlob — see note above */ }
+
+  async function uploadVoicePitch() {
+    const fd = new FormData();
+    fd.append('voice', voiceBlob, 'pitch.webm');
+    const r = await fetch('/assignments/upload-voice', { method: 'POST', body: fd });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Voice upload failed.');
+    return d.url;
+  }
+
   function submitAssignment() {
     const name = val('fName'), phone = val('fPhone');
     const msg = document.getElementById('formMsg');
@@ -521,33 +608,36 @@
     if (!val('reelCreator')) { msg.className = 'msg err'; msg.textContent = 'Which creator is the reel script for?'; return; }
     if (!val('prod1link') || !val('prod2link')) { msg.className = 'msg err'; msg.textContent = 'At least 2 product links are required for the reel task.'; return; }
     if (!val('ctaLine')) { msg.className = 'msg err'; msg.textContent = 'Add your CTA line.'; return; }
-    if (!val('pitch')) { msg.className = 'msg err'; msg.textContent = 'Add your pitch — why this role fits you.'; return; }
-
-    const payload = {
-      application_id: appId, role: 'social', full_name: name, phone,
-      creators, rejection: val('rejection'), pitch: val('pitch'),
-      dm_replies: [val('dm1'), val('dm2'), val('dm3')],
-      reel: {
-        creator: val('reelCreator'),
-        products: [
-          { link: val('prod1link'), why: val('prod1why') },
-          { link: val('prod2link'), why: val('prod2why') },
-          { link: val('prod3link'), why: val('prod3why') },
-        ].filter(p => p.link),
-        script: [
-          { time: '0-3s', shot: val('s1shot'), text: val('s1text') },
-          { time: '3-15s', shot: val('s2shot'), text: val('s2text') },
-          { time: '15-25s', shot: val('s3shot'), text: val('s3text') },
-          { time: '25-30s', shot: val('s4shot'), text: val('s4text') },
-        ],
-        cta: val('ctaLine'),
-      },
-    };
+    if (!voiceBlob) { msg.className = 'msg err'; msg.textContent = 'Record your voice pitch before submitting.'; document.getElementById('t_pitch').scrollIntoView({behavior:'smooth'}); return; }
 
     const btn = document.getElementById('submitBtn');
-    btn.disabled = true; btn.textContent = 'Submitting...';
+    btn.disabled = true; btn.textContent = 'Uploading your pitch...';
 
-    fetch('/assignments/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+    uploadVoicePitch()
+      .then(pitchAudioUrl => {
+        btn.textContent = 'Submitting...';
+        const payload = {
+          application_id: appId, role: 'social', full_name: name, phone,
+          creators, rejection: val('rejection'), pitch_audio_url: pitchAudioUrl,
+          dm_replies: [val('dm1'), val('dm2'), val('dm3')],
+          reel: {
+            creator: val('reelCreator'),
+            products: [
+              { link: val('prod1link'), why: val('prod1why') },
+              { link: val('prod2link'), why: val('prod2why') },
+              { link: val('prod3link'), why: val('prod3why') },
+            ].filter(p => p.link),
+            script: [
+              { time: '0-3s', shot: val('s1shot'), text: val('s1text') },
+              { time: '3-15s', shot: val('s2shot'), text: val('s2text') },
+              { time: '15-25s', shot: val('s3shot'), text: val('s3text') },
+              { time: '25-30s', shot: val('s4shot'), text: val('s4text') },
+            ],
+            cta: val('ctaLine'),
+          },
+        };
+        return fetch('/assignments/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      })
       .then(r => r.json().then(d => ({ ok: r.ok, d })))
       .then(({ ok, d }) => {
         if (!ok) throw new Error(d.error || 'Something went wrong.');
