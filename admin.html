@@ -7063,13 +7063,17 @@
       { stage:'misc', label:'Misc', confirmMsg:'Move to Misc (excluded from settlement — only for gifted/influencer orders)?' },
       { stage:'returned', label:'Refunded', confirmMsg:'Mark as Returned/Refunded? This excludes it from settlement.' },
     ];
-    const setOrderStage = async (shopifyId, stage, confirmMsg) => {
+    // Vendor-scoped, not order-wide — a multi-vendor order where 3 of 4
+    // items already shipped must only move THIS vendor's item to
+    // hold/cancelled/etc, not the whole order (PUT .../stage would wrongly
+    // touch every vendor on the order). 2026-12-05.
+    const setOrderStage = async (shopifyId, vendorName, stage, confirmMsg) => {
       if (confirmMsg && !window.confirm(confirmMsg)) return;
       setOrderActionBusy(shopifyId + stage);
       try {
-        const r = await fetch(`${API}/admin/orders/${shopifyId}/stage`, { method:'PUT', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify({ stage }) });
+        const r = await fetch(`${API}/admin/orders/${shopifyId}/vendor-stage`, { method:'PUT', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify({ vendor_name: vendorName, stage }) });
         if (!r.ok) throw new Error((await r.json()).error || 'Failed');
-        setMsg({type:'success', text:`Order #${shopifyId} → ${stage}.`});
+        setMsg({type:'success', text:`Order #${shopifyId} (${vendorName}) → ${stage}.`});
         load();
       } catch(e) { setMsg({type:'error', text:e.message}); }
       setOrderActionBusy(null);
@@ -7146,7 +7150,7 @@
                           <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
                             <button className="btn btn-ghost btn-sm" style={{fontSize:11}} onClick={()=>onViewOrder && onViewOrder(o.shopify_id)}>View order</button>
                             {QUICK_ACTIONS.map(a => (
-                              <button key={a.stage} className="btn btn-ghost btn-sm" style={{fontSize:11}} disabled={orderActionBusy===o.shopify_id+a.stage} onClick={()=>setOrderStage(o.shopify_id, a.stage, a.confirmMsg)}>{a.label}</button>
+                              <button key={a.stage} className="btn btn-ghost btn-sm" style={{fontSize:11}} disabled={orderActionBusy===o.shopify_id+a.stage} onClick={()=>setOrderStage(o.shopify_id, g.vendor_name, a.stage, a.confirmMsg)}>{a.label}</button>
                             ))}
                           </div>
                         </div>
