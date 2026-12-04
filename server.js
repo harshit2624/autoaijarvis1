@@ -37029,8 +37029,17 @@ const WA_MENUS = {
   order_confirmed_short: (name, url) =>
     `${_F}\n▪ C R O S C R O W ▪\n█████░░░░░░░░░ 35%\nCONFIRMED ─ PACKING\n────────────────\nORDER  ${name}\n\nSTATE  Confirmed and moving. Next update lands the moment it ships.\n\nTRACK  ${url}\n────────────────\nDISPATCH EXPECTED\nWITHIN 24 HRS\n${_F}`,
 
-  order_confirmed_long: (name, url) =>
-    `${_F}\n▪ C R O S C R O W ▪\n█████░░░░░░░░░ 35%\nCONFIRMED ─ RUNNING LATE\n────────────────\nORDER  ${name}\n\nSTATE  Running slightly late. Flagged on our side and pushing it on priority.\n\nTRACK  ${url}\n────────────────\nNOTHING NEEDED FROM YOU\n${_F}`,
+  // When a vendor has declared a real delay (delay_remark present), say
+  // exactly why and when instead of the generic "flagged on our side" line
+  // — same reason/ETA/AIR-makeup info as the WA delay template and the
+  // public tracking page banner, so the bot doesn't contradict them.
+  order_confirmed_long: (name, url, vendorShipments = []) => {
+    const dr = (vendorShipments || []).find(vs => vs.delay_remark)?.delay_remark;
+    const state = dr
+      ? `Slight delay — ${dr.reason}. Expected to dispatch by ${new Date(dr.eta_date+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'})}.${dr.delivery_start && dr.delivery_end ? ` We're shipping it by AIR to make up for it — expect delivery between ${new Date(dr.delivery_start+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'})} and ${new Date(dr.delivery_end+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'})}.` : ''}`
+      : 'Running slightly late. Flagged on our side and pushing it on priority.';
+    return `${_F}\n▪ C R O S C R O W ▪\n█████░░░░░░░░░ 35%\nCONFIRMED ─ RUNNING LATE\n────────────────\nORDER  ${name}\n\nSTATE  ${state}\n\nTRACK  ${url}\n────────────────\nNOTHING NEEDED FROM YOU\n${_F}`;
+  },
 
   order_hold: (name, url) =>
     `${_F}\n▪ C R O S C R O W ▪\n░░░░░░░░░░░░░░ 0%\nON HOLD\n────────────────\nORDER  ${name}\n\nSTATE  Your order is paused, most likely waiting on confirmation. Open it and clear it here:\n\nOPEN   ${url}\n────────────────\nREPLY 4 FOR A HUMAN\n${_F}`,
