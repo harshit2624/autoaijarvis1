@@ -26308,6 +26308,7 @@ THE ASSIGNMENT BRIEF (what a good answer looks like):
 - Task 1: shortlist 5 creators — 3 barter (5K-25K followers), 1 UGC (50K+), 1 paid (50K+). Good answers pick creators who ACTUALLY fit streetwear/sneaker/lifestyle content, not just big numbers. Also must name 1 creator they'd REJECT and explain why — this is the key signal for whether they can tell real fit from vanity metrics.
 - Task 2: reply to 3 real DM scenarios (lowballer asking budget, someone proposing an unfair trade — 4 products for 1 story, and a creator stalling on a shipped product). Good answers protect the budget, correctly identify a story != a reel, and hold people accountable without burning the relationship.
 - Task 3: script a 20-30s reel for one of their Task-1 creators — 2-3 product picks with reasoning, a shot-by-shot script, and a CTA. Good answers sound like a real streetwear brand, not generic marketing copy.
+- Closing pitch: a free-text "why you / why this role" answer — not scored on content alone, it's the signal for how they actually communicate (clear and specific vs. generic/templated, confident vs. desperate, concise vs. rambling).
 
 CANDIDATE'S SUBMISSION:
 
@@ -26328,6 +26329,9 @@ ${prodLines || '  (blank)'}
 Script:
 ${scriptLines || '  (blank)'}
 CTA: ${reel.cta || '(blank)'}
+
+Their pitch (why this role fits them, what they'd bring):
+${submission.pitch || '(blank)'}
 
 Respond in EXACTLY this format, nothing else:
 SCORE: [X]/10
@@ -26381,7 +26385,7 @@ app.post('/assignments/instagram-lookup', async (req, res) => {
 // admin can see who's actually completed the assignment vs. just applied.
 app.post('/assignments/submit', async (req, res) => {
   try {
-    const { application_id, role, full_name, phone, creators, rejection, dm_replies, reel, notes } = req.body || {};
+    const { application_id, role, full_name, phone, creators, rejection, dm_replies, reel, notes, pitch } = req.body || {};
     if (!full_name?.trim() || !phone?.trim())
       return res.status(400).json({ error: 'Name and phone are required.' });
 
@@ -26394,6 +26398,7 @@ app.post('/assignments/submit', async (req, res) => {
       rejection: rejection?.trim() || '',
       dm_replies: Array.isArray(dm_replies) ? dm_replies : [],
       reel: reel && typeof reel === 'object' ? reel : {},
+      pitch: pitch?.trim() || '',
       notes: notes?.trim() || '',
       status: 'new',
       submitted_at: new Date().toISOString(),

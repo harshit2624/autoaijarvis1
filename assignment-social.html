@@ -201,6 +201,7 @@
     <a href="#t1">01 Shortlist</a>
     <a href="#t2">02 DM Replies</a>
     <a href="#t3">03 Reel Script</a>
+    <a href="#t_pitch">04 Your Pitch</a>
     <a href="#t4">Submit</a>
   </div>
 </div>
@@ -208,7 +209,7 @@
 <!-- ============ TASK 1 ============ -->
 <section class="task" id="t1">
   <div class="wrap">
-    <div class="num-label reveal"><b>01</b> &nbsp;/&nbsp; 03</div>
+    <div class="num-label reveal"><b>01</b> &nbsp;/&nbsp; 04</div>
     <h2 class="task-title reveal">Build a 5-creator shortlist</h2>
     <p class="task-lede reveal">Real Instagram handles — we check every link. Pick people who genuinely belong in a CROSCROW reel, not just whoever has the biggest number.</p>
 
@@ -231,7 +232,7 @@
 <!-- ============ TASK 2 ============ -->
 <section class="task" id="t2">
   <div class="wrap">
-    <div class="num-label reveal"><b>02</b> &nbsp;/&nbsp; 03</div>
+    <div class="num-label reveal"><b>02</b> &nbsp;/&nbsp; 04</div>
     <h2 class="task-title reveal">Reply to 3 real DMs</h2>
     <p class="task-lede reveal">Write your exact reply — word for word, as if you were typing it right now. Not a summary of your strategy.</p>
 
@@ -265,7 +266,7 @@
 <!-- ============ TASK 3 ============ -->
 <section class="task" id="t3">
   <div class="wrap">
-    <div class="num-label reveal"><b>03</b> &nbsp;/&nbsp; 03</div>
+    <div class="num-label reveal"><b>03</b> &nbsp;/&nbsp; 04</div>
     <h2 class="task-title reveal">Script one reel, start to finish</h2>
     <p class="task-lede reveal">Pick one creator from your Task 1 shortlist and actually plan their reel, like you're the one directing it.</p>
 
@@ -317,6 +318,18 @@
     <div class="ig-note reveal">
       <span class="mk">Note —</span>
       <div>Scroll <a href="https://www.instagram.com/croscrow.official/" target="_blank">@croscrow.official</a> before writing a word of this. Your script should sound like us, not a generic streetwear brand.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ YOUR PITCH ============ -->
+<section class="task" id="t_pitch">
+  <div class="wrap">
+    <div class="num-label reveal"><b>04</b> &nbsp;/&nbsp; 04</div>
+    <h2 class="task-title reveal">Your pitch</h2>
+    <p class="task-lede reveal">Tell us why this role fits you, and what you'd bring to it.</p>
+    <div class="fgrid reveal" style="margin-top:20px">
+      <div class="fld full"><textarea id="pitch" placeholder="Why you, why this role, how you'd approach it..." style="min-height:110px"></textarea></div>
     </div>
   </div>
 </section>
@@ -440,7 +453,7 @@
   // Progress rail tracks actual form completion (not scroll position) — how
   // much of the assignment is actually filled in, not how far they've
   // scrolled past it.
-  const REQUIRED_FIELD_IDS = ['rejection', 'dm1', 'dm2', 'dm3', 'reelCreator', 'prod1link', 'prod2link', 'ctaLine', 'fName', 'fPhone'];
+  const REQUIRED_FIELD_IDS = ['rejection', 'dm1', 'dm2', 'dm3', 'reelCreator', 'prod1link', 'prod2link', 'ctaLine', 'pitch', 'fName', 'fPhone'];
   function progressWord(pct) {
     if (pct >= 100) return 'All done — ready to submit!';
     if (pct >= 80) return 'Almost there';
@@ -508,10 +521,11 @@
     if (!val('reelCreator')) { msg.className = 'msg err'; msg.textContent = 'Which creator is the reel script for?'; return; }
     if (!val('prod1link') || !val('prod2link')) { msg.className = 'msg err'; msg.textContent = 'At least 2 product links are required for the reel task.'; return; }
     if (!val('ctaLine')) { msg.className = 'msg err'; msg.textContent = 'Add your CTA line.'; return; }
+    if (!val('pitch')) { msg.className = 'msg err'; msg.textContent = 'Add your pitch — why this role fits you.'; return; }
 
     const payload = {
       application_id: appId, role: 'social', full_name: name, phone,
-      creators, rejection: val('rejection'),
+      creators, rejection: val('rejection'), pitch: val('pitch'),
       dm_replies: [val('dm1'), val('dm2'), val('dm3')],
       reel: {
         creator: val('reelCreator'),

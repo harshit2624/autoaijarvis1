@@ -294,6 +294,7 @@
               '<div class="sub-block"><h4>Rejected creator</h4>' + esc(s.rejection) + '</div>' +
               '<div class="sub-block"><h4>DM replies</h4>' + dmHtml + '</div>' +
               '<div class="sub-block"><h4>Reel — for ' + esc(reel.creator) + '</h4>' + prodHtml + scriptHtml + '<div style="margin-top:6px"><b>CTA:</b> ' + esc(reel.cta) + '</div></div>' +
+              (s.pitch ? '<div class="sub-block"><h4>Their pitch</h4>' + esc(s.pitch) + '</div>' : '') +
             '</details></td>' +
             '<td><select class="status-sel" onchange="setAssignStatus(\'' + s._id + '\', this.value)">' +
               ['new', 'shortlisted', 'rejected', 'hired'].map(function (st) { return '<option value="' + st + '"' + (s.status === st ? ' selected' : '') + '>' + st + '</option>'; }).join('') +
