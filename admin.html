@@ -5673,6 +5673,15 @@
     },[token]);
 
     useEffect(()=>{ if (!(ordersCache && ordersCache.current)) load(); },[load]);
+    // Deep-link from the Delays page's "View order" button — orders list
+    // loads async above, so this just watches for it to arrive and opens
+    // the matching order's modal once found.
+    useEffect(()=>{
+      if (!window.__openOrderId) return;
+      const targetId = window.__openOrderId;
+      const found = orders.find(o => String(o.shopifyId) === String(targetId));
+      if (found) { setModal(found); window.__openOrderId = null; }
+    }, [orders]);
     useEffect(()=>{
       if(!showTagDrop) return;
       const close = ()=>setShowTagDrop(false);
@@ -7037,7 +7046,7 @@
   // behalf. Declaring pauses penalties on affected orders (via the existing
   // delay_remarks + ETA-breach pipeline) and notifies customers with a
   // clean reason + new ETA. 2026-12-05.
-  function Delays({ token }) {
+  function Delays({ token, onViewOrder }) {
     const [flagged, setFlagged] = useState([]);
     const [active, setActive] = useState([]);
     const [reasonCodes, setReasonCodes] = useState({});
@@ -7045,6 +7054,26 @@
     const [msg, setMsg] = useState(null);
     const [busy, setBusy] = useState(false);
     const [form, setForm] = useState({ vendor_name: '', scope: 'single', order_ids: '', product_id: '', product_title: '', reason_code: '', eta_date: '' });
+    const [expandedKey, setExpandedKey] = useState(null);
+    const [orderActionBusy, setOrderActionBusy] = useState(null);
+
+    const QUICK_ACTIONS = [
+      { stage:'hold', label:'Hold', confirmMsg:null },
+      { stage:'cancelled', label:'Cancel', confirmMsg:'Cancel this order? This excludes it from settlement.' },
+      { stage:'misc', label:'Misc', confirmMsg:'Move to Misc (excluded from settlement — only for gifted/influencer orders)?' },
+      { stage:'returned', label:'Refunded', confirmMsg:'Mark as Returned/Refunded? This excludes it from settlement.' },
+    ];
+    const setOrderStage = async (shopifyId, stage, confirmMsg) => {
+      if (confirmMsg && !window.confirm(confirmMsg)) return;
+      setOrderActionBusy(shopifyId + stage);
+      try {
+        const r = await fetch(`${API}/admin/orders/${shopifyId}/stage`, { method:'PUT', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify({ stage }) });
+        if (!r.ok) throw new Error((await r.json()).error || 'Failed');
+        setMsg({type:'success', text:`Order #${shopifyId} → ${stage}.`});
+        load();
+      } catch(e) { setMsg({type:'error', text:e.message}); }
+      setOrderActionBusy(null);
+    };
 
     const load = () => {
       setLoading(true);
@@ -7093,14 +7122,36 @@
         {flagged.length > 0 && (
           <div style={{marginBottom:20,background:'var(--bg-card)',border:'1px solid #ef4444',borderRadius:10,overflow:'hidden'}}>
             <div style={{padding:'10px 14px',background:'rgba(239,68,68,0.08)',fontWeight:700,fontSize:12,color:'#ef4444'}}>⚠ {flagged.length} vendor+product combo{flagged.length!==1?'s':''} pending 4+ days — no delay declared yet</div>
-            {flagged.map(g => (
-              <div key={`${g.vendor_name}::${g.product_id}`} style={{padding:'12px 14px',borderTop:'1px solid var(--border)',display:'flex',justifyContent:'space-between',alignItems:'center',gap:10,flexWrap:'wrap'}}>
-                <div style={{fontSize:13}}>
-                  <b>{g.order_count} order{g.order_count!==1?'s':''}</b> of <b>{g.product_title}</b> ({g.vendor_name}) pending <span style={{color:'#ef4444'}}>{g.oldest_days}d+</span>
+            {flagged.map(g => {
+              const key = `${g.vendor_name}::${g.product_id}`;
+              const isOpen = expandedKey === key;
+              return (
+                <div key={key} style={{borderTop:'1px solid var(--border)'}}>
+                  <div style={{padding:'12px 14px',display:'flex',justifyContent:'space-between',alignItems:'center',gap:10,flexWrap:'wrap'}}>
+                    <div style={{fontSize:13,cursor:'pointer'}} onClick={()=>setExpandedKey(isOpen?null:key)}>
+                      <span style={{display:'inline-block',width:14,color:'var(--text-muted)'}}>{isOpen?'▾':'▸'}</span>
+                      <b>{g.order_count} order{g.order_count!==1?'s':''}</b> of <b>{g.product_title}</b> ({g.vendor_name}) pending <span style={{color:'#ef4444'}}>{g.oldest_days}d+</span>
+                    </div>
+                    <button className="btn btn-indigo btn-sm" onClick={()=>prefillFromFlag(g)}>Declare delay</button>
+                  </div>
+                  {isOpen && (
+                    <div style={{background:'var(--bg-card2)',borderTop:'1px solid var(--border)'}}>
+                      {(g.orders || []).map(o => (
+                        <div key={o.shopify_id} style={{padding:'9px 14px 9px 34px',borderTop:'1px solid var(--border)',display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,flexWrap:'wrap',fontSize:12}}>
+                          <div>{o.order_name} <span style={{color:'var(--text-muted)'}}>· {o.days}d</span></div>
+                          <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+                            <button className="btn btn-ghost btn-sm" style={{fontSize:11}} onClick={()=>onViewOrder && onViewOrder(o.shopify_id)}>View order</button>
+                            {QUICK_ACTIONS.map(a => (
+                              <button key={a.stage} className="btn btn-ghost btn-sm" style={{fontSize:11}} disabled={orderActionBusy===o.shopify_id+a.stage} onClick={()=>setOrderStage(o.shopify_id, a.stage, a.confirmMsg)}>{a.label}</button>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <button className="btn btn-indigo btn-sm" onClick={()=>prefillFromFlag(g)}>Declare delay</button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -20179,7 +20230,7 @@
           {view==='vendors'     && <Vendors     token={token} onNewAgreement={name=>{ setView('agreements'); window.__prefillAgreement=name; }}/>}
           {view==='returns'     && <ReturnRequests token={token}/>}
           {view==='manualreview' && <ManualReview token={token}/>}
-          {view==='delays'      && <Delays token={token}/>}
+          {view==='delays'      && <Delays token={token} onViewOrder={(id)=>{ window.__openOrderId=id; setView('orders'); }}/>}
           {view==='ccinventory' && <CCInventory token={token}/>}
           {view==='jarvis'      && <JarvisChat  token={token}/>}
           {view==='settlements' && <Settlements token={token}/>}

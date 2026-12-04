@@ -868,18 +868,25 @@ async function getAutoFlaggedDelays(vendorFilter = null) {
   for (const r of uncovered) {
     const meta = metaById.get(r.shopify_id);
     const vendorItems = (meta?.items || []).filter(i => i.vendor === r.vendor_name);
+    const days = Math.floor((Date.now() - r.stage_started_at) / 86400000);
     for (const item of vendorItems.length ? vendorItems : [{ product_id: 0, title: '(unknown product)' }]) {
       const key = `${r.vendor_name}::${item.product_id}`;
-      if (!groups.has(key)) groups.set(key, { vendor_name: r.vendor_name, product_id: item.product_id, product_title: item.title, order_ids: new Set(), oldest_days: 0 });
+      if (!groups.has(key)) groups.set(key, { vendor_name: r.vendor_name, product_id: item.product_id, product_title: item.title, orders: new Map(), oldest_days: 0 });
       const g = groups.get(key);
-      g.order_ids.add(r.shopify_id);
-      const days = Math.floor((Date.now() - r.stage_started_at) / 86400000);
+      // One entry per order — days kept at the max across this order's
+      // vendor-item rows (a multi-vendor order only has one row per vendor
+      // here anyway, so this is just a safe de-dup by shopify_id).
+      const existing = g.orders.get(r.shopify_id);
+      if (!existing || days > existing.days) g.orders.set(r.shopify_id, { shopify_id: r.shopify_id, order_name: meta?.order_name || `#${r.shopify_id}`, days });
       if (days > g.oldest_days) g.oldest_days = days;
     }
   }
 
   return [...groups.values()]
-    .map(g => ({ vendor_name: g.vendor_name, product_id: g.product_id, product_title: g.product_title, order_count: g.order_ids.size, order_ids: [...g.order_ids], oldest_days: g.oldest_days }))
+    .map(g => {
+      const orders = [...g.orders.values()].sort((a, b) => b.days - a.days);
+      return { vendor_name: g.vendor_name, product_id: g.product_id, product_title: g.product_title, order_count: orders.length, order_ids: orders.map(o => o.shopify_id), orders, oldest_days: g.oldest_days };
+    })
     .sort((a, b) => b.oldest_days - a.oldest_days);
 }
 
