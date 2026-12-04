@@ -861,12 +861,20 @@ async function getAutoFlaggedDelays(vendorFilter = null) {
   if (!uncovered.length) return [];
 
   const shopifyIds = [...new Set(uncovered.map(r => r.shopify_id))];
-  const metas = await mdb.collection('order_meta').find({ shopify_id: { $in: shopifyIds } }, { projection: { shopify_id: 1, order_name: 1, items: 1, _id: 0 } }).toArray();
+  const metas = await mdb.collection('order_meta').find({ shopify_id: { $in: shopifyIds } }, { projection: { shopify_id: 1, order_name: 1, items: 1, stage: 1, _id: 0 } }).toArray();
   const metaById = new Map(metas.map(m => [m.shopify_id, m]));
+
+  // A per-vendor order_vendor_stage row can lag behind the order's real
+  // overall state (e.g. the whole order got cancelled through a path that
+  // didn't also sync every vendor's row) — cross-check order_meta.stage too,
+  // or an already-cancelled/returned/delivered order keeps nagging to
+  // "declare a delay" on something that's already resolved.
+  const ORDER_LEVEL_EXCLUDE = new Set(['cancelled', 'misc', 'returned', 'rto', 'delivered']);
 
   const groups = new Map(); // key: vendor::product_id
   for (const r of uncovered) {
     const meta = metaById.get(r.shopify_id);
+    if (meta?.stage && ORDER_LEVEL_EXCLUDE.has(meta.stage)) continue;
     const vendorItems = (meta?.items || []).filter(i => i.vendor === r.vendor_name);
     const days = Math.floor((Date.now() - r.stage_started_at) / 86400000);
     for (const item of vendorItems.length ? vendorItems : [{ product_id: 0, title: '(unknown product)' }]) {
@@ -952,9 +960,18 @@ const app = express();
 
 // ── Delay declaration routes (helpers/functions defined earlier, above
 // `app`'s own declaration — these just needed to wait until `app` exists). ──
+// Reports exactly which field(s) are missing — the old generic "X, Y and Z
+// are required" message gave no way to tell, from the client side alone,
+// which field actually arrived empty when the UI appeared to have them
+// all filled in. 2026-12-05.
+function missingDelayFields(fields) {
+  return Object.entries(fields).filter(([, v]) => !v).map(([k]) => k);
+}
+
 app.post("/admin/delays/declare", requirePermission('orders'), async (req, res) => {
   const { vendor_name, scope, order_ids, product_id, reason_code, eta_date } = req.body || {};
-  if (!vendor_name || !scope || !reason_code || !eta_date) return res.status(400).json({ error: "vendor_name, scope, reason_code and eta_date are required." });
+  const missing = missingDelayFields({ vendor_name, scope, reason_code, eta_date });
+  if (missing.length) return res.status(400).json({ error: `Missing required field(s): ${missing.join(', ')}.`, missing });
   const result = await applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, reason_code, eta_date, created_by: req.staffUsername || 'admin' });
   if (!result.ok) return res.status(400).json({ error: result.error });
   res.json({ success: true, ...result });
@@ -962,7 +979,8 @@ app.post("/admin/delays/declare", requirePermission('orders'), async (req, res) 
 
 app.post("/vendor/delays/declare", vendorAuth, async (req, res) => {
   const { scope, order_ids, product_id, reason_code, eta_date } = req.body || {};
-  if (!scope || !reason_code || !eta_date) return res.status(400).json({ error: "scope, reason_code and eta_date are required." });
+  const missingV = missingDelayFields({ scope, reason_code, eta_date });
+  if (missingV.length) return res.status(400).json({ error: `Missing required field(s): ${missingV.join(', ')}.`, missing: missingV });
   const result = await applyDelayDeclaration({ vendor_name: req.vendor, scope, order_ids, product_id, reason_code, eta_date, created_by: 'vendor' });
   if (!result.ok) return res.status(400).json({ error: result.error });
   res.json({ success: true, ...result });
