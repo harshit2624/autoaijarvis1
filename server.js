@@ -9034,13 +9034,13 @@ app.get("/admin/tracking/manual-review", requirePermission('orders'), async (req
 
     const rows = await mdb.collection('order_vendor_stage').find(
       { stage: { $in: ['stuck', 'cancelled', 'ofd', 'transit'] }, awb: { $exists: true, $ne: '' } },
-      { projection: { shopify_id: 1, vendor_name: 1, awb: 1, courier: 1, stage: 1, current_status: 1, tracking_history: 1, updated_at: 1, manually_overridden: 1, _id: 0 } }
+      { projection: { shopify_id: 1, vendor_name: 1, awb: 1, courier: 1, stage: 1, current_status: 1, tracking_history: 1, updated_at: 1, manually_overridden: 1, tracking_url: 1, _id: 0 } }
     ).toArray();
 
     const shopifyIds = [...new Set(rows.map(r => r.shopify_id))];
     const metas = await mdb.collection('order_meta').find(
       { shopify_id: { $in: shopifyIds } },
-      { projection: { shopify_id: 1, order_name: 1, customer_name: 1, customer_phone: 1, payment_type: 1, total_price: 1, _id: 0 } }
+      { projection: { shopify_id: 1, order_name: 1, customer_name: 1, customer_phone: 1, payment_type: 1, total_price: 1, fulfillments: 1, _id: 0 } }
     ).toArray();
     const metaById = new Map(metas.map(m => [m.shopify_id, m]));
 
@@ -9062,9 +9062,18 @@ app.get("/admin/tracking/manual-review", requirePermission('orders'), async (req
         courier.includes('ekart')     ? `https://www.ekartlogistics.com/shipmenttrack/${r.awb}` :
         courier.includes('shadowfax') ? `https://track.shadowfax.in/#/${r.awb}` : '';
 
+      // The vendor- or Shopify-fulfillment-submitted tracking URL — often a
+      // faster-loading aggregator link (e.g. Shipmozo) than the courier's
+      // own site, especially for BlueDart. Prefer OVS's own saved
+      // tracking_url (set when the vendor/admin created the shipment);
+      // fall back to matching it off order_meta.fulfillments by AWB.
+      const matchedFulfillment = (meta.fulfillments || []).find(f => f.tracking_number === r.awb);
+      const submittedTrackingUrl = r.tracking_url || matchedFulfillment?.tracking_url || '';
+
       const entry = {
         shopify_id: r.shopify_id, order_name: meta.order_name || `#${r.shopify_id}`,
-        vendor_name: r.vendor_name, awb: r.awb, courier: r.courier || '', tracking_url: trackingUrl,
+        vendor_name: r.vendor_name, awb: r.awb, courier: r.courier || '',
+        tracking_url: trackingUrl, submitted_tracking_url: submittedTrackingUrl,
         stage: r.stage, current_status: r.current_status || '', latest_desc: latestDesc,
         updated_at: r.updated_at, days_since_update: daysSinceUpdate, manually_overridden: !!r.manually_overridden,
         customer_name: meta.customer_name || '', customer_phone: meta.customer_phone || '',
@@ -9099,6 +9108,42 @@ app.post("/admin/tracking/manual-review/dismiss", requirePermission('orders'), a
     { upsert: true }
   );
   res.json({ success: true });
+});
+
+// ── POST /admin/tracking/manual-review/bulk — apply one stage or one snooze
+// length to several rows at once from the Manual Review page's bulk-select bar.
+app.post("/admin/tracking/manual-review/bulk", requirePermission('orders'), async (req, res) => {
+  const { items, action, stage, days } = req.body || {};
+  if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: "items array required." });
+  if (!['set_stage', 'dismiss'].includes(action)) return res.status(400).json({ error: "action must be set_stage or dismiss." });
+
+  const now = new Date().toISOString();
+  const results = { updated: [], failed: [] };
+  for (const { shopify_id, vendor_name } of items) {
+    try {
+      if (action === 'dismiss') {
+        const dismissed_until = new Date(Date.now() + (days || 2) * 86400000).toISOString();
+        await mdb.collection('manual_review_dismissals').updateOne(
+          { shopify_id: String(shopify_id), vendor_name },
+          { $set: { shopify_id: String(shopify_id), vendor_name, dismissed_until, dismissed_by: req.staffUsername || 'Admin', dismissed_at: now } },
+          { upsert: true }
+        );
+      } else {
+        const fulfilledStages = ['ready','pickup','transit','ofd','delivered','rto','cancelled'];
+        const existing = await mdb.collection('order_vendor_stage').findOne({ shopify_id: String(shopify_id), vendor_name }, { projection: { _id: 0 } });
+        const newStartedAt = ['confirmed','partial'].includes(stage) ? Date.now() : (existing?.stage_started_at || 0);
+        const newWarning   = fulfilledStages.includes(stage) ? 0 : (existing?.warning_sent || 0);
+        const newPenalty   = fulfilledStages.includes(stage) ? 0 : (existing?.penalty_triggered || 0);
+        const isTerminalOverride = LOCKING_OVERRIDE_STAGES.has(stage);
+        await OVS.upsert(shopify_id, vendor_name, { stage, updated_at: now, stage_started_at: newStartedAt, warning_sent: newWarning, penalty_triggered: newPenalty, manually_overridden: isTerminalOverride });
+        auditLog("admin", "vendor_stage_change", shopify_id, { vendor_name, stage, source: 'manual_review_bulk' });
+      }
+      results.updated.push({ shopify_id, vendor_name });
+    } catch (e) {
+      results.failed.push({ shopify_id, vendor_name, error: e.message });
+    }
+  }
+  res.json({ success: true, ...results });
 });
 
 // ── POST /admin/backfill-orders — manually trigger order_meta backfill from Shopify ──

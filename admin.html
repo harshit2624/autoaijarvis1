@@ -7036,17 +7036,20 @@
     const [loading, setLoading] = useState(true);
     const [tab, setTab] = useState('frozen'); // frozen | ndr
     const [busyKey, setBusyKey] = useState(null);
+    const [bulkBusy, setBulkBusy] = useState(false);
     const [msg, setMsg] = useState(null);
     const [stageDraft, setStageDraft] = useState({});
+    const [selected, setSelected] = useState(() => new Set());
+    const [bulkStage, setBulkStage] = useState('');
+
+    const keyOf = r => `${r.shopify_id}::${r.vendor_name}`;
 
     const load = () => {
       setLoading(true);
       fetch(`${API}/admin/tracking/manual-review`, { headers:{ Authorization:`Bearer ${token}` } })
-        .then(r=>r.json()).then(d=>setData({ frozen: d.frozen||[], ndr: d.ndr||[] })).catch(()=>{}).finally(()=>setLoading(false));
+        .then(r=>r.json()).then(d=>{ setData({ frozen: d.frozen||[], ndr: d.ndr||[] }); setSelected(new Set()); }).catch(()=>{}).finally(()=>setLoading(false));
     };
     useEffect(load, []);
-
-    const keyOf = r => `${r.shopify_id}::${r.vendor_name}`;
 
     const dismiss = async (r, days) => {
       setBusyKey(keyOf(r)); setMsg(null);
@@ -7078,31 +7081,67 @@
       setBusyKey(null);
     };
 
+    const toggleSelect = k => setSelected(s => { const n=new Set(s); n.has(k)?n.delete(k):n.add(k); return n; });
+    const toggleAll = rows => setSelected(s => s.size===rows.length ? new Set() : new Set(rows.map(keyOf)));
+
+    const bulkApply = async (action) => {
+      if (action === 'set_stage' && !bulkStage) return;
+      const items = rows.filter(r=>selected.has(keyOf(r))).map(r=>({ shopify_id: r.shopify_id, vendor_name: r.vendor_name }));
+      if (!items.length) return;
+      setBulkBusy(true); setMsg(null);
+      try {
+        const res = await fetch(`${API}/admin/tracking/manual-review/bulk`, {
+          method:'POST', headers:{ 'Content-Type':'application/json', Authorization:`Bearer ${token}` },
+          body: JSON.stringify(action==='set_stage' ? { items, action, stage: bulkStage } : { items, action: 'dismiss', days: action==='dismiss2'?2:7 }),
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || 'Failed');
+        setMsg({ type:'success', text:`Updated ${d.updated.length} of ${items.length}${d.failed.length?`, ${d.failed.length} failed`:''}.` });
+        setBulkStage('');
+        load();
+      } catch(e) { setMsg({ type:'error', text: e.message }); }
+      setBulkBusy(false);
+    };
+
     const rows = data[tab] || [];
     const STAGE_OPTIONS = ['ready','pickup','transit','ofd','delivered','rto','stuck','cancelled'];
+    const STAGE_COLORS = { stuck:'#f59e0b', cancelled:'#ef4444', ofd:'#6366f1', transit:'#6366f1', delivered:'#22c55e', rto:'#ef4444', ready:'#6366f1', pickup:'#6366f1' };
+    const allChecked = rows.length>0 && selected.size===rows.length;
 
     const Row = (r) => {
       const k = keyOf(r);
       const phone = (r.customer_phone||'').replace(/\D/g,'');
+      const checked = selected.has(k);
+      const staleBad = r.days_since_update != null && r.days_since_update >= 3;
       return (
-        <div key={k} style={{padding:'14px 16px',borderBottom:'1px solid var(--border)',display:'flex',flexDirection:'column',gap:8}}>
+        <div key={k} style={{padding:'14px 16px',borderBottom:'1px solid var(--border)',display:'flex',flexDirection:'column',gap:8,background:checked?'rgba(99,102,241,0.06)':undefined}}>
           <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',flexWrap:'wrap',gap:8}}>
-            <div>
-              <div style={{fontWeight:600,fontSize:13}}>{r.order_name} · <span style={{color:'var(--text-muted)',fontWeight:400}}>{r.vendor_name}</span></div>
-              <div style={{fontSize:11,color:'var(--text-muted)',marginTop:2}}>
-                {r.courier} · AWB {r.awb} · stage <b>{r.stage}</b>{r.manually_overridden ? ' 🔒' : ''}
-                {r.days_since_update != null ? ` · ${r.days_since_update}d since last update` : ''}
-              </div>
-              <div style={{fontSize:12,marginTop:4,color:'#f59e0b'}}>
-                {tab==='ndr' ? `NDR reason: ${r.reason}` : (r.latest_desc || r.current_status || 'No scan data')}
+            <div style={{display:'flex',gap:10,alignItems:'flex-start'}}>
+              <input type="checkbox" checked={checked} onChange={()=>toggleSelect(k)} style={{marginTop:3,width:14,height:14,accentColor:'var(--indigo)',cursor:'pointer'}}/>
+              <div>
+                <div style={{fontWeight:600,fontSize:13}}>{r.order_name} · <span style={{color:'var(--text-muted)',fontWeight:400}}>{r.vendor_name}</span></div>
+                <div style={{fontSize:11,color:'var(--text-muted)',marginTop:4,display:'flex',gap:6,alignItems:'center',flexWrap:'wrap'}}>
+                  <span>{r.courier} · AWB {r.awb}</span>
+                  <span style={{padding:'2px 7px',borderRadius:5,fontSize:10,fontWeight:700,textTransform:'uppercase',background:`${STAGE_COLORS[r.stage]||'#888'}22`,color:STAGE_COLORS[r.stage]||'#888'}}>{r.stage}</span>
+                  {r.manually_overridden && <span title="Locked — cron won't override this">🔒</span>}
+                  {r.days_since_update != null && (
+                    <span style={{padding:'2px 7px',borderRadius:5,fontSize:10,fontWeight:700,background:staleBad?'rgba(239,68,68,0.15)':'rgba(148,163,184,0.15)',color:staleBad?'#ef4444':'var(--text-muted)'}}>
+                      {r.days_since_update}d since last update
+                    </span>
+                  )}
+                </div>
+                <div style={{fontSize:12,marginTop:4,color:'#f59e0b'}}>
+                  {tab==='ndr' ? `NDR reason: ${r.reason}` : (r.latest_desc || r.current_status || 'No scan data')}
+                </div>
               </div>
             </div>
             <div style={{display:'flex',gap:6,flexWrap:'wrap',alignItems:'center'}}>
-              {r.tracking_url && <a href={r.tracking_url} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm" style={{fontSize:11}}>🔗 Live courier page</a>}
+              {r.submitted_tracking_url && <a href={r.submitted_tracking_url} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm" style={{fontSize:11,border:'1px solid #6366f1',color:'#6366f1'}}>⚡ Vendor's link (fast)</a>}
+              {r.tracking_url && <a href={r.tracking_url} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm" style={{fontSize:11}}>🔗 Official courier page</a>}
               {phone.length>=10 && <a href={`tel:${phone}`} className="btn btn-ghost btn-sm" style={{fontSize:11,border:'1px solid #22c55e',color:'#22c55e'}}>📞 Call {r.customer_name||'customer'}</a>}
             </div>
           </div>
-          <div style={{display:'flex',gap:6,alignItems:'center',flexWrap:'wrap'}}>
+          <div style={{display:'flex',gap:6,alignItems:'center',flexWrap:'wrap',marginLeft:24}}>
             <select value={stageDraft[k]||''} onChange={e=>setStageDraft(s=>({...s,[k]:e.target.value}))} style={{fontSize:11,padding:'4px 6px',borderRadius:6,border:'1px solid var(--border)',background:'var(--bg-card2)'}}>
               <option value="">Set correct stage…</option>
               {STAGE_OPTIONS.map(s=><option key={s} value={s}>{s}</option>)}
@@ -7128,9 +7167,26 @@
         </div>
         {msg && <div style={{marginBottom:10,padding:'8px 12px',borderRadius:8,fontSize:12,background:msg.type==='error'?'rgba(239,68,68,0.12)':'rgba(34,197,94,0.12)',color:msg.type==='error'?'#ef4444':'#22c55e'}}>{msg.text}</div>}
         <div style={{display:'flex',gap:8,marginBottom:12}}>
-          <button className={`btn ${tab==='frozen'?'btn-indigo':'btn-ghost'} btn-sm`} onClick={()=>setTab('frozen')}>🧊 Frozen / Needs Check ({data.frozen.length})</button>
-          <button className={`btn ${tab==='ndr'?'btn-indigo':'btn-ghost'} btn-sm`} onClick={()=>setTab('ndr')}>📞 Needs Customer Call ({data.ndr.length})</button>
+          <button className={`btn ${tab==='frozen'?'btn-indigo':'btn-ghost'} btn-sm`} onClick={()=>{setTab('frozen');setSelected(new Set());}}>🧊 Frozen / Needs Check ({data.frozen.length})</button>
+          <button className={`btn ${tab==='ndr'?'btn-indigo':'btn-ghost'} btn-sm`} onClick={()=>{setTab('ndr');setSelected(new Set());}}>📞 Needs Customer Call ({data.ndr.length})</button>
         </div>
+        {rows.length > 0 && (
+          <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:10,padding:'8px 12px',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:8,flexWrap:'wrap'}}>
+            <label style={{display:'flex',alignItems:'center',gap:6,fontSize:12,cursor:'pointer'}}>
+              <input type="checkbox" checked={allChecked} onChange={()=>toggleAll(rows)} style={{width:14,height:14,accentColor:'var(--indigo)'}}/>
+              {selected.size>0 ? `${selected.size} selected` : 'Select all'}
+            </label>
+            {selected.size>0 && <>
+              <select value={bulkStage} onChange={e=>setBulkStage(e.target.value)} style={{fontSize:11,padding:'4px 6px',borderRadius:6,border:'1px solid var(--border)',background:'var(--bg-card)'}}>
+                <option value="">Bulk set stage…</option>
+                {STAGE_OPTIONS.map(s=><option key={s} value={s}>{s}</option>)}
+              </select>
+              <button className="btn btn-indigo btn-sm" style={{fontSize:11}} disabled={!bulkStage||bulkBusy} onClick={()=>bulkApply('set_stage')}>Apply to {selected.size}</button>
+              <button className="btn btn-ghost btn-sm" style={{fontSize:11}} disabled={bulkBusy} onClick={()=>bulkApply('dismiss2')}>Snooze 2d</button>
+              <button className="btn btn-ghost btn-sm" style={{fontSize:11}} disabled={bulkBusy} onClick={()=>bulkApply('dismiss7')}>Snooze 7d</button>
+            </>}
+          </div>
+        )}
         <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:12,overflow:'hidden'}}>
           {loading ? <div style={{padding:24,textAlign:'center',color:'var(--text-muted)'}}>Loading…</div>
             : rows.length === 0 ? <div style={{padding:24,textAlign:'center',color:'var(--text-muted)'}}>Nothing here right now 🎉</div>
