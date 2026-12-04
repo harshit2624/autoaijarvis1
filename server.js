@@ -820,10 +820,23 @@ async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id
       const phone10 = (meta?.customer_phone || '').replace(/\D/g, '').slice(-10);
       if (phone10.length === 10) {
         const firstName = (meta.customer_name || 'there').split(' ')[0];
-        const result = await sendWACloudTemplate({
-          phone10, templateName: WA_TPL.ORDER_DELAY_UPDATE,
-          bodyParams: [firstName, meta.order_name || `#${sid}`, fullReason, fmtDate(eta_date), fmtDate(deliveryStart), fmtDate(deliveryEnd)],
-        });
+        const orderName = meta.order_name || `#${sid}`;
+        // Free session text first (zero cost) if the customer has messaged
+        // us within 24h — same bold formatting as the approved template,
+        // just as a plain-text session reply instead of a paid Utility
+        // send. Falls back to the template only when there's no open
+        // session, same pattern as the vendor-notify flow.
+        let result;
+        if (await waCustomerHasOpenSession(phone10)) {
+          const sessionText = `Hii *${firstName}* 📦\n\nA quick update on *${orderName}*\n\nThere's been a slight delay — *${fullReason}* — so we're sorry about that.\n\nGood news: it's expected to dispatch by *${fmtDate(eta_date)}*.\n\nTo make up for the extra wait, we're shipping it by *AIR* this time, so you'll still get it fast — expect delivery between *${fmtDate(deliveryStart)}* and *${fmtDate(deliveryEnd)}*.\n\nThanks for bearing with us! 💛`;
+          result = await waCloudSendSession(`91${phone10}@s.whatsapp.net`, { text: sessionText });
+        }
+        if (!result?.sent) {
+          result = await sendWACloudTemplate({
+            phone10, templateName: WA_TPL.ORDER_DELAY_UPDATE,
+            bodyParams: [firstName, orderName, fullReason, fmtDate(eta_date), fmtDate(deliveryStart), fmtDate(deliveryEnd)],
+          });
+        }
         if (result.sent) notified++;
       }
     } catch (e) { console.error(`delay notify failed for ${sid}:`, e.message); }
@@ -3967,6 +3980,20 @@ async function waVendorHasOpenSession(vendorName) {
   const cutoff = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
   const last = await mdb.collection('vendor_wa_messages')
     .findOne({ vendor_name: vendorName, role: 'vendor', created_at: { $gte: cutoff } });
+  return !!last;
+}
+
+// Same idea as waVendorHasOpenSession but for customers — checks the
+// wa_cloud_messages inbound log (every customer message that hits
+// /webhooks/whatsapp-cloud gets logged there with direction:'in'), so a
+// proactive customer-facing send (e.g. the delay update) can use a free
+// session text reply instead of paying for a Utility template whenever the
+// customer has messaged us (tracking question, support, anything) within
+// the last 24h. 2026-12-05.
+async function waCustomerHasOpenSession(phone10) {
+  const cutoff = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const last = await mdb.collection('wa_cloud_messages')
+    .findOne({ phone: phone10, direction: 'in', created_at: { $gte: cutoff } });
   return !!last;
 }
 
