@@ -794,27 +794,44 @@ async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id
 
   const now = new Date().toISOString();
   let notified = 0;
+  const productLinesSeen = new Set(); // dedup for the admin alert summary
   for (const sid of shopifyIds) {
     const vs = await mdb.collection('order_vendor_stage').findOne({ shopify_id: sid, vendor_name }, { projection: { _id: 0 } });
-    await DR.insert(sid, vendor_name, reasonLabel, eta_date, { delivery_start: deliveryStart, delivery_end: deliveryEnd, reason_code });
-    await OVS.upsert(sid, vendor_name, { delay_reason: reasonLabel, delay_resolution_date: eta_date, updated_at: now });
+    const meta = await mdb.collection('order_meta').findOne({ shopify_id: sid }, { projection: { order_name: 1, customer_name: 1, customer_phone: 1, items: 1 } });
+
+    // Product name (+ size, when it's a real variant) of the specific
+    // item(s) this delay covers — on a 'product' scope that's the exact
+    // product declared; on single/bulk it's every item of this vendor's on
+    // the order (usually one). Included in the customer message AND the
+    // delay_remarks reason (so the public tracking page banner shows it
+    // too), not just a generic reason label.
+    const matchingItems = (meta?.items || []).filter(i => i.vendor === vendor_name && (scope !== 'product' || i.product_id === Number(product_id)));
+    const productLine = matchingItems
+      .map(i => i.variant_title && i.variant_title !== 'Default Title' ? `${i.title} (${i.variant_title})` : i.title)
+      .filter(Boolean)
+      .join(', ');
+    productLine.split(', ').forEach(p => { if (p) productLinesSeen.add(p); });
+    const fullReason = productLine ? `${productLine} — ${reasonLabel}` : reasonLabel;
+
+    await DR.insert(sid, vendor_name, fullReason, eta_date, { delivery_start: deliveryStart, delivery_end: deliveryEnd, reason_code });
+    await OVS.upsert(sid, vendor_name, { delay_reason: fullReason, delay_resolution_date: eta_date, updated_at: now });
 
     try {
-      const meta = await mdb.collection('order_meta').findOne({ shopify_id: sid }, { projection: { order_name: 1, customer_name: 1, customer_phone: 1 } });
       const phone10 = (meta?.customer_phone || '').replace(/\D/g, '').slice(-10);
       if (phone10.length === 10) {
         const firstName = (meta.customer_name || 'there').split(' ')[0];
         const result = await sendWACloudTemplate({
           phone10, templateName: WA_TPL.ORDER_DELAY_UPDATE,
-          bodyParams: [firstName, meta.order_name || `#${sid}`, reasonLabel, fmtDate(eta_date), fmtDate(deliveryStart), fmtDate(deliveryEnd)],
+          bodyParams: [firstName, meta.order_name || `#${sid}`, fullReason, fmtDate(eta_date), fmtDate(deliveryStart), fmtDate(deliveryEnd)],
         });
         if (result.sent) notified++;
       }
     } catch (e) { console.error(`delay notify failed for ${sid}:`, e.message); }
   }
 
+  const productSummary = [...productLinesSeen].join(', ');
   const declDoc = {
-    vendor_name, scope, product_id: product_id ? Number(product_id) : null,
+    vendor_name, scope, product_id: product_id ? Number(product_id) : null, product_summary: productSummary,
     order_ids: shopifyIds, reason_code, reason_label: reasonLabel, eta_date,
     delivery_start: deliveryStart, delivery_end: deliveryEnd,
     created_by: created_by || 'vendor', created_at: now, resolved_at: null,
@@ -822,7 +839,7 @@ async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id
   };
   const inserted = await mdb.collection('vendor_delays').insertOne(declDoc);
 
-  waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nDELAY DECLARED\n────────────────\nVENDOR  ${vendor_name}\nSCOPE   ${scope}${product_id ? ` (product ${product_id})` : ''}\nREASON  ${reasonLabel}\nETA     ${eta_date}\nORDERS  ${shopifyIds.length} (${notified} customers notified)\n────────────────\nPenalties paused on these orders until the ETA.\n\`\`\``).catch(() => {});
+  waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nDELAY DECLARED\n────────────────\nVENDOR   ${vendor_name}\nPRODUCT  ${productSummary || '—'}\nSCOPE    ${scope}\nREASON   ${reasonLabel}\nETA      ${eta_date}\nORDERS   ${shopifyIds.length} (${notified} customers notified)\n────────────────\nPenalties paused on these orders until the ETA.\n\`\`\``).catch(() => {});
 
   return { ok: true, id: String(inserted.insertedId), orders_affected_count: shopifyIds.length, customers_notified: notified };
 }

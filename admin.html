@@ -7134,7 +7134,7 @@
             : active.length === 0 ? <div style={{padding:20,textAlign:'center',color:'var(--text-muted)',fontSize:12}}>No active delay declarations.</div>
             : active.map(d => (
               <div key={d.order_ids.join(',')+d.created_at} style={{padding:'12px 14px',borderTop:'1px solid var(--border)',fontSize:12}}>
-                <b>{d.vendor_name}</b> — {d.reason_label} · {d.orders_affected_count} order{d.orders_affected_count!==1?'s':''} · ETA {d.eta_date} · declared by {d.created_by}
+                <b>{d.vendor_name}</b>{d.product_summary ? <> — <b>{d.product_summary}</b></> : null} — {d.reason_label} · {d.orders_affected_count} order{d.orders_affected_count!==1?'s':''} · ETA {d.eta_date} · declared by {d.created_by}
               </div>
             ))}
         </div>
