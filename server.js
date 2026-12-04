@@ -3782,11 +3782,11 @@ async function waNotifyVendorNewOrder(payload, vendorName) {
       // safety net rather than losing the order notification entirely.
       if (!result.sent) {
         via = 'cloud_template';
-        result = await sendWACloudTemplate({ phone10, templateName: WA_TPL.VENDOR_NEW_ORDER, bodyParams: templateParams });
+        result = await sendWACloudTemplate({ phone10, templateName: WA_TPL.VENDOR_NEW_ORDER, headerImageUrl: imageUrl || WA_CLOUD_FALLBACK_IMAGE, bodyParams: templateParams });
       }
     } else {
       via = 'cloud_template';
-      result = await sendWACloudTemplate({ phone10, templateName: WA_TPL.VENDOR_NEW_ORDER, bodyParams: templateParams });
+      result = await sendWACloudTemplate({ phone10, templateName: WA_TPL.VENDOR_NEW_ORDER, headerImageUrl: imageUrl || WA_CLOUD_FALLBACK_IMAGE, bodyParams: templateParams });
     }
     if (result.sent) await waLogVendorMessage(jid, vendorName, 'bot', caption).catch(() => {});
     else console.error(`waNotifyVendorNewOrder send failed for ${vendorName} (tried ${via}): ${result.reason}`);
