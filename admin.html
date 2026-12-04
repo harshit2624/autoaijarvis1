@@ -5735,6 +5735,8 @@
       setSyncing(false);
     };
 
+    const RR_TABS = new Set(['rr_return_pending','rr_exchange_pending','rr_returned','rr_exchanged']);
+
     const orderMatchesStage = (o, s) => {
       if (s === 'all') return true;
       if (s === 'rr_return_pending')   return o.rrStage === 'return_pending';
@@ -5921,7 +5923,7 @@
       const dsColor = ds==='Delivered'?'#10b981':ds&&/transit|shipped/i.test(ds)?'#06b6d4':ds&&/rto|return/i.test(ds)?'#ef4444':ds?'#f59e0b':'var(--text-muted)';
       return (
         <div style={{padding:'13px 14px',borderBottom:'1px solid var(--border)',display:'flex',gap:10,cursor:'pointer',background:isSelected?'rgba(99,102,241,0.08)':undefined}}
-          onClick={e=>{ if(e.target.type==='checkbox') return; if(o.rrStage && o.rrRequestId && onGoToReturn){ onGoToReturn(o.rrRequestId); } else { setModal(o); } }}>
+          onClick={e=>{ if(e.target.type==='checkbox') return; if(RR_TABS.has(stage) && o.rrStage && o.rrRequestId && onGoToReturn){ onGoToReturn(o.rrRequestId); } else { setModal(o); } }}>
           <div style={{paddingTop:2}} onClick={e=>{ e.stopPropagation(); toggleSelect(o.shopifyId); }}>
             <input type="checkbox" style={{accentColor:'var(--indigo)',width:14,height:14,cursor:'pointer'}} checked={isSelected} onChange={()=>toggleSelect(o.shopifyId)}/>
           </div>
@@ -6403,7 +6405,7 @@
                      const totalConfirmedPenalty = Object.values(o.confirmedPenalties||{}).reduce((s,v)=>s+v,0);
                      return (
                        <tr key={o.id} style={{cursor:'pointer',background:isSelected?'rgba(99,102,241,0.07)':'',outline:isSelected?'1px solid rgba(99,102,241,0.3)':''}}
-                         onClick={e=>{ if(e.target.type==='checkbox') return; if(o.rrStage && o.rrRequestId && onGoToReturn){ onGoToReturn(o.rrRequestId); } else { setModal(o); } }}>
+                         onClick={e=>{ if(e.target.type==='checkbox') return; if(RR_TABS.has(stage) && o.rrStage && o.rrRequestId && onGoToReturn){ onGoToReturn(o.rrRequestId); } else { setModal(o); } }}>
                          <td style={{paddingLeft:8}} onClick={e=>{ e.stopPropagation(); toggleSelect(o.shopifyId); }}>
                            <input type="checkbox" style={{accentColor:'var(--indigo)',width:13,height:13,cursor:'pointer'}} checked={isSelected} onChange={()=>toggleSelect(o.shopifyId)}/>
                          </td>
