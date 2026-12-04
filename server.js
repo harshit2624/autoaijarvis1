@@ -26011,10 +26011,26 @@ app.post('/careers/apply', async (req, res) => {
       submitted_at: new Date().toISOString(),
     };
 
-    await mdb.collection('job_applications').insertOne(doc);
+    const inserted = await mdb.collection('job_applications').insertOne(doc);
     auditLog('public', 'job_application_submit', '', { email: doc.email, role: doc.role });
 
     waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nNEW JOB APPLICATION\n────────────────\nROLE     ${doc.role_label}\nTYPE     ${doc.position_type}\nNAME     ${doc.full_name}\nPHONE    ${doc.phone}\nEMAIL    ${doc.email}\nCITY     ${doc.city}\nGENDER   ${doc.gender} · AGE ${doc.age}\nSTATUS   ${doc.current_status}\nINSTA    ${doc.instagram || '—'}\nEXP      ${doc.experience_years || '—'}\n────────────────\nAdmin → Careers\n\`\`\``).catch(() => {});
+
+    // Social Media Manager applicants get their assignment link instantly —
+    // fire-and-forget, doesn't block the applicant's success response.
+    if (doc.role === 'social') {
+      const digits = doc.phone.replace(/\D/g, '').slice(-10);
+      if (digits.length === 10) {
+        const suffix = `?id=${inserted.insertedId}&name=${encodeURIComponent(doc.full_name)}&phone=${digits}`;
+        sendWACloudTemplate({
+          phone10: digits,
+          templateName: WA_TPL.SOCIAL_ASSIGNMENT_INVITE,
+          bodyParams: [doc.full_name.split(' ')[0]],
+          urlButtonParam: suffix,
+        }).then(r => { if (!r.sent) console.error(`social_assignment_invite send failed for ${doc.full_name}: ${r.reason}`); })
+          .catch(e => console.error('social_assignment_invite error:', e.message));
+      }
+    }
 
     res.json({ success: true });
   } catch (err) {
@@ -32143,6 +32159,13 @@ const WA_TPL = {
   // "City, State", payment line (e.g. "COD — collect ₹999"). Used by
   // waNotifyVendorNewOrder as the outside-session fallback.
   VENDOR_NEW_ORDER: 'vendor_new_order_v2',
+  // Submitted to Meta 2026-12-04 (id 2686906215106717), UTILITY, PENDING.
+  // 1 body param (first name), 1 URL-button param (the suffix, e.g.
+  // "?id=...&name=...&phone=..." appended to the fixed base
+  // dashboard.croscrow.com/assignment-social.html). Fires instantly from
+  // POST /careers/apply for role==='social'. Wording approved by admin via
+  // a free-form WA preview first, per standing process.
+  SOCIAL_ASSIGNMENT_INVITE: 'social_assignment_invite_v1',
   VENDOR_PICKUP_PENDING: 'vendor_pickup_pending_v1',
   VENDOR_PENALTY_PICKUP_FAILURE: 'vendor_penalty_pickup_failure_v1',
   VENDOR_CUSTOMER_QUERY: 'vendor_customer_query',
