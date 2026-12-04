@@ -958,59 +958,6 @@ const OP = {
 
 const app = express();
 
-// ── Delay declaration routes (helpers/functions defined earlier, above
-// `app`'s own declaration — these just needed to wait until `app` exists). ──
-// Reports exactly which field(s) are missing — the old generic "X, Y and Z
-// are required" message gave no way to tell, from the client side alone,
-// which field actually arrived empty when the UI appeared to have them
-// all filled in. 2026-12-05.
-function missingDelayFields(fields) {
-  return Object.entries(fields).filter(([, v]) => !v).map(([k]) => k);
-}
-
-app.post("/admin/delays/declare", requirePermission('orders'), async (req, res) => {
-  const { vendor_name, scope, order_ids, product_id, reason_code, eta_date } = req.body || {};
-  const missing = missingDelayFields({ vendor_name, scope, reason_code, eta_date });
-  if (missing.length) return res.status(400).json({ error: `Missing required field(s): ${missing.join(', ')}.`, missing });
-  const result = await applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, reason_code, eta_date, created_by: req.staffUsername || 'admin' });
-  if (!result.ok) return res.status(400).json({ error: result.error });
-  res.json({ success: true, ...result });
-});
-
-app.post("/vendor/delays/declare", vendorAuth, async (req, res) => {
-  const { scope, order_ids, product_id, reason_code, eta_date } = req.body || {};
-  const missingV = missingDelayFields({ scope, reason_code, eta_date });
-  if (missingV.length) return res.status(400).json({ error: `Missing required field(s): ${missingV.join(', ')}.`, missing: missingV });
-  const result = await applyDelayDeclaration({ vendor_name: req.vendor, scope, order_ids, product_id, reason_code, eta_date, created_by: 'vendor' });
-  if (!result.ok) return res.status(400).json({ error: result.error });
-  res.json({ success: true, ...result });
-});
-
-app.get("/admin/delays/auto-flagged", requirePermission('orders'), async (req, res) => {
-  res.json({ groups: await getAutoFlaggedDelays() });
-});
-app.get("/vendor/delays/auto-flagged", vendorAuth, async (req, res) => {
-  res.json({ groups: await getAutoFlaggedDelays(req.vendor) });
-});
-
-app.get("/admin/delays", requirePermission('orders'), async (req, res) => {
-  const delays = await mdb.collection('vendor_delays').find({ resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
-  res.json({ delays, reason_codes: DELAY_REASON_CODES });
-});
-app.get("/vendor/delays", vendorAuth, async (req, res) => {
-  const delays = await mdb.collection('vendor_delays').find({ vendor_name: req.vendor, resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
-  res.json({ delays, reason_codes: DELAY_REASON_CODES });
-});
-
-app.post("/admin/delays/:id/resolve", requirePermission('orders'), async (req, res) => {
-  await mdb.collection('vendor_delays').updateOne({ _id: new ObjectId(req.params.id) }, { $set: { resolved_at: new Date().toISOString() } });
-  res.json({ success: true });
-});
-app.post("/vendor/delays/:id/resolve", vendorAuth, async (req, res) => {
-  await mdb.collection('vendor_delays').updateOne({ _id: new ObjectId(req.params.id), vendor_name: req.vendor }, { $set: { resolved_at: new Date().toISOString() } });
-  res.json({ success: true });
-});
-
 function mapStatus(s) {
   if (!s) return 'unfulfilled';
   if (s === 'fulfilled') return 'fulfilled';
@@ -1071,6 +1018,64 @@ app.use(cors({
   methods: ["GET", "POST", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization"],
 }));
+
+// ── Delay declaration routes (helpers/functions defined much earlier, above
+// `app`'s own declaration) — placed here, AFTER express.json()/urlencoded()
+// above, not right after `const app = express()`. Express runs middleware
+// and routes in registration order: a route registered before the body
+// parser never has req.body populated for it, no matter how far "down" the
+// file the parser is defined — moving these here right after `const app =
+// express()` earlier only fixed the ReferenceError crash, it silently left
+// req.body empty for every one of these routes (confirmed live: every field
+// reported "missing" simultaneously, including `scope`, which always has a
+// default value and can never actually be empty on its own — the real tell
+// that the whole body, not individual fields, was arriving blank). 2026-12-05.
+function missingDelayFields(fields) {
+  return Object.entries(fields).filter(([, v]) => !v).map(([k]) => k);
+}
+
+app.post("/admin/delays/declare", requirePermission('orders'), async (req, res) => {
+  const { vendor_name, scope, order_ids, product_id, reason_code, eta_date } = req.body || {};
+  const missing = missingDelayFields({ vendor_name, scope, reason_code, eta_date });
+  if (missing.length) return res.status(400).json({ error: `Missing required field(s): ${missing.join(', ')}.`, missing });
+  const result = await applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, reason_code, eta_date, created_by: req.staffUsername || 'admin' });
+  if (!result.ok) return res.status(400).json({ error: result.error });
+  res.json({ success: true, ...result });
+});
+
+app.post("/vendor/delays/declare", vendorAuth, async (req, res) => {
+  const { scope, order_ids, product_id, reason_code, eta_date } = req.body || {};
+  const missingV = missingDelayFields({ scope, reason_code, eta_date });
+  if (missingV.length) return res.status(400).json({ error: `Missing required field(s): ${missingV.join(', ')}.`, missing: missingV });
+  const result = await applyDelayDeclaration({ vendor_name: req.vendor, scope, order_ids, product_id, reason_code, eta_date, created_by: 'vendor' });
+  if (!result.ok) return res.status(400).json({ error: result.error });
+  res.json({ success: true, ...result });
+});
+
+app.get("/admin/delays/auto-flagged", requirePermission('orders'), async (req, res) => {
+  res.json({ groups: await getAutoFlaggedDelays() });
+});
+app.get("/vendor/delays/auto-flagged", vendorAuth, async (req, res) => {
+  res.json({ groups: await getAutoFlaggedDelays(req.vendor) });
+});
+
+app.get("/admin/delays", requirePermission('orders'), async (req, res) => {
+  const delays = await mdb.collection('vendor_delays').find({ resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
+  res.json({ delays, reason_codes: DELAY_REASON_CODES });
+});
+app.get("/vendor/delays", vendorAuth, async (req, res) => {
+  const delays = await mdb.collection('vendor_delays').find({ vendor_name: req.vendor, resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
+  res.json({ delays, reason_codes: DELAY_REASON_CODES });
+});
+
+app.post("/admin/delays/:id/resolve", requirePermission('orders'), async (req, res) => {
+  await mdb.collection('vendor_delays').updateOne({ _id: new ObjectId(req.params.id) }, { $set: { resolved_at: new Date().toISOString() } });
+  res.json({ success: true });
+});
+app.post("/vendor/delays/:id/resolve", vendorAuth, async (req, res) => {
+  await mdb.collection('vendor_delays').updateOne({ _id: new ObjectId(req.params.id), vendor_name: req.vendor }, { $set: { resolved_at: new Date().toISOString() } });
+  res.json({ success: true });
+});
 
 // ── Config ─────────────────────────────────────────────────────────────────
 const SHOP              = process.env.SHOP_NAME;
