@@ -16911,7 +16911,10 @@ async function vendorSessionOptinCron() {
     console.log(`✅ Vendor opt-in cron done: ${sent} sent, ${failed} failed (likely pending approval), ${skippedActive} already active, ${skippedNoPhone} no phone/WA`);
   } catch (e) { console.error('❌ Vendor opt-in cron failed:', e.message); }
 }
-setInterval(vendorSessionOptinCron, 60 * 60 * 1000); // check every hour
+// Disabled per explicit request — stop sending the "Hii" opt-in template to
+// vendors entirely. vendorSessionOptinCron is left defined above in case
+// it's wanted again later, just not scheduled.
+// setInterval(vendorSessionOptinCron, 60 * 60 * 1000);
 
 // GET /admin/vendor-scores — compute live scores
 // GET /admin/wa-vendor-failures — vendors with WA send failures, grouped by vendor
