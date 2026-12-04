@@ -283,14 +283,6 @@
     { q: 'Customer placed the exact same order twice, two minutes apart — looks like a double-tap on checkout, not two real orders.', meta: 'Possible duplicate' },
     { q: 'A COD customer says the delivery agent asked for ₹200 more cash than the amount shown on their order confirmation.', meta: 'COD overcharge complaint' },
   ];
-  const ACTIONS = [
-    'Escalate to vendor with a dispatch-penalty warning',
-    'Process a return/exchange for the customer',
-    'Hold the order and investigate with the courier',
-    'Cancel the duplicate and refund if charged',
-    'Flag to admin — billing or fraud concern',
-    'Other (explain in the notes)',
-  ];
   const ticketRowsEl = document.getElementById('ticketRows');
   TICKETS.forEach((t, i) => {
     const div = document.createElement('div');
@@ -298,10 +290,8 @@
     div.innerHTML = `
       <div class="dm-quote"><p>"${t.q}"</p></div>
       <div class="dm-meta">${t.meta}</div>
-      <label class="ylabel">What do you do?</label>
-      <select data-f="ticket${i}_action"><option value="">Choose an action…</option>${ACTIONS.map(a=>`<option value="${a}">${a}</option>`).join('')}</select>
-      <label class="ylabel">Why</label>
-      <textarea data-f="ticket${i}_reason" placeholder="1-2 lines on your reasoning..."></textarea>`;
+      <label class="ylabel">What do you do, and why</label>
+      <textarea data-f="ticket${i}_reason" placeholder="What action you'd take, and your reasoning..."></textarea>`;
     ticketRowsEl.appendChild(div);
   });
 
@@ -310,7 +300,6 @@
     { q: 'I want to return this, it\'s defective — there\'s a loose thread near the seam.', meta: 'Delivered 12 days ago — past the 7-day window' },
     { q: 'Wrong item sent — I ordered the black jacket and got the grey one instead.', meta: 'Delivered 3 days ago — within window' },
   ];
-  const DECISIONS = ['Approve', 'Reject', 'Escalate for a closer look'];
   const returnRowsEl = document.getElementById('returnRows');
   RETURNS.forEach((t, i) => {
     const div = document.createElement('div');
@@ -318,10 +307,8 @@
     div.innerHTML = `
       <div class="dm-quote"><p>"${t.q}"</p></div>
       <div class="dm-meta">${t.meta}</div>
-      <label class="ylabel">Your decision</label>
-      <select data-f="return${i}_decision"><option value="">Choose…</option>${DECISIONS.map(d=>`<option value="${d}">${d}</option>`).join('')}</select>
-      <label class="ylabel">Why</label>
-      <textarea data-f="return${i}_reason" placeholder="Explain your call..."></textarea>`;
+      <label class="ylabel">Your decision, and why</label>
+      <textarea data-f="return${i}_reason" placeholder="Approve, reject, or escalate — and explain your call..."></textarea>`;
     returnRowsEl.appendChild(div);
   });
 
@@ -334,8 +321,8 @@
     return 'Started';
   }
   function updateFormProgress() {
-    const ticketFilled = TICKETS.filter((_,i) => fval(`ticket${i}_action`) && fval(`ticket${i}_reason`)).length;
-    const returnFilled = RETURNS.filter((_,i) => fval(`return${i}_decision`) && fval(`return${i}_reason`)).length;
+    const ticketFilled = TICKETS.filter((_,i) => fval(`ticket${i}_reason`)).length;
+    const returnFilled = RETURNS.filter((_,i) => fval(`return${i}_reason`)).length;
     const otherFilled = REQUIRED_FIELD_IDS.filter(id => val(id)).length + (voiceBlob ? 1 : 0);
     const totalRequired = TICKETS.length + RETURNS.length + REQUIRED_FIELD_IDS.length + 1;
     const pct = Math.max(5, Math.min(100, Math.round((ticketFilled + returnFilled + otherFilled) / totalRequired * 100)));
@@ -432,12 +419,12 @@
     msg.className = 'msg'; msg.textContent = '';
     if (!name || !phone) { msg.className = 'msg err'; msg.textContent = 'Name and phone are required.'; return; }
 
-    const tickets = TICKETS.map((t,i) => ({ scenario: t.q, action: fval(`ticket${i}_action`), reasoning: fval(`ticket${i}_reason`) }));
-    const unfilledTickets = tickets.filter(t => !t.action || !t.reasoning).length;
+    const tickets = TICKETS.map((t,i) => ({ scenario: t.q, reasoning: fval(`ticket${i}_reason`) }));
+    const unfilledTickets = tickets.filter(t => !t.reasoning).length;
     if (unfilledTickets > 0) { msg.className = 'msg err'; msg.textContent = `Finish all 5 ticket triage answers (${unfilledTickets} left).`; return; }
 
-    const returns = RETURNS.map((t,i) => ({ case: t.q, decision: fval(`return${i}_decision`), reasoning: fval(`return${i}_reason`) }));
-    const unfilledReturns = returns.filter(r => !r.decision || !r.reasoning).length;
+    const returns = RETURNS.map((t,i) => ({ case: t.q, reasoning: fval(`return${i}_reason`) }));
+    const unfilledReturns = returns.filter(r => !r.reasoning).length;
     if (unfilledReturns > 0) { msg.className = 'msg err'; msg.textContent = `Finish all 3 return judgment calls (${unfilledReturns} left).`; return; }
 
     if (!val('vendorFollowup')) { msg.className = 'msg err'; msg.textContent = 'Write the vendor follow-up message.'; return; }

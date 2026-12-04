@@ -26491,13 +26491,13 @@ async function fetchInstagramProfile(usernameRaw) {
 // on the doc; admin can ask for a fresh one via the regenerate endpoint.
 function buildOpsReviewPrompt(submission) {
   const a = submission.answers || {};
-  const ticketLines = (a.tickets || []).map((t, i) => `${i + 1}. "${t.scenario}"\n   Action: ${t.action || '(blank)'}\n   Why: ${t.reasoning || '(blank)'}`).join('\n');
-  const returnLines = (a.returns || []).map((r, i) => `${i + 1}. "${r.case}"\n   Decision: ${r.decision || '(blank)'}\n   Why: ${r.reasoning || '(blank)'}`).join('\n');
+  const ticketLines = (a.tickets || []).map((t, i) => `${i + 1}. "${t.scenario}"\n   Answer (action + reasoning): ${t.reasoning || '(blank)'}`).join('\n');
+  const returnLines = (a.returns || []).map((r, i) => `${i + 1}. "${r.case}"\n   Answer (decision + reasoning): ${r.reasoning || '(blank)'}`).join('\n');
 
   return `You are a sharp, no-nonsense Operations lead at CROSCROW, a curated Indian streetwear marketplace that runs a multi-vendor marketplace (orders, vendor dispatch SLAs, returns/exchanges). You're reviewing a candidate's take-home assignment for an Operations Management role. Be blunt and specific, not corporate HR-speak.
 
 THE ASSIGNMENT BRIEF (what a good answer looks like):
-- Task 1: triage 5 realistic order-issue tickets (vendor dispatch stuck 50h, wrong size shipped, disputed RTO, likely duplicate order, COD overcharge complaint) — each needs the RIGHT action (escalate to vendor w/ penalty warning, process return/exchange, hold+investigate with courier, cancel duplicate+refund, flag fraud/billing to admin) and sound reasoning. Picking the same action for everything, or an action that doesn't match the scenario, is a red flag.
+- Task 1: triage 5 realistic order-issue tickets (vendor dispatch stuck 50h, wrong size shipped, disputed RTO, likely duplicate order, COD overcharge complaint) — each answer should name the RIGHT action (escalate to vendor w/ penalty warning, process return/exchange, hold+investigate with courier, cancel duplicate+refund, flag fraud/billing to admin) with sound reasoning, in their own words (this is free text, not a dropdown). The same action for everything, or an action that doesn't match the scenario, is a red flag.
 - Task 2: 3 return/exchange judgment calls (genuine sizing issue within window → should approve/exchange; minor defect claimed well past the 7-day window → should lean reject or escalate, not auto-approve; wrong item shipped within window → should approve). Good answers apply policy consistently but aren't robotic about genuine defects.
 - Task 3: a firm-but-professional vendor follow-up message for an order about to incur a penalty — should be clear about the consequence without being a threat, and should prompt an actual update, not just complain.
 - Closing pitch: a recorded VOICE note (not text) — you cannot hear it, so do not score or guess its content; just note it exists and should be listened to manually.
@@ -26529,14 +26529,14 @@ RECOMMENDATION: [Strong Hire / Hire / Maybe / Pass] — [one line why]`;
 
 function buildSupportReviewPrompt(submission) {
   const a = submission.answers || {};
-  const ticketLines = (a.tickets || []).map((t, i) => `${i + 1}. "${t.ticket}"\n   Priority: ${t.priority || '(blank)'}\n   Why: ${t.reasoning || '(blank)'}`).join('\n');
+  const ticketLines = (a.tickets || []).map((t, i) => `${i + 1}. "${t.ticket}"\n   Answer (priority 1-5 + reasoning, free text): ${t.reasoning || '(blank)'}`).join('\n');
 
   return `You are a sharp, no-nonsense Customer Support lead at CROSCROW, a curated Indian streetwear marketplace. You're reviewing a candidate's take-home assignment for a Customer Support role (WhatsApp + calls). Be blunt and specific, not corporate HR-speak.
 
 THE ASSIGNMENT BRIEF (what a good answer looks like):
-- Task 1: reply to 3 real WhatsApp scenarios — an upset "feels like a scam" delivered-but-not-received message (needs empathy + a concrete next step, not over-promising a refund), a COD/₹29-advance FAQ (needs to be factually correct, this is a policy question with a right answer), and a return request 3 days past the 7-day window (needs to hold the policy without sounding dismissive).
+- Task 1: reply to 4 real WhatsApp scenarios — an upset "feels like a scam" delivered-but-not-received message (needs empathy + a concrete next step, not over-promising a refund), a COD/₹29-advance FAQ (needs to be factually correct, this is a policy question with a right answer), a return request 3 days past the 7-day window (needs to hold the policy without sounding dismissive), and a prepaid customer whose order is 7 days undispatched (needs a real, concrete answer on what's being done and by when — not just an apology).
 - Task 2: a call script for "tracking shows delivered but I never got it" — good answers open with empathy, actually investigate (ask about other household members, check with neighbors/security, confirm address), and set a clear next step/timeline rather than just apologizing.
-- Task 3: prioritize 5 tickets 1-5 — a public-reputation-risk threat and genuine payment/refund issues should usually rank above a routine on-time status check; reasoning should reflect real urgency, not just listed order.
+- Task 3: prioritize 5 tickets 1-5, written as free text (rank + reasoning in their own words, not a dropdown) — a public-reputation-risk threat and genuine payment/refund issues should usually rank above a routine on-time status check; reasoning should reflect real urgency, not just listed order.
 - Closing pitch: a recorded VOICE note (not text) — you cannot hear it, so do not score or guess its content; just note it exists and should be listened to manually. This role is unusually voice-and-tone-dependent (calls), so flag that the pitch recording matters more here than for other roles.
 
 CANDIDATE'S SUBMISSION:
@@ -26545,6 +26545,7 @@ WhatsApp replies:
 1. "my package shows delivered but i didn't get anything, feels like a scam" -> ${submission.dm_replies?.[0] || '(blank)'}
 2. "is cod available? and what's this ₹29 advance thing?" -> ${submission.dm_replies?.[1] || '(blank)'}
 3. "it's been 10 days since delivery, i want to return this item" (window is 7 days) -> ${submission.dm_replies?.[2] || '(blank)'}
+4. "it's been 7 days and my order isn't dispatched yet, i've already paid in full, what will you do in such case?" -> ${submission.dm_replies?.[3] || '(blank)'}
 
 Call script ("delivered but never received"):
 ${a.call_script || '(blank)'}

@@ -162,7 +162,7 @@
 <section class="task" id="t1">
   <div class="wrap">
     <div class="num-label reveal"><b>01</b> &nbsp;/&nbsp; 04</div>
-    <h2 class="task-title reveal">Reply to 3 real WhatsApp messages</h2>
+    <h2 class="task-title reveal">Reply to 4 real WhatsApp messages</h2>
     <p class="task-lede reveal">Write your exact reply — word for word, as if you were typing it right now. Not a summary of your approach.</p>
 
     <div class="dm-block reveal">
@@ -183,11 +183,18 @@
       <label class="ylabel">Your reply</label>
       <textarea id="dm3" placeholder="Type exactly what you'd send back..."></textarea>
     </div>
+    <div class="dm-block reveal">
+      <div class="dm-quote"><p>"it's been 7 days and my order isn't dispatched yet, i've already paid in full, what will you do in such case?"</p></div>
+      <div class="dm-meta">Prepaid order, dispatch delayed</div>
+      <label class="ylabel">Your reply</label>
+      <textarea id="dm4" placeholder="Type exactly what you'd send back..."></textarea>
+    </div>
 
     <div class="spec-list reveal">
       <div class="spec-row"><div class="k">Watch for</div><div class="v">De-escalating without over-promising a refund you can't guarantee yet.</div></div>
       <div class="spec-row"><div class="k">Watch for</div><div class="v">Getting the COD/advance policy exactly right — this is a FAQ, no room to improvise it wrong.</div></div>
       <div class="spec-row"><div class="k">Watch for</div><div class="v">Holding the policy on the late return without sounding dismissive.</div></div>
+      <div class="spec-row"><div class="k">Watch for</div><div class="v">A prepaid customer stuck on a delay deserves a real answer (what's actually being done, and by when) — not just an apology.</div></div>
     </div>
   </div>
 </section>
@@ -291,14 +298,12 @@
     div.innerHTML = `
       <div class="dm-quote"><p>"${t.q}"</p></div>
       <div class="dm-meta">${t.meta}</div>
-      <label class="ylabel">Priority (1 = first, 5 = can wait)</label>
-      <select data-f="ticket${i}_priority"><option value="">Choose…</option>${[1,2,3,4,5].map(n=>`<option value="${n}">${n}</option>`).join('')}</select>
-      <label class="ylabel">Why</label>
-      <textarea data-f="ticket${i}_reason" placeholder="One line on your reasoning..."></textarea>`;
+      <label class="ylabel">Priority (1 = handle first, 5 = can wait) and why</label>
+      <textarea data-f="ticket${i}_reason" placeholder="e.g. 2 — because..."></textarea>`;
     ticketRowsEl.appendChild(div);
   });
 
-  const REQUIRED_FIELD_IDS = ['dm1', 'dm2', 'dm3', 'callScript', 'fName', 'fPhone'];
+  const REQUIRED_FIELD_IDS = ['dm1', 'dm2', 'dm3', 'dm4', 'callScript', 'fName', 'fPhone'];
   function progressWord(pct) {
     if (pct >= 100) return 'All done — ready to submit!';
     if (pct >= 80) return 'Almost there';
@@ -307,7 +312,7 @@
     return 'Started';
   }
   function updateFormProgress() {
-    const ticketFilled = TICKETS.filter((_,i) => fval(`ticket${i}_priority`) && fval(`ticket${i}_reason`)).length;
+    const ticketFilled = TICKETS.filter((_,i) => fval(`ticket${i}_reason`)).length;
     const otherFilled = REQUIRED_FIELD_IDS.filter(id => val(id)).length + (voiceBlob ? 1 : 0);
     const totalRequired = TICKETS.length + REQUIRED_FIELD_IDS.length + 1;
     const pct = Math.max(5, Math.min(100, Math.round((ticketFilled + otherFilled) / totalRequired * 100)));
@@ -403,11 +408,11 @@
     const msg = document.getElementById('formMsg');
     msg.className = 'msg'; msg.textContent = '';
     if (!name || !phone) { msg.className = 'msg err'; msg.textContent = 'Name and phone are required.'; return; }
-    if (!val('dm1') || !val('dm2') || !val('dm3')) { msg.className = 'msg err'; msg.textContent = 'All 3 WhatsApp replies are required.'; return; }
+    if (!val('dm1') || !val('dm2') || !val('dm3') || !val('dm4')) { msg.className = 'msg err'; msg.textContent = 'All 4 WhatsApp replies are required.'; return; }
     if (!val('callScript')) { msg.className = 'msg err'; msg.textContent = 'Write the call script.'; return; }
 
-    const tickets = TICKETS.map((t,i) => ({ ticket: t.q, priority: fval(`ticket${i}_priority`), reasoning: fval(`ticket${i}_reason`) }));
-    const unfilledTickets = tickets.filter(t => !t.priority || !t.reasoning).length;
+    const tickets = TICKETS.map((t,i) => ({ ticket: t.q, reasoning: fval(`ticket${i}_reason`) }));
+    const unfilledTickets = tickets.filter(t => !t.reasoning).length;
     if (unfilledTickets > 0) { msg.className = 'msg err'; msg.textContent = `Finish prioritizing all 5 tickets (${unfilledTickets} left).`; return; }
 
     if (!voiceBlob) { msg.className = 'msg err'; msg.textContent = 'Record your voice pitch before submitting.'; document.getElementById('t_pitch').scrollIntoView({behavior:'smooth'}); return; }
@@ -421,7 +426,7 @@
         const payload = {
           application_id: appId, role: 'support', full_name: name, phone,
           pitch_audio_url: pitchAudioUrl,
-          dm_replies: [val('dm1'), val('dm2'), val('dm3')],
+          dm_replies: [val('dm1'), val('dm2'), val('dm3'), val('dm4')],
           call_script: val('callScript'), tickets,
         };
         return fetch('/assignments/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });

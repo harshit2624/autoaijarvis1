@@ -266,10 +266,10 @@
           var detailHtml;
           if (s.role === 'ops') {
             var ticketsHtml = (answers.tickets || []).map(function (t, i) {
-              return '<div style="margin-bottom:8px"><i>"' + esc(t.scenario) + '"</i><br><b>Action:</b> ' + esc(t.action) + '<br><b>Why:</b> ' + esc(t.reasoning) + '</div>';
+              return '<div style="margin-bottom:8px"><i>"' + esc(t.scenario) + '"</i><br><b>Answer:</b> ' + esc(t.reasoning) + '</div>';
             }).join('');
             var returnsHtml = (answers.returns || []).map(function (r, i) {
-              return '<div style="margin-bottom:8px"><i>"' + esc(r.case) + '"</i><br><b>Decision:</b> ' + esc(r.decision) + '<br><b>Why:</b> ' + esc(r.reasoning) + '</div>';
+              return '<div style="margin-bottom:8px"><i>"' + esc(r.case) + '"</i><br><b>Answer:</b> ' + esc(r.reasoning) + '</div>';
             }).join('');
             detailHtml =
               '<div class="sub-block"><h4>Ticket triage</h4>' + ticketsHtml + '</div>' +
@@ -278,7 +278,7 @@
           } else if (s.role === 'support') {
             var dmHtmlSup = (s.dm_replies || []).map(function (r, i) { return '<div style="margin-bottom:6px"><b>Reply ' + (i + 1) + ':</b> ' + esc(r) + '</div>'; }).join('');
             var ticketsHtmlSup = (answers.tickets || []).map(function (t) {
-              return '<div style="margin-bottom:8px"><i>"' + esc(t.ticket) + '"</i><br><b>Priority:</b> ' + esc(t.priority) + '<br><b>Why:</b> ' + esc(t.reasoning) + '</div>';
+              return '<div style="margin-bottom:8px"><i>"' + esc(t.ticket) + '"</i><br><b>Answer:</b> ' + esc(t.reasoning) + '</div>';
             }).join('');
             detailHtml =
               '<div class="sub-block"><h4>WhatsApp replies</h4>' + dmHtmlSup + '</div>' +
