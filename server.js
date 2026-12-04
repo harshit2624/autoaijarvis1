@@ -20274,6 +20274,16 @@ const SS_ALL_TRACKING_TAGS = SS_STATUS_TAG_MAP.map(e => e.tag);
 
 function shipsagarDescToTag(desc) {
   if (!desc) return null;
+  // Pickup-failure phrases ("Not Picked", "Pickup Cancelled By Customer",
+  // etc.) match SS_STATUS_TAG_MAP's RTO bucket by substring, but a package
+  // that never left the vendor's hands isn't a real RTO — it's a failed
+  // pickup, which syncShipSagarStage already reroutes to the 'stuck' stage
+  // via shipsagarIsPickupFailure(). This cosmetic tag never had that same
+  // exception, so it kept showing "🔄 RTO" on orders the real stage
+  // correctly called 'stuck' — confirmed live on AWB 78044816301/
+  // THEFITCHECK ("Pickup Cancelled By Customer", stage=stuck, tag=RTO).
+  // Check it first so the tag and the stage finally agree.
+  if (shipsagarIsPickupFailure(desc)) return '⏸️ Pickup Failed';
   const s = desc.toLowerCase().replace(/[_\s]+/g, ' ');
   for (const entry of SS_STATUS_TAG_MAP) {
     if (entry.match.some(m => s.includes(m))) return entry.tag;
