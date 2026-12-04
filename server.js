@@ -2729,28 +2729,16 @@ app.post("/webhooks/fulfillments", (req, res) => {
         console.log(`📦 fulfillments/create: order ${order.name}, vendors: ${vendors.join(', ')}, AWB: ${awb}`);
       }
 
-      if (topic === 'fulfillments/update' && status) {
-        // Map Shopify shipment_status → our stage
-        const statusMap = {
-          in_transit:        'transit',
-          out_for_delivery:  'transit',
-          delivered:         'delivered',
-          failure:           'rto',
-          attempted_delivery:'transit',
-        };
-        const mappedStage = statusMap[status];
-        if (mappedStage) {
-          for (const vendorName of vendors) {
-            const existingVs = await mdb.collection('order_vendor_stage').findOne({ shopify_id: shopifyId, vendor_name: vendorName }, { projection: { stage: 1, awb: 1, _id: 0 } });
-            await OVS.upsert(shopifyId, vendorName, { stage: mappedStage, updated_at: new Date().toISOString() });
-            logStageEvent({ shopifyId, orderName: order.name || '', vendor: vendorName, fromStage: existingVs?.stage || null, toStage: mappedStage, awb: existingVs?.awb || awb, courier, actor: 'webhook', actorId: 'fulfillments/update', source: 'webhook_fulfillment_status_sync', reason: `shopify shipment_status: ${status}` });
-          }
-          // Also update order-level delivery status
-          await OM.upsert(shopifyId, { delivery_status: status, updated_at: new Date().toISOString() });
-          auditLog("webhook", "fulfillment_status_sync", shopifyId, { status, mappedStage, vendors });
-          console.log(`🚚 fulfillments/update: order ${order.name} → ${mappedStage} (${status})`);
-        }
-      }
+      // fulfillments/update (Shopify's own carrier status sync: in_transit,
+      // out_for_delivery, delivered, failure, attempted_delivery) is
+      // intentionally NOT applied to stage — ShipSagar's cron is the sole
+      // authority for transit/ofd/delivered/rto, with admin overrides taking
+      // precedence over it. Shopify's fulfillment webhooks here only ever
+      // mark an order ready/shipped (see fulfillments/create above); they
+      // must never race ShipSagar's cron with a second, uncoordinated set of
+      // stage writes — that race is what silently flipped a real delivered
+      // order back to rto on a stale/out-of-order webhook (order #3808,
+      // SICOS, 2026-12-04).
 
     } catch (err) {
       console.error(`❌ webhook fulfillments handler (${topic}):`, err.message);
