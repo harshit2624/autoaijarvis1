@@ -26534,7 +26534,7 @@ function buildSupportReviewPrompt(submission) {
   return `You are a sharp, no-nonsense Customer Support lead at CROSCROW, a curated Indian streetwear marketplace. You're reviewing a candidate's take-home assignment for a Customer Support role (WhatsApp + calls). Be blunt and specific, not corporate HR-speak.
 
 THE ASSIGNMENT BRIEF (what a good answer looks like):
-- Task 1: reply to 4 real WhatsApp scenarios — an upset "feels like a scam" delivered-but-not-received message (needs empathy + a concrete next step, not over-promising a refund), a COD/₹29-advance FAQ (needs to be factually correct, this is a policy question with a right answer), a return request 3 days past the 7-day window (needs to hold the policy without sounding dismissive), and a prepaid customer whose order is 7 days undispatched (needs a real, concrete answer on what's being done and by when — not just an apology).
+- Task 1: reply to 4 real WhatsApp scenarios — an upset "feels like a scam" delivered-but-not-received message (needs empathy + a concrete next step, not over-promising a refund), a COD/₹29-advance FAQ (needs to be factually correct, this is a policy question with a right answer), a return request 3 days past the 7-day window (needs to hold the policy without sounding dismissive), and a prepaid customer whose order is 7 days undispatched (needs a real, concrete answer on what's being done and by when — not just an apology). The delivered-but-missing and the 7-day-undispatched scenarios also ask what they'd ask the VENDOR to actually resolve it — good answers ask something specific and actionable (e.g. proof of dispatch/packing, courier manifest, a firm new ETA), not a vague "please check and update."
 - Task 2: a call script for "tracking shows delivered but I never got it" — good answers open with empathy, actually investigate (ask about other household members, check with neighbors/security, confirm address), and set a clear next step/timeline rather than just apologizing.
 - Task 3: prioritize 5 tickets 1-5, written as free text (rank + reasoning in their own words, not a dropdown) — a public-reputation-risk threat and genuine payment/refund issues should usually rank above a routine on-time status check; reasoning should reflect real urgency, not just listed order.
 - Closing pitch: a recorded VOICE note (not text) — you cannot hear it, so do not score or guess its content; just note it exists and should be listened to manually. This role is unusually voice-and-tone-dependent (calls), so flag that the pitch recording matters more here than for other roles.
@@ -26546,6 +26546,12 @@ WhatsApp replies:
 2. "is cod available? and what's this ₹29 advance thing?" -> ${submission.dm_replies?.[1] || '(blank)'}
 3. "it's been 10 days since delivery, i want to return this item" (window is 7 days) -> ${submission.dm_replies?.[2] || '(blank)'}
 4. "it's been 7 days and my order isn't dispatched yet, i've already paid in full, what will you do in such case?" -> ${submission.dm_replies?.[3] || '(blank)'}
+
+What they'd ask the vendor to resolve scenario 1 (delivered but missing):
+${a.vendor_queries?.[0] || '(blank)'}
+
+What they'd ask the vendor to resolve scenario 4 (7 days undispatched):
+${a.vendor_queries?.[1] || '(blank)'}
 
 Call script ("delivered but never received"):
 ${a.call_script || '(blank)'}

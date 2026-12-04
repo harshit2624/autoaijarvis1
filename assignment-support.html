@@ -168,8 +168,10 @@
     <div class="dm-block reveal">
       <div class="dm-quote"><p>"my package shows delivered but i didn't get anything, feels like a scam"</p></div>
       <div class="dm-meta">Upset customer, delivered 1 day ago</div>
-      <label class="ylabel">Your reply</label>
+      <label class="ylabel">Your reply to the customer</label>
       <textarea id="dm1" placeholder="Type exactly what you'd send back..."></textarea>
+      <label class="ylabel">What would you ask the vendor to help resolve this?</label>
+      <textarea id="vq1" placeholder="Type exactly what you'd ask the vendor..."></textarea>
     </div>
     <div class="dm-block reveal">
       <div class="dm-quote"><p>"is cod available? and what's this ₹29 advance thing?"</p></div>
@@ -186,8 +188,10 @@
     <div class="dm-block reveal">
       <div class="dm-quote"><p>"it's been 7 days and my order isn't dispatched yet, i've already paid in full, what will you do in such case?"</p></div>
       <div class="dm-meta">Prepaid order, dispatch delayed</div>
-      <label class="ylabel">Your reply</label>
+      <label class="ylabel">Your reply to the customer</label>
       <textarea id="dm4" placeholder="Type exactly what you'd send back..."></textarea>
+      <label class="ylabel">What would you ask the vendor to help resolve this?</label>
+      <textarea id="vq4" placeholder="Type exactly what you'd ask the vendor..."></textarea>
     </div>
 
     <div class="spec-list reveal">
@@ -303,7 +307,7 @@
     ticketRowsEl.appendChild(div);
   });
 
-  const REQUIRED_FIELD_IDS = ['dm1', 'dm2', 'dm3', 'dm4', 'callScript', 'fName', 'fPhone'];
+  const REQUIRED_FIELD_IDS = ['dm1', 'vq1', 'dm2', 'dm3', 'dm4', 'vq4', 'callScript', 'fName', 'fPhone'];
   function progressWord(pct) {
     if (pct >= 100) return 'All done — ready to submit!';
     if (pct >= 80) return 'Almost there';
@@ -409,6 +413,7 @@
     msg.className = 'msg'; msg.textContent = '';
     if (!name || !phone) { msg.className = 'msg err'; msg.textContent = 'Name and phone are required.'; return; }
     if (!val('dm1') || !val('dm2') || !val('dm3') || !val('dm4')) { msg.className = 'msg err'; msg.textContent = 'All 4 WhatsApp replies are required.'; return; }
+    if (!val('vq1') || !val('vq4')) { msg.className = 'msg err'; msg.textContent = 'Both vendor-escalation answers are required.'; return; }
     if (!val('callScript')) { msg.className = 'msg err'; msg.textContent = 'Write the call script.'; return; }
 
     const tickets = TICKETS.map((t,i) => ({ ticket: t.q, reasoning: fval(`ticket${i}_reason`) }));
@@ -427,6 +432,7 @@
           application_id: appId, role: 'support', full_name: name, phone,
           pitch_audio_url: pitchAudioUrl,
           dm_replies: [val('dm1'), val('dm2'), val('dm3'), val('dm4')],
+          vendor_queries: [val('vq1'), val('vq4')],
           call_script: val('callScript'), tickets,
         };
         return fetch('/assignments/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });

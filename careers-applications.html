@@ -277,11 +277,13 @@
               '<div class="sub-block"><h4>Vendor follow-up message</h4>' + esc(answers.vendor_followup) + '</div>';
           } else if (s.role === 'support') {
             var dmHtmlSup = (s.dm_replies || []).map(function (r, i) { return '<div style="margin-bottom:6px"><b>Reply ' + (i + 1) + ':</b> ' + esc(r) + '</div>'; }).join('');
+            var vendorQHtmlSup = (answers.vendor_queries || []).map(function (vq, i) { return '<div style="margin-bottom:6px"><b>' + (i === 0 ? 'Re: scenario 1 (delivered but missing)' : 'Re: scenario 4 (7 days undispatched)') + ':</b> ' + esc(vq) + '</div>'; }).join('');
             var ticketsHtmlSup = (answers.tickets || []).map(function (t) {
               return '<div style="margin-bottom:8px"><i>"' + esc(t.ticket) + '"</i><br><b>Answer:</b> ' + esc(t.reasoning) + '</div>';
             }).join('');
             detailHtml =
               '<div class="sub-block"><h4>WhatsApp replies</h4>' + dmHtmlSup + '</div>' +
+              '<div class="sub-block"><h4>Vendor escalation questions</h4>' + vendorQHtmlSup + '</div>' +
               '<div class="sub-block"><h4>Call script</h4>' + esc(answers.call_script) + '</div>' +
               '<div class="sub-block"><h4>Ticket prioritization</h4>' + ticketsHtmlSup + '</div>';
           } else {
