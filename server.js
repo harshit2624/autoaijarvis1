@@ -26349,19 +26349,29 @@ app.post('/careers/apply', async (req, res) => {
 
     waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nNEW JOB APPLICATION\n────────────────\nROLE     ${doc.role_label}\nTYPE     ${doc.position_type}\nNAME     ${doc.full_name}\nPHONE    ${doc.phone}\nEMAIL    ${doc.email}\nCITY     ${doc.city}\nGENDER   ${doc.gender} · AGE ${doc.age}\nSTATUS   ${doc.current_status}\nINSTA    ${doc.instagram || '—'}\nEXP      ${doc.experience_years || '—'}\n────────────────\nAdmin → Careers\n\`\`\``).catch(() => {});
 
-    // Social Media Manager applicants get their assignment link instantly —
-    // fire-and-forget, doesn't block the applicant's success response.
-    if (doc.role === 'social') {
+    // Every role now has its own take-home assignment page — fire the
+    // matching invite instantly, fire-and-forget, doesn't block the
+    // applicant's success response. ops/support templates are NOT yet
+    // submitted to Meta (WA_TPL still points at placeholder names) —
+    // pending the same free-form-preview admin approval the social one got
+    // before going live; sendWACloudTemplate just fails/logs until then.
+    const ASSIGNMENT_INVITE_BY_ROLE = {
+      social: { template: WA_TPL.SOCIAL_ASSIGNMENT_INVITE, page: 'assignment-social.html' },
+      ops: { template: WA_TPL.OPS_ASSIGNMENT_INVITE, page: 'assignment-ops.html' },
+      support: { template: WA_TPL.SUPPORT_ASSIGNMENT_INVITE, page: 'assignment-support.html' },
+    };
+    const inviteCfg = ASSIGNMENT_INVITE_BY_ROLE[doc.role];
+    if (inviteCfg) {
       const digits = doc.phone.replace(/\D/g, '').slice(-10);
       if (digits.length === 10) {
         const suffix = `?id=${inserted.insertedId}&name=${encodeURIComponent(doc.full_name)}&phone=${digits}`;
         sendWACloudTemplate({
           phone10: digits,
-          templateName: WA_TPL.SOCIAL_ASSIGNMENT_INVITE,
+          templateName: inviteCfg.template,
           bodyParams: [doc.full_name.split(' ')[0]],
           urlButtonParam: suffix,
-        }).then(r => { if (!r.sent) console.error(`social_assignment_invite send failed for ${doc.full_name}: ${r.reason}`); })
-          .catch(e => console.error('social_assignment_invite error:', e.message));
+        }).then(r => { if (!r.sent) console.error(`${doc.role} assignment invite send failed for ${doc.full_name}: ${r.reason}`); })
+          .catch(e => console.error(`${doc.role} assignment invite error:`, e.message));
       }
     }
 
@@ -26460,9 +26470,89 @@ async function fetchInstagramProfile(usernameRaw) {
 // decisions (using the verified Instagram data where available), and gives a
 // one-line hire/pass recommendation. Written once on submission and cached
 // on the doc; admin can ask for a fresh one via the regenerate endpoint.
+function buildOpsReviewPrompt(submission) {
+  const a = submission.answers || {};
+  const ticketLines = (a.tickets || []).map((t, i) => `${i + 1}. "${t.scenario}"\n   Action: ${t.action || '(blank)'}\n   Why: ${t.reasoning || '(blank)'}`).join('\n');
+  const returnLines = (a.returns || []).map((r, i) => `${i + 1}. "${r.case}"\n   Decision: ${r.decision || '(blank)'}\n   Why: ${r.reasoning || '(blank)'}`).join('\n');
+
+  return `You are a sharp, no-nonsense Operations lead at CROSCROW, a curated Indian streetwear marketplace that runs a multi-vendor marketplace (orders, vendor dispatch SLAs, returns/exchanges). You're reviewing a candidate's take-home assignment for an Operations Management role. Be blunt and specific, not corporate HR-speak.
+
+THE ASSIGNMENT BRIEF (what a good answer looks like):
+- Task 1: triage 5 realistic order-issue tickets (vendor dispatch stuck 50h, wrong size shipped, disputed RTO, likely duplicate order, COD overcharge complaint) — each needs the RIGHT action (escalate to vendor w/ penalty warning, process return/exchange, hold+investigate with courier, cancel duplicate+refund, flag fraud/billing to admin) and sound reasoning. Picking the same action for everything, or an action that doesn't match the scenario, is a red flag.
+- Task 2: 3 return/exchange judgment calls (genuine sizing issue within window → should approve/exchange; minor defect claimed well past the 7-day window → should lean reject or escalate, not auto-approve; wrong item shipped within window → should approve). Good answers apply policy consistently but aren't robotic about genuine defects.
+- Task 3: a firm-but-professional vendor follow-up message for an order about to incur a penalty — should be clear about the consequence without being a threat, and should prompt an actual update, not just complain.
+- Closing pitch: a recorded VOICE note (not text) — you cannot hear it, so do not score or guess its content; just note it exists and should be listened to manually.
+
+CANDIDATE'S SUBMISSION:
+
+Ticket triage:
+${ticketLines || '  (blank)'}
+
+Return/exchange judgment calls:
+${returnLines || '  (blank)'}
+
+Vendor follow-up message:
+${a.vendor_followup || '(blank)'}
+
+Their pitch: ${submission.pitch_audio_url ? 'submitted as a VOICE recording — listen to it manually, not transcribed here.' : '(not submitted)'}
+
+Respond in EXACTLY this format, nothing else:
+SCORE: [X]/10
+VERDICT: [one punchy sentence]
+GREEN FLAGS:
+- [specific thing]
+- [specific thing]
+RED FLAGS:
+- [specific thing — call out any mismatched action or policy error]
+- [specific thing]
+RECOMMENDATION: [Strong Hire / Hire / Maybe / Pass] — [one line why]`;
+}
+
+function buildSupportReviewPrompt(submission) {
+  const a = submission.answers || {};
+  const ticketLines = (a.tickets || []).map((t, i) => `${i + 1}. "${t.ticket}"\n   Priority: ${t.priority || '(blank)'}\n   Why: ${t.reasoning || '(blank)'}`).join('\n');
+
+  return `You are a sharp, no-nonsense Customer Support lead at CROSCROW, a curated Indian streetwear marketplace. You're reviewing a candidate's take-home assignment for a Customer Support role (WhatsApp + calls). Be blunt and specific, not corporate HR-speak.
+
+THE ASSIGNMENT BRIEF (what a good answer looks like):
+- Task 1: reply to 3 real WhatsApp scenarios — an upset "feels like a scam" delivered-but-not-received message (needs empathy + a concrete next step, not over-promising a refund), a COD/₹29-advance FAQ (needs to be factually correct, this is a policy question with a right answer), and a return request 3 days past the 7-day window (needs to hold the policy without sounding dismissive).
+- Task 2: a call script for "tracking shows delivered but I never got it" — good answers open with empathy, actually investigate (ask about other household members, check with neighbors/security, confirm address), and set a clear next step/timeline rather than just apologizing.
+- Task 3: prioritize 5 tickets 1-5 — a public-reputation-risk threat and genuine payment/refund issues should usually rank above a routine on-time status check; reasoning should reflect real urgency, not just listed order.
+- Closing pitch: a recorded VOICE note (not text) — you cannot hear it, so do not score or guess its content; just note it exists and should be listened to manually. This role is unusually voice-and-tone-dependent (calls), so flag that the pitch recording matters more here than for other roles.
+
+CANDIDATE'S SUBMISSION:
+
+WhatsApp replies:
+1. "my package shows delivered but i didn't get anything, feels like a scam" -> ${submission.dm_replies?.[0] || '(blank)'}
+2. "is cod available? and what's this ₹29 advance thing?" -> ${submission.dm_replies?.[1] || '(blank)'}
+3. "it's been 10 days since delivery, i want to return this item" (window is 7 days) -> ${submission.dm_replies?.[2] || '(blank)'}
+
+Call script ("delivered but never received"):
+${a.call_script || '(blank)'}
+
+Ticket prioritization:
+${ticketLines || '  (blank)'}
+
+Their pitch: ${submission.pitch_audio_url ? 'submitted as a VOICE recording — listen to it manually, not transcribed here.' : '(not submitted)'}
+
+Respond in EXACTLY this format, nothing else:
+SCORE: [X]/10
+VERDICT: [one punchy sentence]
+GREEN FLAGS:
+- [specific thing]
+- [specific thing]
+RED FLAGS:
+- [specific thing — call out any policy error or poor prioritization]
+- [specific thing]
+RECOMMENDATION: [Strong Hire / Hire / Maybe / Pass] — [one line why]`;
+}
+
 async function generateAssignmentReview(submission) {
   const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY;
   if (!ANTHROPIC_KEY) return null;
+
+  if (submission.role === 'ops') return callAssignmentReviewModel(buildOpsReviewPrompt(submission), ANTHROPIC_KEY);
+  if (submission.role === 'support') return callAssignmentReviewModel(buildSupportReviewPrompt(submission), ANTHROPIC_KEY);
 
   const creatorLines = (submission.creators || []).map((c, i) => {
     const v = c.verified_ig;
@@ -26517,6 +26607,10 @@ RED FLAGS:
 - [specific thing]
 RECOMMENDATION: [Strong Hire / Hire / Maybe / Pass] — [one line why]`;
 
+  return callAssignmentReviewModel(prompt, ANTHROPIC_KEY);
+}
+
+async function callAssignmentReviewModel(prompt, ANTHROPIC_KEY) {
   try {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
@@ -26570,7 +26664,12 @@ app.post('/assignments/upload-voice', voiceUpload.single('voice'), async (req, r
 // admin can see who's actually completed the assignment vs. just applied.
 app.post('/assignments/submit', async (req, res) => {
   try {
-    const { application_id, role, full_name, phone, creators, rejection, dm_replies, reel, notes, pitch_audio_url } = req.body || {};
+    // Only social's payload shape is destructured explicitly — ops/support
+    // use different task shapes (tickets, returns, vendor_followup,
+    // call_script) that vary per role, so anything left over after pulling
+    // out the shared fields is stored as-is under `answers` rather than
+    // hardcoding every role's field names here.
+    const { application_id, role, full_name, phone, creators, rejection, dm_replies, reel, notes, pitch_audio_url, ...roleSpecific } = req.body || {};
     if (!full_name?.trim() || !phone?.trim())
       return res.status(400).json({ error: 'Name and phone are required.' });
 
@@ -26585,6 +26684,7 @@ app.post('/assignments/submit', async (req, res) => {
       reel: reel && typeof reel === 'object' ? reel : {},
       pitch_audio_url: pitch_audio_url?.trim() || '',
       notes: notes?.trim() || '',
+      answers: Object.keys(roleSpecific).length ? roleSpecific : {}, // ops: tickets/returns/vendor_followup — support: tickets/call_script
       status: 'new',
       submitted_at: new Date().toISOString(),
     };
@@ -32515,6 +32615,12 @@ const WA_TPL = {
   // POST /careers/apply for role==='social'. Wording approved by admin via
   // a free-form WA preview first, per standing process.
   SOCIAL_ASSIGNMENT_INVITE: 'social_assignment_invite_v1',
+  // NOT YET submitted to Meta — pending free-form WA preview + admin
+  // approval (same process social's went through) before creating these.
+  // Until then sendWACloudTemplate just fails/logs for ops/support
+  // applicants; the assignment pages themselves are already live.
+  OPS_ASSIGNMENT_INVITE: 'ops_assignment_invite_v1',
+  SUPPORT_ASSIGNMENT_INVITE: 'support_assignment_invite_v1',
   VENDOR_PICKUP_PENDING: 'vendor_pickup_pending_v1',
   VENDOR_PENALTY_PICKUP_FAILURE: 'vendor_penalty_pickup_failure_v1',
   VENDOR_CUSTOMER_QUERY: 'vendor_customer_query',

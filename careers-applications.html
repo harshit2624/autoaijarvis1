@@ -262,11 +262,40 @@
         var subs = d.submissions || [];
         document.getElementById('assignCount').textContent = subs.length + ' submission' + (subs.length === 1 ? '' : 's');
         document.getElementById('assignRows').innerHTML = subs.map(function (s) {
-          var creatorsHtml = renderCreatorsTable(s.creators);
-          var dmHtml = (s.dm_replies || []).map(function (r, i) { return '<div style="margin-bottom:6px"><b>DM ' + (i + 1) + ':</b> ' + esc(r) + '</div>'; }).join('');
-          var reel = s.reel || {};
-          var prodHtml = (reel.products || []).map(function (p) { return '<div>' + esc(p.link) + ' — ' + esc(p.why) + '</div>'; }).join('');
-          var scriptHtml = (reel.script || []).map(function (sc) { return '<div><b>' + esc(sc.time) + ':</b> ' + esc(sc.shot) + ' — ' + esc(sc.text) + '</div>'; }).join('');
+          var answers = s.answers || {};
+          var detailHtml;
+          if (s.role === 'ops') {
+            var ticketsHtml = (answers.tickets || []).map(function (t, i) {
+              return '<div style="margin-bottom:8px"><i>"' + esc(t.scenario) + '"</i><br><b>Action:</b> ' + esc(t.action) + '<br><b>Why:</b> ' + esc(t.reasoning) + '</div>';
+            }).join('');
+            var returnsHtml = (answers.returns || []).map(function (r, i) {
+              return '<div style="margin-bottom:8px"><i>"' + esc(r.case) + '"</i><br><b>Decision:</b> ' + esc(r.decision) + '<br><b>Why:</b> ' + esc(r.reasoning) + '</div>';
+            }).join('');
+            detailHtml =
+              '<div class="sub-block"><h4>Ticket triage</h4>' + ticketsHtml + '</div>' +
+              '<div class="sub-block"><h4>Return/exchange judgment calls</h4>' + returnsHtml + '</div>' +
+              '<div class="sub-block"><h4>Vendor follow-up message</h4>' + esc(answers.vendor_followup) + '</div>';
+          } else if (s.role === 'support') {
+            var dmHtmlSup = (s.dm_replies || []).map(function (r, i) { return '<div style="margin-bottom:6px"><b>Reply ' + (i + 1) + ':</b> ' + esc(r) + '</div>'; }).join('');
+            var ticketsHtmlSup = (answers.tickets || []).map(function (t) {
+              return '<div style="margin-bottom:8px"><i>"' + esc(t.ticket) + '"</i><br><b>Priority:</b> ' + esc(t.priority) + '<br><b>Why:</b> ' + esc(t.reasoning) + '</div>';
+            }).join('');
+            detailHtml =
+              '<div class="sub-block"><h4>WhatsApp replies</h4>' + dmHtmlSup + '</div>' +
+              '<div class="sub-block"><h4>Call script</h4>' + esc(answers.call_script) + '</div>' +
+              '<div class="sub-block"><h4>Ticket prioritization</h4>' + ticketsHtmlSup + '</div>';
+          } else {
+            var creatorsHtmlSocial = renderCreatorsTable(s.creators);
+            var dmHtmlSocial = (s.dm_replies || []).map(function (r, i) { return '<div style="margin-bottom:6px"><b>DM ' + (i + 1) + ':</b> ' + esc(r) + '</div>'; }).join('');
+            var reelSocial = s.reel || {};
+            var prodHtmlSocial = (reelSocial.products || []).map(function (p) { return '<div>' + esc(p.link) + ' — ' + esc(p.why) + '</div>'; }).join('');
+            var scriptHtmlSocial = (reelSocial.script || []).map(function (sc) { return '<div><b>' + esc(sc.time) + ':</b> ' + esc(sc.shot) + ' — ' + esc(sc.text) + '</div>'; }).join('');
+            detailHtml =
+              '<div class="sub-block"><h4>Creator shortlist</h4>' + creatorsHtmlSocial + '</div>' +
+              '<div class="sub-block"><h4>Rejected creator</h4>' + esc(s.rejection) + '</div>' +
+              '<div class="sub-block"><h4>DM replies</h4>' + dmHtmlSocial + '</div>' +
+              '<div class="sub-block"><h4>Reel — for ' + esc(reelSocial.creator) + '</h4>' + prodHtmlSocial + scriptHtmlSocial + '<div style="margin-top:6px"><b>CTA:</b> ' + esc(reelSocial.cta) + '</div></div>';
+          }
 
           var review = s.ai_review ? parseAiReview(s.ai_review.text) : null;
           var reviewCell;
@@ -290,10 +319,7 @@
             '<td class="muted">' + esc(s.phone) + '</td>' +
             '<td style="min-width:220px">' + reviewCell + '</td>' +
             '<td><details class="sub-detail"><summary>View full submission</summary>' +
-              '<div class="sub-block"><h4>Creator shortlist</h4>' + creatorsHtml + '</div>' +
-              '<div class="sub-block"><h4>Rejected creator</h4>' + esc(s.rejection) + '</div>' +
-              '<div class="sub-block"><h4>DM replies</h4>' + dmHtml + '</div>' +
-              '<div class="sub-block"><h4>Reel — for ' + esc(reel.creator) + '</h4>' + prodHtml + scriptHtml + '<div style="margin-top:6px"><b>CTA:</b> ' + esc(reel.cta) + '</div></div>' +
+              detailHtml +
               (s.pitch_audio_url ? '<div class="sub-block"><h4>Their pitch (voice)</h4><audio controls src="' + esc(s.pitch_audio_url) + '" style="width:100%"></audio></div>' : '') +
             '</details></td>' +
             '<td><select class="status-sel" onchange="setAssignStatus(\'' + s._id + '\', this.value)">' +
