@@ -17213,6 +17213,47 @@ async function vendorScoreCron() {
 }
 setInterval(vendorScoreCron, 60 * 60 * 1000); // check every hour
 
+// ── Proactive vendor nudge for undeclared delays ───────────────────────────
+// Runs the same auto-flag logic the Delays page shows, but doesn't wait for
+// anyone to open it — once a product has 3+ orders pending 4+ days with no
+// delay declared, the vendor is texted directly (customers keep asking
+// where their order is; leaving it silent just burns goodwill and racks up
+// penalties the vendor could have avoided). Free WA session text first (no
+// cost); if the vendor hasn't messaged us in 24h there's no suitable
+// approved template for this multi-order case yet, so admin gets an alert
+// to follow up manually instead of silently failing. 2026-12-05.
+async function delayFlagVendorNudgeCron() {
+  try {
+    const groups = (await getAutoFlaggedDelays()).filter(g => g.order_count >= 3);
+    for (const g of groups) {
+      const dedupKey = `${g.vendor_name}::${g.product_id}`;
+      const recentNudge = await mdb.collection('delay_flag_vendor_nudges').findOne({ key: dedupKey, sent_at: { $gt: new Date(Date.now() - 24 * 3600 * 1000).toISOString() } });
+      if (recentNudge) continue;
+
+      const vendorProfile = await mdb.collection('vendor_profiles').findOne({ vendor_name: g.vendor_name }, { projection: { phone: 1 } });
+      const phone10 = (vendorProfile?.phone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
+      if (phone10.length !== 10) continue;
+
+      const msg = `Hii! 👋\n\n*${g.order_count} orders* of *${g.product_title}* have been pending *${g.oldest_days}+ days* — customers keep asking where their order is, and we don't want to leave them hanging.\n\nPlease tell us the reason + expected dispatch date so we can inform them and pause penalties on these orders.\n\n🔗 Declare it here: ${SERVER_BASE}/vendor.html (Delays tab)`;
+
+      let result = null;
+      if (await waVendorHasOpenSession(g.vendor_name)) {
+        result = await waCloudSendSession(`91${phone10}@s.whatsapp.net`, { text: msg });
+      }
+      if (result?.sent) {
+        await mdb.collection('delay_flag_vendor_nudges').insertOne({ key: dedupKey, vendor_name: g.vendor_name, product_id: g.product_id, order_count: g.order_count, sent_at: new Date().toISOString() });
+      } else {
+        // No open session and no approved template fits a multi-order
+        // product-group nudge yet — flag to admin instead of silently
+        // dropping it.
+        await waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nUNDECLARED DELAY\n────────────────\nVENDOR  ${g.vendor_name}\nPRODUCT ${g.product_title}\nORDERS  ${g.order_count} pending ${g.oldest_days}d+\n────────────────\nCouldn't auto-nudge vendor (no open\nWA session). Follow up manually.\n\`\`\``).catch(() => {});
+        await mdb.collection('delay_flag_vendor_nudges').insertOne({ key: dedupKey, vendor_name: g.vendor_name, product_id: g.product_id, order_count: g.order_count, sent_at: new Date().toISOString(), via_admin_fallback: true });
+      }
+    }
+  } catch (e) { console.error('❌ delayFlagVendorNudgeCron failed:', e.message); }
+}
+setInterval(delayFlagVendorNudgeCron, 60 * 60 * 1000); // check every hour
+
 // Weekly cron — every Monday 10 AM IST (offset an hour from vendorScoreCron
 // so the two don't fire in the same minute). Nudges any vendor whose brand
 // collection is still missing a logo and/or description — the two fields
