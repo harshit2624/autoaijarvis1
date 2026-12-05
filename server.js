@@ -9366,7 +9366,13 @@ app.get("/admin/tracking/manual-review", requirePermission('orders'), async (req
     const dismissedSet = new Set(dismissed.map(d => `${d.shopify_id}::${d.vendor_name}`));
 
     const rows = await mdb.collection('order_vendor_stage').find(
-      { stage: { $in: ['stuck', 'cancelled', 'ofd', 'transit'] }, awb: { $exists: true, $ne: '' } },
+      // manually_overridden excluded — a deliberate admin cancellation (or
+      // any other manual override) is already a human decision; this
+      // section exists to surface cases where a human HASN'T decided yet
+      // (ShipSagar's own data gone stale on stuck/cancelled, or an NDR that
+      // may need a customer call). Without this, #2026 — manually cancelled
+      // by admin — kept showing up here with nothing left to review. 2026-12-05.
+      { stage: { $in: ['stuck', 'cancelled', 'ofd', 'transit'] }, awb: { $exists: true, $ne: '' }, manually_overridden: { $ne: true } },
       { projection: { shopify_id: 1, vendor_name: 1, awb: 1, courier: 1, stage: 1, current_status: 1, tracking_history: 1, updated_at: 1, manually_overridden: 1, tracking_url: 1, _id: 0 } }
     ).toArray();
 
