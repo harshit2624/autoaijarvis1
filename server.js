@@ -37112,6 +37112,20 @@ async function setBotMode(mode) {
 // the menu-reply logic already expects, so nothing downstream needs to
 // change. 'menu' mode option 3 is Return/Exchange; 'smart' mode option 2 is
 // Browse Products and option 3 is AI Assistant, matching the old text menus.
+// Tiny canned-FAQ matcher used only for the "bot paused for human handoff"
+// window — deliberately narrow (just the handful of pure yes/no factual
+// questions that never need a human) so it can never accidentally answer
+// something that actually needed the escalation. Same COD wording the smart
+// AI assistant already uses elsewhere, kept in sync by hand since it's a
+// fixed policy string, not something either path should improvise.
+function matchPausedFaqReply(text) {
+  const t = (text || '').toLowerCase();
+  if (/\bcod\b.*(available|hai kya|milega)|cash on delivery/.test(t) && !/advance|₹\s*29|29\s*rs/.test(t)) {
+    return 'Yes, COD is available — pay ₹29 as advance, adjusted in your COD amount, no extra charge.';
+  }
+  return null;
+}
+
 function waWelcomeListContent(mode) {
   const rows = mode === 'menu'
     ? [
@@ -38016,6 +38030,20 @@ async function startBaileysBot() {
           const pauseUntil = chat.bot_paused_until || 0;
           if (pauseUntil > Date.now()) {
             await SC.addMessage(chat._id, { sender: 'customer', text });
+
+            // ── Auto-resolve simple FAQs even while paused for a human ─────
+            // A customer tapping "Talk to a Human" shouldn't make the bot go
+            // fully silent on every follow-up — if their very next message is
+            // a plain FAQ we already have a canned answer for (e.g. "is cod
+            // available?"), answer it immediately instead of leaving them
+            // hanging in the ticket queue for something that needed no human
+            // at all. Doesn't touch the pause/ticket — the original escalation
+            // reason still gets a human. 2026-12-05.
+            const faqReply = matchPausedFaqReply(text);
+            if (faqReply) {
+              await sock.sendMessage(sender, { text: faqReply });
+              await SC.addMessage(chat._id, { sender: 'assistant', text: faqReply });
+            }
 
             // ── First message after human handoff = customer query ────────
             // Detect by checking if this is the first customer message after last_escalated_at
