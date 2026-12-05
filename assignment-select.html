@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>CROSCROW — Pick Your Assignment</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:#111111; --paper:#ffffff; --hair:#e4e4e4; --gray:#767676; --soft:#fafafa;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--paper);color:var(--ink);font-family:'Inter',sans-serif;line-height:1.6;-webkit-font-smoothing:antialiased;min-height:100vh;display:flex;flex-direction:column}
+  .wrap{max-width:640px;margin:0 auto;padding:0 24px;width:100%}
+
+  .topstrip{border-bottom:1px solid var(--hair);padding:18px 0}
+  .topstrip .wrap{display:flex;align-items:center;justify-content:space-between}
+  .wordmark{font-weight:800;font-size:14px;letter-spacing:.22em}
+
+  main{flex:1;display:flex;align-items:center;padding:60px 0}
+  .eyebrow{font-size:11px;font-weight:600;letter-spacing:.2em;text-transform:uppercase;color:var(--gray);margin-bottom:16px}
+  h1{font-size:clamp(28px,5vw,40px);font-weight:800;line-height:1.1;margin:0 0 14px;letter-spacing:-.02em}
+  .sub{font-size:15px;color:#444;max-width:50ch;margin:0 0 40px}
+
+  .options{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media(max-width:520px){ .options{grid-template-columns:1fr} }
+  .opt-btn{display:block;text-align:left;border:1px solid var(--hair);padding:22px 20px;cursor:pointer;text-decoration:none;color:var(--ink);transition:all .15s;background:var(--paper)}
+  .opt-btn:hover{border-color:var(--ink);background:var(--soft)}
+  .opt-btn.recommended{border-color:var(--ink);background:var(--soft)}
+  .opt-tag{display:inline-block;font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;background:var(--ink);color:#fff;padding:3px 9px;border-radius:999px;margin-bottom:10px}
+  .opt-btn b{display:block;font-size:16px;font-weight:700;margin-bottom:5px}
+  .opt-btn span{font-size:12.5px;color:var(--gray);line-height:1.4}
+
+  footer{text-align:center;padding:24px;color:var(--gray);font-size:11.5px;letter-spacing:.04em;text-transform:uppercase}
+</style>
+</head>
+<body>
+
+<div class="topstrip">
+  <div class="wrap"><div class="wordmark">CROSCROW</div></div>
+</div>
+
+<main>
+  <div class="wrap">
+    <div class="eyebrow">Next step</div>
+    <h1>Pick your assignment.</h1>
+    <p class="sub" id="subText">Thanks for applying — now complete the take-home assignment for your role. It's the same one we ask everyone to do, takes 2-3 hours.</p>
+
+    <div class="options" id="options">
+      <a class="opt-btn" data-role="social" href="/assignment-social.html">
+        <b>Social Media &amp; Content</b>
+        <span>Creator shortlist, DM replies, reel script</span>
+      </a>
+      <a class="opt-btn" data-role="ops" href="/assignment-ops.html">
+        <b>Operations</b>
+        <span>Order triage, returns, vendor follow-up</span>
+      </a>
+      <a class="opt-btn" data-role="support" href="/assignment-support.html">
+        <b>Customer Support</b>
+        <span>WhatsApp replies, call script, prioritization</span>
+      </a>
+      <a class="opt-btn" data-role="opssupport" href="/assignment-opssupport.html">
+        <b>Operations + Support</b>
+        <span>Both — monitoring orders and talking to customers</span>
+      </a>
+    </div>
+  </div>
+</main>
+
+<footer>CROSCROW — Hiring Team — Questions? Reply on WhatsApp</footer>
+
+<script>
+  var params = new URLSearchParams(location.search);
+  var id = params.get('id') || '';
+  var name = params.get('name') || '';
+  var phone = params.get('phone') || '';
+  var role = params.get('role') || '';
+
+  var firstName = name ? name.split(' ')[0] : '';
+  if (firstName) {
+    document.getElementById('subText').textContent = 'Thanks for applying, ' + firstName + ' — now complete the take-home assignment for your role. It\'s the same one we ask everyone to do, takes 2-3 hours.';
+  }
+
+  var suffix = '?id=' + encodeURIComponent(id) + '&name=' + encodeURIComponent(name) + '&phone=' + encodeURIComponent(phone);
+  document.querySelectorAll('.opt-btn').forEach(function (btn) {
+    btn.href = btn.getAttribute('href') + suffix;
+    if (role && btn.getAttribute('data-role') === role) {
+      btn.classList.add('recommended');
+      var tag = document.createElement('span');
+      tag.className = 'opt-tag';
+      tag.textContent = 'Your role';
+      btn.insertBefore(tag, btn.firstChild);
+    }
+  });
+</script>
+</body>
+</html>

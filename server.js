@@ -26525,6 +26525,7 @@ app.post('/careers/apply', async (req, res) => {
     const ROLE_LABELS = {
       ops: 'Operations Management (Orders, Returns & Exchange)',
       support: 'Customer Support (Calls & WhatsApp)',
+      opssupport: 'Operations + Customer Support (Hybrid)',
       social: 'Social Media & Content (Creator Management)',
     };
     if (!ROLE_LABELS[role]) return res.status(400).json({ error: 'Invalid role selected.' });
@@ -26589,7 +26590,7 @@ app.post('/careers/apply', async (req, res) => {
       }
     }
 
-    res.json({ success: true });
+    res.json({ success: true, application_id: String(inserted.insertedId) });
   } catch (err) {
     console.error('❌ /careers/apply:', err.message);
     res.status(500).json({ error: err.message });
