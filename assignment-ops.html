@@ -281,7 +281,7 @@
     { q: 'Customer received a size L hoodie but ordered a size M — the order itself shows M was selected correctly at checkout.', meta: 'Wrong size shipped' },
     { q: 'Courier marked the shipment "RTO" but the customer insists they never received a delivery attempt call or missed-call notice.', meta: 'Disputed RTO' },
     { q: 'Customer placed the exact same order twice, two minutes apart — looks like a double-tap on checkout, not two real orders.', meta: 'Possible duplicate' },
-    { q: 'A COD customer says the delivery agent asked for ₹200 more cash than the amount shown on their order confirmation.', meta: 'COD overcharge complaint' },
+    { q: 'Item total is ₹1999. Customer already paid ₹199 as advance, so ₹1800 is due on delivery — but the delivery agent is asking for ₹1999 instead.', meta: 'COD overcharge complaint' },
   ];
   const ticketRowsEl = document.getElementById('ticketRows');
   TICKETS.forEach((t, i) => {
