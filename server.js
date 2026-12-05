@@ -1078,12 +1078,64 @@ app.get("/vendor/delays/auto-flagged", vendorAuth, async (req, res) => {
   res.json({ groups: await getAutoFlaggedDelays(req.vendor) });
 });
 
+// Keyword-based classifier for a customer's WA replies after a delay update
+// — no AI call needed, the vocabulary here is narrow and predictable. Checks
+// cancel/refund first (most actionable, must never get buried under a vague
+// "asking more" bucket), then acknowledgement, then a question/urgency
+// bucket, falling back to 'other' for anything genuinely unclear (e.g. the
+// #4311 double-payment case — that's not a delay reply at all, and should
+// surface as 'other' precisely so it doesn't get silently absorbed).
+function classifyDelayReply(texts) {
+  const joined = (texts || []).join(' ').toLowerCase();
+  if (!joined.trim()) return 'other';
+  if (/\bcancel/.test(joined)) return 'cancel';
+  if (/\brefund|money\s*back|return\s*my\s*money/.test(joined)) return 'refund';
+  if (/\b(ok+|okay|okk+|fine|alright|thank(s| you)?|👍|cool|great|noted|sure)\b/.test(joined) && joined.length < 60) return 'acknowledged';
+  if (/\?|when|update|status|early|before|asap|soon|other item|rest of|remaining/.test(joined)) return 'asking_more';
+  return 'other';
+}
+
+// Pulls every customer reply that arrived after each delay declaration was
+// sent, classified into cancel/refund/acknowledged/asking_more/other, so
+// admin/vendor see the real-world reaction right under the declaration
+// instead of having to go dig through chat logs separately. 2026-12-05.
+async function enrichDelaysWithReplies(delays) {
+  if (!delays.length) return delays;
+  const allShopifyIds = [...new Set(delays.flatMap(d => d.order_ids || []))];
+  const metas = await mdb.collection('order_meta').find(
+    { shopify_id: { $in: allShopifyIds } },
+    { projection: { shopify_id: 1, order_name: 1, customer_name: 1, customer_phone: 1 } }
+  ).toArray();
+  const metaById = new Map(metas.map(m => [m.shopify_id, m]));
+
+  return Promise.all(delays.map(async (d) => {
+    const perOrder = [];
+    for (const sid of (d.order_ids || [])) {
+      const meta = metaById.get(sid);
+      if (!meta?.customer_phone) continue;
+      const msgs = await mdb.collection('wa_cloud_messages').find(
+        { phone: meta.customer_phone, direction: 'in', created_at: { $gte: d.created_at } },
+        { projection: { text: 1, created_at: 1, _id: 0 } }
+      ).sort({ created_at: 1 }).toArray();
+      if (!msgs.length) continue;
+      perOrder.push({
+        shopify_id: sid, order_name: meta.order_name || `#${sid}`, vendor_name: d.vendor_name,
+        customer_name: meta.customer_name || '', customer_phone: meta.customer_phone,
+        messages: msgs.map(m => m.text), category: classifyDelayReply(msgs.map(m => m.text)),
+      });
+    }
+    return { ...d, replies: perOrder };
+  }));
+}
+
 app.get("/admin/delays", requirePermission('orders'), async (req, res) => {
-  const delays = await mdb.collection('vendor_delays').find({ resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
+  const raw = await mdb.collection('vendor_delays').find({ resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
+  const delays = await enrichDelaysWithReplies(raw);
   res.json({ delays, reason_codes: DELAY_REASON_CODES });
 });
 app.get("/vendor/delays", vendorAuth, async (req, res) => {
-  const delays = await mdb.collection('vendor_delays').find({ vendor_name: req.vendor, resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
+  const raw = await mdb.collection('vendor_delays').find({ vendor_name: req.vendor, resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
+  const delays = await enrichDelaysWithReplies(raw);
   res.json({ delays, reason_codes: DELAY_REASON_CODES });
 });
 
@@ -1094,6 +1146,33 @@ app.post("/admin/delays/:id/resolve", requirePermission('orders'), async (req, r
 app.post("/vendor/delays/:id/resolve", vendorAuth, async (req, res) => {
   await mdb.collection('vendor_delays').updateOne({ _id: new ObjectId(req.params.id), vendor_name: req.vendor }, { $set: { resolved_at: new Date().toISOString() } });
   res.json({ success: true });
+});
+
+// ── POST /admin/delays/cancel-order — one-click cancel straight from a
+// customer's "I want to cancel" reply under a delay declaration. Sets the
+// vendor's row to cancelled (locked against cron, same as the Hold/Cancel/
+// Misc/Refunded quick actions elsewhere) and notifies the customer via free
+// WA session (no approved "order cancelled" template exists yet, so this
+// only works if they have an open session — which they do here, since they
+// just messaged us). 2026-12-05.
+app.post("/admin/delays/cancel-order", requirePermission('orders'), async (req, res) => {
+  const { shopify_id, vendor_name } = req.body || {};
+  if (!shopify_id || !vendor_name) return res.status(400).json({ error: 'shopify_id and vendor_name are required.' });
+  try {
+    const now = new Date().toISOString();
+    await OVS.upsert(shopify_id, vendor_name, { stage: 'cancelled', updated_at: now, manually_overridden: true });
+
+    const meta = await mdb.collection('order_meta').findOne({ shopify_id: String(shopify_id) }, { projection: { customer_phone: 1, customer_name: 1, order_name: 1 } });
+    let notified = false;
+    const phone10 = (meta?.customer_phone || '').replace(/\D/g, '').slice(-10);
+    if (phone10.length === 10) {
+      const text = `Your order ${meta.order_name || ''} has been successfully cancelled. Sorry for the inconvenience caused! 🙏`;
+      const result = await waCloudSendSession(`91${phone10}@s.whatsapp.net`, { text });
+      notified = !!result.sent;
+    }
+    auditLog(req.staffUsername || 'admin', 'delay_reply_cancel_order', shopify_id, { vendor_name });
+    res.json({ success: true, notified });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 // ── Config ─────────────────────────────────────────────────────────────────

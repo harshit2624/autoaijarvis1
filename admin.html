@@ -7057,6 +7057,20 @@
     const [expandedKey, setExpandedKey] = useState(null);
     const [selected, setSelected] = useState(() => new Set());
     const [orderActionBusy, setOrderActionBusy] = useState(null);
+    const [cancelBusy, setCancelBusy] = useState(null);
+
+    const cancelOrder = async (r) => {
+      if (!window.confirm(`Cancel ${r.order_name} and tell the customer? This excludes it from settlement.`)) return;
+      setCancelBusy(r.shopify_id);
+      try {
+        const res = await fetch(`${API}/admin/delays/cancel-order`, { method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify({ shopify_id: r.shopify_id, vendor_name: r.vendor_name }) });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || 'Failed');
+        setMsg({type:'success', text:`${r.order_name} cancelled.${d.notified ? ' Customer notified.' : ' (No open WA session to notify them.)'}`});
+        load();
+      } catch(e) { setMsg({type:'error', text:e.message}); }
+      setCancelBusy(null);
+    };
 
     const QUICK_ACTIONS = [
       { stage:'hold', label:'Hold', confirmMsg:null },
@@ -7274,15 +7288,60 @@
           {loading ? <div style={{padding:28,textAlign:'center',color:'var(--text-muted)',fontSize:12.5}}>Loading…</div>
             : active.length === 0 ? <div style={{padding:28,textAlign:'center',color:'var(--text-muted)',fontSize:12.5}}>No active delay declarations.</div>
             : active.map(d => (
-              <div key={d.order_ids.join(',')+d.created_at} style={{padding:'14px 18px',borderTop:'1px solid var(--border)',display:'flex',alignItems:'center',gap:10,flexWrap:'wrap'}}>
-                <span style={{width:7,height:7,borderRadius:999,background:'var(--teal)',flex:'none'}}/>
-                <div style={{fontSize:13,minWidth:0}}>
-                  <b>{d.vendor_name}</b>{d.product_summary ? <> — <b>{d.product_summary}</b></> : null} — {d.reason_label}
-                  <span style={{color:'var(--text-muted)'}}> · {d.orders_affected_count} order{d.orders_affected_count!==1?'s':''} · ETA {d.eta_date} · by {d.created_by}</span>
+              <div key={d.order_ids.join(',')+d.created_at} style={{padding:'14px 18px',borderTop:'1px solid var(--border)'}}>
+                <div style={{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap'}}>
+                  <span style={{width:7,height:7,borderRadius:999,background:'var(--teal)',flex:'none'}}/>
+                  <div style={{fontSize:13,minWidth:0}}>
+                    <b>{d.vendor_name}</b>{d.product_summary ? <> — <b>{d.product_summary}</b></> : null} — {d.reason_label}
+                    <span style={{color:'var(--text-muted)'}}> · {d.orders_affected_count} order{d.orders_affected_count!==1?'s':''} · ETA {d.eta_date} · by {d.created_by}</span>
+                  </div>
                 </div>
+                <DelayReplies replies={d.replies} onCancel={cancelOrder} cancelBusy={cancelBusy}/>
               </div>
             ))}
         </div>
+      </div>
+    );
+  }
+
+  const DELAY_REPLY_CATS = {
+    cancel:       { label: 'Wants to cancel',      color: 'var(--red)',    bg: 'var(--red-bg)' },
+    refund:       { label: 'Wants refund',         color: 'var(--orange)', bg: 'var(--orange-bg)' },
+    acknowledged: { label: 'Acknowledged',         color: 'var(--green)',  bg: 'var(--green-dim)' },
+    asking_more:  { label: 'Asking for more info', color: 'var(--blue, #60a5fa)', bg: 'var(--blue-bg, #0d2240)' },
+    other:        { label: 'Other',                color: 'var(--text-muted)', bg: 'var(--bg-card2)' },
+  };
+
+  // Shared between admin and vendor Delays pages — shows every customer WA
+  // reply that arrived after a declaration, grouped by auto-classified
+  // category, with a one-click cancel wired in wherever onCancel is passed
+  // (admin only — vendor view is read-only here). 2026-12-05.
+  function DelayReplies({ replies, onCancel, cancelBusy }) {
+    if (!replies || !replies.length) return null;
+    const groups = {};
+    replies.forEach(r => { (groups[r.category] = groups[r.category] || []).push(r); });
+    const order = ['cancel', 'refund', 'asking_more', 'other', 'acknowledged'];
+    return (
+      <div style={{marginTop:10,marginLeft:17,paddingLeft:14,borderLeft:'2px solid var(--border)'}}>
+        {order.filter(cat => groups[cat]).map(cat => {
+          const meta = DELAY_REPLY_CATS[cat];
+          return (
+            <div key={cat} style={{marginBottom:8}}>
+              <div style={{fontSize:10.5,fontWeight:700,color:meta.color,background:meta.bg,display:'inline-block',padding:'2px 8px',borderRadius:999,marginBottom:6,textTransform:'uppercase',letterSpacing:'.02em'}}>{meta.label} ({groups[cat].length})</div>
+              {groups[cat].map(r => (
+                <div key={r.shopify_id} style={{fontSize:12,marginBottom:6,display:'flex',alignItems:'flex-start',gap:8,flexWrap:'wrap'}}>
+                  <div style={{minWidth:0}}>
+                    <b>{r.order_name}</b> <span style={{color:'var(--text-muted)'}}>({r.customer_name || r.customer_phone})</span>
+                    <div style={{color:'var(--text-dim)',fontStyle:'italic'}}>"{r.messages[r.messages.length-1]}"</div>
+                  </div>
+                  {(cat === 'cancel' || cat === 'refund') && onCancel && (
+                    <button className="btn btn-ghost btn-sm" style={{fontSize:10.5,border:'1px solid var(--red)',color:'var(--red)',flex:'none'}} disabled={cancelBusy===r.shopify_id} onClick={()=>onCancel(r)}>{cancelBusy===r.shopify_id?'Cancelling…':'Cancel order'}</button>
+                  )}
+                </div>
+              ))}
+            </div>
+          );
+        })}
       </div>
     );
   }

@@ -4337,15 +4337,54 @@
           {loading ? <div style={{padding:28,textAlign:'center',color:'var(--text-muted)',fontSize:12.5}}>Loading…</div>
             : active.length === 0 ? <div style={{padding:28,textAlign:'center',color:'var(--text-muted)',fontSize:12.5}}>No active delay declarations.</div>
             : active.map(d => (
-              <div key={d.order_ids.join(',')+d.created_at} style={{padding:'14px 18px',borderTop:'1px solid var(--border)',display:'flex',alignItems:'center',gap:10,flexWrap:'wrap'}}>
-                <span style={{width:7,height:7,borderRadius:999,background:'var(--teal)',flex:'none'}}/>
-                <div style={{fontSize:13,minWidth:0}}>
-                  {d.product_summary ? <><b>{d.product_summary}</b> — </> : null}{d.reason_label}
-                  <span style={{color:'var(--text-muted)'}}> · {d.orders_affected_count} order{d.orders_affected_count!==1?'s':''} · ETA {d.eta_date}</span>
+              <div key={d.order_ids.join(',')+d.created_at} style={{padding:'14px 18px',borderTop:'1px solid var(--border)'}}>
+                <div style={{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap'}}>
+                  <span style={{width:7,height:7,borderRadius:999,background:'var(--teal)',flex:'none'}}/>
+                  <div style={{fontSize:13,minWidth:0}}>
+                    {d.product_summary ? <><b>{d.product_summary}</b> — </> : null}{d.reason_label}
+                    <span style={{color:'var(--text-muted)'}}> · {d.orders_affected_count} order{d.orders_affected_count!==1?'s':''} · ETA {d.eta_date}</span>
+                  </div>
                 </div>
+                <VendorDelayReplies replies={d.replies}/>
               </div>
             ))}
         </div>
+      </div>
+    );
+  }
+
+  const DELAY_REPLY_CATS_V = {
+    cancel:       { label: 'Wants to cancel',      color: 'var(--red)',    bg: 'rgba(248,113,113,0.12)' },
+    refund:       { label: 'Wants refund',         color: 'var(--orange)', bg: 'rgba(251,146,60,0.12)' },
+    acknowledged: { label: 'Acknowledged',          color: 'var(--green)',  bg: 'var(--green-dim)' },
+    asking_more:  { label: 'Asking for more info',  color: 'var(--teal)',   bg: 'rgba(45,212,191,0.12)' },
+    other:        { label: 'Other',                 color: 'var(--text-muted)', bg: 'var(--bg-card2)' },
+  };
+
+  // Read-only mirror of admin's reply view — vendors see the real customer
+  // reaction to their delay declaration, but cancelling an order stays an
+  // admin-only action. 2026-12-05.
+  function VendorDelayReplies({ replies }) {
+    if (!replies || !replies.length) return null;
+    const groups = {};
+    replies.forEach(r => { (groups[r.category] = groups[r.category] || []).push(r); });
+    const order = ['cancel', 'refund', 'asking_more', 'other', 'acknowledged'];
+    return (
+      <div style={{marginTop:10,marginLeft:17,paddingLeft:14,borderLeft:'2px solid var(--border)'}}>
+        {order.filter(cat => groups[cat]).map(cat => {
+          const meta = DELAY_REPLY_CATS_V[cat];
+          return (
+            <div key={cat} style={{marginBottom:8}}>
+              <div style={{fontSize:10.5,fontWeight:700,color:meta.color,background:meta.bg,display:'inline-block',padding:'2px 8px',borderRadius:999,marginBottom:6,textTransform:'uppercase',letterSpacing:'.02em'}}>{meta.label} ({groups[cat].length})</div>
+              {groups[cat].map(r => (
+                <div key={r.shopify_id} style={{fontSize:12,marginBottom:6}}>
+                  <b>{r.order_name}</b> <span style={{color:'var(--text-muted)'}}>({r.customer_name || r.customer_phone})</span>
+                  <div style={{color:'var(--text-dim)',fontStyle:'italic'}}>"{r.messages[r.messages.length-1]}"</div>
+                </div>
+              ))}
+            </div>
+          );
+        })}
       </div>
     );
   }
