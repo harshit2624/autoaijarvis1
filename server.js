@@ -26582,8 +26582,10 @@ app.post('/careers/apply', async (req, res) => {
           templateName: inviteCfg.template,
           bodyParams: [doc.full_name.split(' ')[0]],
           urlButtonParam: suffix,
-        }).then(r => { if (!r.sent) console.error(`${doc.role} assignment invite send failed for ${doc.full_name}: ${r.reason}`); })
-          .catch(e => console.error(`${doc.role} assignment invite error:`, e.message));
+        }).then(r => {
+          if (r.sent) mdb.collection('job_applications').updateOne({ _id: inserted.insertedId }, { $set: { assignment_invite_sent: true, assignment_invite_sent_at: new Date().toISOString() } }).catch(() => {});
+          else console.error(`${doc.role} assignment invite send failed for ${doc.full_name}: ${r.reason}`);
+        }).catch(e => console.error(`${doc.role} assignment invite error:`, e.message));
       }
     }
 
