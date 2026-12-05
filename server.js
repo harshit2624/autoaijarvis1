@@ -26768,12 +26768,70 @@ RED FLAGS:
 RECOMMENDATION: [Strong Hire / Hire / Maybe / Pass] — [one line why]`;
 }
 
+function buildOpsSupportReviewPrompt(submission) {
+  const a = submission.answers || {};
+  const ticketLines = (a.tickets || []).map((t, i) => `${i + 1}. "${t.ticket}"\n   Answer (priority 1-6 + action, free text): ${t.reasoning || '(blank)'}`).join('\n');
+  const returnLines = (a.returns || []).map((r, i) => `${i + 1}. "${r.case}"\n   Answer (decision + reasoning): ${r.reasoning || '(blank)'}`).join('\n');
+
+  return `You are a sharp, no-nonsense Operations + Support lead at CROSCROW, a curated Indian streetwear marketplace. You're reviewing a candidate for a HYBRID role — one person monitoring every order AND talking to customers directly, the same way a small team actually has to run it. Be blunt and specific, not corporate HR-speak.
+
+THE ASSIGNMENT BRIEF (what a good answer looks like):
+- Task 1: prioritize a mixed list of 6 items (3 orders needing an operational call, 3 raw customer tickets) 1-6 with reasoning — a public-reputation-risk ticket and a genuinely disputed RTO should usually outrank a routine status check; good answers don't just sort by list order.
+- Task 2 (the core of this hybrid role): (a) a delay declaration (reason + new ETA) for 4 orders of one product pending 8+ days, (b) the PROACTIVE message sent to those customers BEFORE anyone complains — this is the single most important signal: does the candidate actually inform customers ahead of time, not just react, (c) a real-time scenario where a customer messages right as the candidate discovers the same delay — good answers declare the delay AND reply to the customer, in a sensible order, not just one or the other, (d) a vendor escalation message for an unanswered 24h penalty warning.
+- Task 3: 2 return/exchange judgment calls, same policy as other assignments (7-day window, genuine defects get more flexibility than late sizing complaints).
+- Task 4: 4 real WhatsApp replies (delivered-but-missing, COD/advance FAQ, late return, and critically — a GENUINELY DELAYED order where the reply must include the real reason + real new date, not a vague "it's on the way" — this directly tests whether they connect their own monitoring work to what they tell customers) plus a "delivered but never received" call script.
+- Closing pitch: a recorded VOICE note (not text) — you cannot hear it, so do not score or guess its content; just note it exists and should be listened to manually. This role is unusually communication-heavy (constant customer contact), so flag that the pitch matters even more here.
+
+CANDIDATE'S SUBMISSION:
+
+Priority/triage (6 items):
+${ticketLines || '  (blank)'}
+
+Return/exchange judgment calls:
+${returnLines || '  (blank)'}
+
+Delay declaration:
+${a.delay_declare || '(blank)'}
+
+Proactive message to customers (before they ask):
+${a.proactive_msg || '(blank)'}
+
+Overlapping scenario (delay just found + customer messaging at the same time):
+${a.switch_scenario || '(blank)'}
+
+Vendor escalation message:
+${a.vendor_escalation || '(blank)'}
+
+WhatsApp replies:
+1. "my package shows delivered but i didn't get anything, feels like a scam" -> ${submission.dm_replies?.[0] || '(blank)'}
+2. "is cod available? and what's this ₹29 advance thing?" -> ${submission.dm_replies?.[1] || '(blank)'}
+3. "it's been 10 days since delivery, i want to return this item" (window is 7 days) -> ${submission.dm_replies?.[2] || '(blank)'}
+4. "any update on my order? it's been a few days" (genuinely delayed, vendor restocking, new ETA 9 Dec) -> ${submission.dm_replies?.[3] || '(blank)'}
+
+Call script ("delivered but never received"):
+${a.call_script || '(blank)'}
+
+Their pitch: ${submission.pitch_audio_url ? 'submitted as a VOICE recording — listen to it manually, not transcribed here.' : '(not submitted)'}
+
+Respond in EXACTLY this format, nothing else:
+SCORE: [X]/10
+VERDICT: [one punchy sentence]
+GREEN FLAGS:
+- [specific thing]
+- [specific thing]
+RED FLAGS:
+- [specific thing — call out especially if they reacted to the customer but never actually declared the delay, or vice versa]
+- [specific thing]
+RECOMMENDATION: [Strong Hire / Hire / Maybe / Pass] — [one line why]`;
+}
+
 async function generateAssignmentReview(submission) {
   const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY;
   if (!ANTHROPIC_KEY) return null;
 
   if (submission.role === 'ops') return callAssignmentReviewModel(buildOpsReviewPrompt(submission), ANTHROPIC_KEY);
   if (submission.role === 'support') return callAssignmentReviewModel(buildSupportReviewPrompt(submission), ANTHROPIC_KEY);
+  if (submission.role === 'opssupport') return callAssignmentReviewModel(buildOpsSupportReviewPrompt(submission), ANTHROPIC_KEY);
 
   const creatorLines = (submission.creators || []).map((c, i) => {
     const v = c.verified_ig;

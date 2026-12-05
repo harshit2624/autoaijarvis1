@@ -104,6 +104,7 @@
         <option value="">All roles</option>
         <option value="ops">Operations</option>
         <option value="support">Support</option>
+        <option value="opssupport">Operations + Support (hybrid)</option>
         <option value="social">Social/Content</option>
       </select>
     </div>
@@ -286,6 +287,23 @@
               '<div class="sub-block"><h4>Vendor escalation questions</h4>' + vendorQHtmlSup + '</div>' +
               '<div class="sub-block"><h4>Call script</h4>' + esc(answers.call_script) + '</div>' +
               '<div class="sub-block"><h4>Ticket prioritization</h4>' + ticketsHtmlSup + '</div>';
+          } else if (s.role === 'opssupport') {
+            var ticketsHtmlHyb = (answers.tickets || []).map(function (t) {
+              return '<div style="margin-bottom:8px"><i>"' + esc(t.ticket) + '"</i><br><b>Answer:</b> ' + esc(t.reasoning) + '</div>';
+            }).join('');
+            var returnsHtmlHyb = (answers.returns || []).map(function (r) {
+              return '<div style="margin-bottom:8px"><i>"' + esc(r.case) + '"</i><br><b>Answer:</b> ' + esc(r.reasoning) + '</div>';
+            }).join('');
+            var dmHtmlHyb = (s.dm_replies || []).map(function (r, i) { return '<div style="margin-bottom:6px"><b>Reply ' + (i + 1) + ':</b> ' + esc(r) + '</div>'; }).join('');
+            detailHtml =
+              '<div class="sub-block"><h4>Priority/triage (6 items)</h4>' + ticketsHtmlHyb + '</div>' +
+              '<div class="sub-block"><h4>Delay declaration</h4>' + esc(answers.delay_declare) + '</div>' +
+              '<div class="sub-block"><h4>Proactive customer message</h4>' + esc(answers.proactive_msg) + '</div>' +
+              '<div class="sub-block"><h4>Overlapping scenario</h4>' + esc(answers.switch_scenario) + '</div>' +
+              '<div class="sub-block"><h4>Vendor escalation</h4>' + esc(answers.vendor_escalation) + '</div>' +
+              '<div class="sub-block"><h4>Return/exchange judgment calls</h4>' + returnsHtmlHyb + '</div>' +
+              '<div class="sub-block"><h4>WhatsApp replies</h4>' + dmHtmlHyb + '</div>' +
+              '<div class="sub-block"><h4>Call script</h4>' + esc(answers.call_script) + '</div>';
           } else {
             var creatorsHtmlSocial = renderCreatorsTable(s.creators);
             var dmHtmlSocial = (s.dm_replies || []).map(function (r, i) { return '<div style="margin-bottom:6px"><b>DM ' + (i + 1) + ':</b> ' + esc(r) + '</div>'; }).join('');

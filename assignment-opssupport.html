@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>CROSCROW — Operations & Support Assignment</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:#111111; --paper:#ffffff; --line:#1d1d1d; --hair:#e4e4e4;
+    --gray:#767676; --soft:#fafafa;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--paper);color:var(--ink);font-family:'Inter',sans-serif;line-height:1.6;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:740px;margin:0 auto;padding:0 24px}
+  ::selection{background:var(--ink);color:#fff}
+  a{color:var(--ink)}
+
+  .progress-bar-wrap{position:sticky;top:0;z-index:199;background:var(--ink);padding:10px 20px;display:flex;align-items:center;gap:12px}
+  .progress-label{font-size:12px;font-weight:700;letter-spacing:.03em;white-space:nowrap;flex:none;color:#fff}
+  .progress-pct{color:#fff;font-weight:600;margin-left:4px;opacity:.85}
+  .progress-track{flex:1;height:7px;border-radius:99px;background:rgba(255,255,255,.22);overflow:hidden}
+  .progress-rail{height:100%;background:#fff;width:0%;border-radius:99px;transition:width .35s ease}
+
+  .reveal{opacity:0;transform:translateY(16px);transition:opacity .6s ease,transform .6s ease}
+  .reveal.in{opacity:1;transform:translateY(0)}
+
+  .topstrip{border-bottom:1px solid var(--hair);padding:18px 0}
+  .topstrip .wrap{display:flex;align-items:center;justify-content:space-between}
+  .wordmark{font-weight:800;font-size:14px;letter-spacing:.22em}
+  .roletag{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--gray)}
+
+  .hero{padding:90px 0 60px;border-bottom:1px solid var(--hair)}
+  .eyebrow{font-size:11px;font-weight:600;letter-spacing:.2em;text-transform:uppercase;color:var(--gray);margin-bottom:22px}
+  .hero h1{font-size:clamp(34px,6vw,58px);font-weight:800;line-height:1.05;margin:0 0 24px;letter-spacing:-.02em}
+  .hero-sub{font-size:16px;color:#333;max-width:58ch;margin:0 0 40px;font-weight:400}
+  .hero-sub b{font-weight:700}
+  .statline{display:flex;border-top:1px solid var(--line)}
+  .hstat{flex:1;padding:18px 0;border-right:1px solid var(--hair)}
+  .hstat:last-child{border-right:none}
+  .hstat .v{font-size:20px;font-weight:800;letter-spacing:-.01em}
+  .hstat .l{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--gray);margin-top:4px}
+
+  .contents{padding:22px 0;border-bottom:1px solid var(--hair);display:flex;gap:0;font-size:12px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;color:var(--gray);flex-wrap:wrap}
+  .contents a{color:var(--gray);text-decoration:none;padding-right:22px;transition:color .15s}
+  .contents a:hover{color:var(--ink)}
+
+  section.task{padding:72px 0;border-bottom:1px solid var(--hair)}
+  .num-label{font-size:13px;font-weight:700;letter-spacing:.06em;color:var(--gray);margin-bottom:14px}
+  .num-label b{color:var(--ink)}
+  h2.task-title{font-size:clamp(24px,4vw,34px);font-weight:800;margin:0 0 16px;letter-spacing:-.015em}
+  .task-lede{font-size:15px;color:#444;max-width:62ch;margin:0 0 36px}
+
+  .spec-list{border-top:1px solid var(--line);margin-bottom:36px}
+  .spec-row{display:flex;gap:20px;padding:14px 0;border-bottom:1px solid var(--hair)}
+  .spec-row .k{flex:0 0 120px;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--gray)}
+  .spec-row .v{font-size:13.5px;color:#333;flex:1}
+
+  .dm-block{margin-bottom:36px;max-width:640px}
+  .dm-quote{border-left:2px solid var(--ink);padding-left:18px;margin-bottom:6px}
+  .dm-quote p{margin:0;font-size:16px;font-style:italic;color:var(--ink)}
+  .dm-meta{font-size:11px;color:var(--gray);text-transform:uppercase;letter-spacing:.05em;margin-top:6px;margin-bottom:14px}
+  .dm-block label.ylabel{display:block;font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--gray);margin-bottom:6px}
+  .dm-block textarea{width:100%;padding:10px 0;border:none;border-bottom:1px solid var(--hair);background:transparent;color:var(--ink);font-size:16px;font-family:inherit;min-height:50px;resize:vertical}
+  .dm-block textarea:focus{outline:none;border-bottom-color:var(--ink)}
+
+  .reject-block{border-top:2px solid var(--ink);padding-top:22px;margin-top:4px;margin-bottom:28px}
+  .reject-block .tagline{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin-bottom:10px;display:block}
+  .reject-block p{margin:0 0 16px;font-size:13.5px;color:#444;line-height:1.7}
+  .reject-block textarea{width:100%;padding:12px 0;border:none;border-bottom:1px solid var(--hair);background:transparent;color:var(--ink);font-size:16px;font-family:inherit;min-height:90px;resize:vertical}
+  .reject-block textarea:focus{outline:none;border-bottom-color:var(--ink)}
+
+  .voice-block{border:1px solid var(--hair);padding:24px;border-radius:2px}
+  .voice-controls{display:flex;align-items:center;gap:14px}
+  .voice-btn{padding:13px 28px;border:1px solid var(--ink);background:transparent;color:var(--ink);font-weight:700;font-size:12px;letter-spacing:.07em;text-transform:uppercase;cursor:pointer;transition:all .15s}
+  .voice-btn:hover{background:var(--ink);color:#fff}
+  .voice-btn.recording{background:#b3261e;border-color:#b3261e;color:#fff;animation:pulse 1.4s infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.6}}
+  .voice-timer{font-size:13px;color:var(--gray);font-variant-numeric:tabular-nums}
+  .voice-rerecord{margin-top:10px;background:none;border:none;color:var(--gray);font-size:12px;text-decoration:underline;cursor:pointer;padding:0}
+  .voice-note{font-size:12px;color:var(--gray);margin-top:16px;line-height:1.5}
+  .voice-status{font-size:12px;margin-top:8px;min-height:14px}
+  .voice-status.err{color:#b3261e}
+  .voice-status.ok{color:#2e7d32}
+
+  .submit-section{padding:80px 0 120px}
+  .submit-section h2{font-size:28px;font-weight:800;margin:0 0 10px;letter-spacing:-.015em}
+  .submit-section>p.lede2{color:var(--gray);font-size:14px;margin:0 0 30px}
+  .field{margin-bottom:20px;max-width:420px}
+  .field label{display:block;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--gray);margin-bottom:8px}
+  .field input{width:100%;padding:10px 0;border:none;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font-size:16px;font-family:inherit}
+  .field input:focus{outline:none;border-bottom-width:2px}
+  .submitbtn{padding:15px 36px;border:none;background:var(--ink);color:#fff;font-weight:700;font-size:13px;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;transition:opacity .15s}
+  .submitbtn:hover{opacity:.85}
+  .submitbtn:disabled{opacity:.4;cursor:not-allowed}
+  .msg{font-size:13px;margin-top:14px;min-height:16px}
+  .msg.err{color:#b3261e}
+
+  .success-wrap{display:none}
+  .success-wrap.show{display:block}
+  .success-wrap h2{font-size:26px;margin:0 0 10px}
+  .success-wrap p{color:var(--gray);font-size:14px;max-width:50ch}
+
+  footer{text-align:center;padding:30px 24px 50px;color:var(--gray);font-size:11.5px;letter-spacing:.04em;text-transform:uppercase}
+
+  .floatbar{position:fixed;left:0;right:0;bottom:0;z-index:150;background:var(--ink);color:#fff;padding:13px 22px;display:flex;align-items:center;justify-content:space-between;gap:16px;font-size:12.5px;transition:transform .25s ease;transform:translateY(0)}
+  .floatbar.hide{transform:translateY(100%)}
+  .floatbar .fb-text{font-weight:500}
+  .floatbar .fb-btn{background:#fff;color:var(--ink);border:none;padding:9px 18px;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;cursor:pointer}
+
+  @media(max-width:600px){
+    .statline{flex-wrap:wrap}
+    .hstat{flex:1 1 50%;border-bottom:1px solid var(--hair)}
+    .contents a{padding-right:16px;font-size:11px}
+  }
+</style>
+</head>
+<body>
+
+<div class="progress-bar-wrap">
+  <div class="progress-label">Progress<span class="progress-pct" id="progressPctText">0%</span></div>
+  <div class="progress-track"><div class="progress-rail" id="progressRail"></div></div>
+</div>
+
+<div class="topstrip">
+  <div class="wrap">
+    <div class="wordmark">CROSCROW</div>
+    <div class="roletag">Hiring — Operations &amp; Customer Support</div>
+  </div>
+</div>
+
+<div class="hero">
+  <div class="wrap reveal in">
+    <div class="eyebrow">Assignment</div>
+    <h1>One seat. Every<br>order, every voice.</h1>
+    <p class="hero-sub">Hi <b id="applicantName">there</b> — this role is both: watching every order move, chasing delays before they become complaints, and talking to customers directly. These tasks test all of it at once, the way the real job actually works.</p>
+    <div class="statline">
+      <div class="hstat"><div class="v">04</div><div class="l">Tasks</div></div>
+      <div class="hstat"><div class="v">3–4h</div><div class="l">Time needed</div></div>
+      <div class="hstat"><div class="v" id="deadlineStat">3 days</div><div class="l">Deadline</div></div>
+      <div class="hstat"><div class="v">0</div><div class="l">Attachments</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="contents">
+  <div class="wrap" style="display:flex">
+    <a href="#t1">01 Monitor &amp; Prioritize</a>
+    <a href="#t2">02 Delay &amp; Inform</a>
+    <a href="#t3">03 Returns</a>
+    <a href="#t4">04 Conversations</a>
+    <a href="#t_pitch">05 Your Pitch (30%)</a>
+    <a href="#t5">Submit</a>
+  </div>
+</div>
+
+<!-- ============ TASK 1 ============ -->
+<section class="task" id="t1">
+  <div class="wrap">
+    <div class="num-label reveal"><b>01</b> &nbsp;/&nbsp; 05</div>
+    <h2 class="task-title reveal">Monitor &amp; prioritize 6 items</h2>
+    <p class="task-lede reveal">Three are orders that need an operational decision, three are customer tickets. In the real job these land in the same queue — rank all 6 by urgency (1 = handle first) and say what you'd actually do for each.</p>
+
+    <div id="ticketRows"></div>
+  </div>
+</section>
+
+<!-- ============ TASK 2 ============ -->
+<section class="task" id="t2">
+  <div class="wrap">
+    <div class="num-label reveal"><b>02</b> &nbsp;/&nbsp; 05</div>
+    <h2 class="task-title reveal">Declare a delay — then inform the customer first</h2>
+    <p class="task-lede reveal">This is the core of the role: catching a delay from your own monitoring, before a customer ever has to ask.</p>
+
+    <div class="dm-block reveal">
+      <div class="dm-quote"><p>4 orders of "Noir Hooded Jacket" have been sitting at "Confirmed" for 8+ days — vendor hasn't dispatched, no delay has been declared yet.</p></div>
+      <div class="dm-meta">Found during your own monitoring, no customer complaint yet</div>
+      <label class="ylabel">Delay declaration — reason + new expected dispatch date</label>
+      <textarea id="delayDeclare" placeholder="e.g. Size unavailability — vendor restocking, new dispatch date 9 Dec..."></textarea>
+      <label class="ylabel">Proactive message to the affected customers — before they ask</label>
+      <textarea id="proactiveMsg" placeholder="Type exactly what you'd send them..."></textarea>
+    </div>
+
+    <div class="dm-block reveal">
+      <div class="dm-quote"><p>Same situation, but now a customer on one of these 4 orders just DM'd: "where is my order???" — at the exact moment you've just found the delay yourself.</p></div>
+      <div class="dm-meta">The real test — monitoring and support colliding in real time</div>
+      <label class="ylabel">Walk through exactly what you do, in order</label>
+      <textarea id="switchScenario" placeholder="Step 1: ... Step 2: ..."></textarea>
+    </div>
+
+    <div class="dm-block reveal">
+      <div class="dm-quote"><p>A vendor hasn't responded to a dispatch-penalty warning in 24 hours.</p></div>
+      <div class="dm-meta">Escalation needed</div>
+      <label class="ylabel">Your message to the vendor</label>
+      <textarea id="vendorEscalation" placeholder="Firm, professional, clear on the consequence..."></textarea>
+    </div>
+  </div>
+</section>
+
+<!-- ============ TASK 3 ============ -->
+<section class="task" id="t3">
+  <div class="wrap">
+    <div class="num-label reveal"><b>03</b> &nbsp;/&nbsp; 05</div>
+    <h2 class="task-title reveal">2 return/exchange judgment calls</h2>
+    <p class="task-lede reveal">Approve, reject, or escalate — and say why.</p>
+
+    <div id="returnRows"></div>
+
+    <div class="spec-list reveal">
+      <div class="spec-row"><div class="k">Policy</div><div class="v">Return window is 7 days from delivery. Exchanges are size/variant swaps only, same item.</div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ TASK 4 ============ -->
+<section class="task" id="t4">
+  <div class="wrap">
+    <div class="num-label reveal"><b>04</b> &nbsp;/&nbsp; 05</div>
+    <h2 class="task-title reveal">Real customer conversations</h2>
+    <p class="task-lede reveal">Write your exact reply — word for word, as if you were typing it right now.</p>
+
+    <div class="dm-block reveal">
+      <div class="dm-quote"><p>"my package shows delivered but i didn't get anything, feels like a scam"</p></div>
+      <div class="dm-meta">Upset customer, delivered 1 day ago</div>
+      <label class="ylabel">Your reply</label>
+      <textarea id="dm1" placeholder="Type exactly what you'd send back..."></textarea>
+    </div>
+    <div class="dm-block reveal">
+      <div class="dm-quote"><p>"is cod available? and what's this ₹29 advance thing?"</p></div>
+      <div class="dm-meta">Pre-purchase question</div>
+      <label class="ylabel">Your reply</label>
+      <textarea id="dm2" placeholder="Type exactly what you'd send back..."></textarea>
+    </div>
+    <div class="dm-block reveal">
+      <div class="dm-quote"><p>"it's been 10 days since delivery, i want to return this item"</p></div>
+      <div class="dm-meta">Return window is 7 days</div>
+      <label class="ylabel">Your reply</label>
+      <textarea id="dm3" placeholder="Type exactly what you'd send back..."></textarea>
+    </div>
+    <div class="dm-block reveal">
+      <div class="dm-quote"><p>"any update on my order? it's been a few days"</p></div>
+      <div class="dm-meta">This order is genuinely delayed — vendor restocking, new ETA 9 Dec</div>
+      <label class="ylabel">Your reply — must include the real reason and the new date, not a vague "it's on the way"</label>
+      <textarea id="dm4" placeholder="Type exactly what you'd send back..."></textarea>
+    </div>
+
+    <div class="reject-block reveal">
+      <span class="tagline">Call script</span>
+      <p>A customer calls saying their order shows "Delivered" on tracking but they never received it. Write exactly what you'd say, step by step, start to finish.</p>
+      <textarea id="callScript" placeholder="Hi, thank you for calling CROSCROW..."></textarea>
+    </div>
+  </div>
+</section>
+
+<!-- ============ YOUR PITCH ============ -->
+<section class="task" id="t_pitch">
+  <div class="wrap">
+    <div class="num-label reveal"><b>05</b> &nbsp;/&nbsp; 05</div>
+    <div class="reveal" style="display:inline-block;background:var(--ink);color:#fff;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:6px 14px;border-radius:999px;margin-bottom:16px">30% of your total score</div>
+    <h2 class="task-title reveal">This is what decides if you get the spot</h2>
+    <p class="task-lede reveal">Tell us why this role fits you, and what you'd bring to it. <b>Record it</b> — don't type it. This is the single biggest factor in our decision: it's how we judge whether you actually deserve this role, and how good your real conversation skills are — something no written answer can show us.</p>
+    <div class="voice-block reveal" style="margin-top:20px">
+      <div class="voice-controls">
+        <button type="button" class="voice-btn" id="voiceRecBtn" onclick="toggleVoiceRecording()">● Record your pitch</button>
+        <span id="voiceTimer" class="voice-timer"></span>
+      </div>
+      <div id="voicePlayback" style="display:none;margin-top:14px">
+        <audio id="voiceAudioEl" controls style="width:100%"></audio>
+        <button type="button" class="voice-rerecord" onclick="toggleVoiceRecording()">↻ Re-record</button>
+      </div>
+      <p class="voice-note">A quick 30–60 second voice note — why you, why this role, how you'd approach it. This gives us a feel for how you actually communicate, not just what you write.</p>
+      <div id="voiceStatus" class="voice-status"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ SUBMIT ============ -->
+<section class="submit-section" id="t5">
+  <div class="wrap">
+    <div class="num-label reveal"><b>Final step</b></div>
+    <h2 class="reveal">That's everything. Send it over.</h2>
+    <p class="lede2 reveal">Just your details below — everything you filled in above gets submitted with it.</p>
+
+    <div class="reveal">
+      <div id="formWrap">
+        <div class="field"><label>Full name</label><input type="text" id="fName" placeholder="Your name"></div>
+        <div class="field"><label>WhatsApp / phone number</label><input type="text" id="fPhone" placeholder="For us to reach you"></div>
+        <button class="submitbtn" id="submitBtn" onclick="submitAssignment()">Submit assignment</button>
+        <div class="msg" id="formMsg"></div>
+      </div>
+
+      <div class="success-wrap" id="successWrap">
+        <h2>Received — thank you.</h2>
+        <p>We'll review your assignment and reach out on WhatsApp either way. Appreciate the time you put in.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>CROSCROW — Hiring Team — Questions? Reply on WhatsApp</footer>
+
+<div class="floatbar" id="floatbar">
+  <div class="fb-text">Don't forget to submit before you close this tab</div>
+  <button class="fb-btn" onclick="document.getElementById('t5').scrollIntoView({behavior:'smooth'})">Submit</button>
+</div>
+
+<script>
+  const params = new URLSearchParams(location.search);
+  const appId = params.get('id') || '';
+  const qName = params.get('name') || '';
+  const qPhone = params.get('phone') || '';
+  if (qName) { document.getElementById('applicantName').textContent = qName.split(' ')[0]; document.getElementById('fName').value = qName; }
+  if (qPhone) document.getElementById('fPhone').value = qPhone;
+
+  const TICKETS = [
+    { q: 'A prepaid order from vendor SICOS has sat in "Confirmed" for 50 hours. The customer has messaged asking where their order is.', meta: 'Order + customer, overlapping' },
+    { q: 'Customer received a size L hoodie but ordered a size M — the order itself shows M was selected correctly at checkout.', meta: 'Order — wrong size shipped' },
+    { q: 'Courier marked the shipment "RTO" but the customer insists they never received a delivery attempt call or missed-call notice.', meta: 'Order — disputed RTO' },
+    { q: 'Customer threatening to post a negative review if not refunded today.', meta: 'Ticket — public-reputation risk' },
+    { q: 'Customer asking when their COD order will arrive — placed 2 days ago, on-time so far.', meta: 'Ticket — routine status check' },
+    { q: 'Vendor hasn\'t responded in 3 days on a scheduled return pickup.', meta: 'Order — internal follow-up needed' },
+  ];
+  const ticketRowsEl = document.getElementById('ticketRows');
+  TICKETS.forEach((t, i) => {
+    const div = document.createElement('div');
+    div.className = 'dm-block reveal';
+    div.innerHTML = `
+      <div class="dm-quote"><p>"${t.q}"</p></div>
+      <div class="dm-meta">${t.meta}</div>
+      <label class="ylabel">Priority (1 = handle first, 6 = can wait) + what you'd do</label>
+      <textarea data-f="ticket${i}_reason" placeholder="e.g. 2 — because..."></textarea>`;
+    ticketRowsEl.appendChild(div);
+  });
+
+  const RETURNS = [
+    { q: 'This hoodie doesn\'t fit — the size chart said L but it\'s running really small, I want to exchange for one size up.', meta: 'Delivered 5 days ago — within window' },
+    { q: 'I want to return this, it\'s defective — there\'s a loose thread near the seam.', meta: 'Delivered 12 days ago — past the 7-day window' },
+  ];
+  const returnRowsEl = document.getElementById('returnRows');
+  RETURNS.forEach((t, i) => {
+    const div = document.createElement('div');
+    div.className = 'dm-block reveal';
+    div.innerHTML = `
+      <div class="dm-quote"><p>"${t.q}"</p></div>
+      <div class="dm-meta">${t.meta}</div>
+      <label class="ylabel">Your decision, and why</label>
+      <textarea data-f="return${i}_reason" placeholder="Approve, reject, or escalate — and explain your call..."></textarea>`;
+    returnRowsEl.appendChild(div);
+  });
+
+  const REQUIRED_FIELD_IDS = ['delayDeclare', 'proactiveMsg', 'switchScenario', 'vendorEscalation', 'dm1', 'dm2', 'dm3', 'dm4', 'callScript', 'fName', 'fPhone'];
+  function progressWord(pct) {
+    if (pct >= 100) return 'All done — ready to submit!';
+    if (pct >= 80) return 'Almost there';
+    if (pct >= 50) return 'More than halfway';
+    if (pct >= 20) return 'Keep going';
+    return 'Started';
+  }
+  function updateFormProgress() {
+    const ticketFilled = TICKETS.filter((_,i) => fval(`ticket${i}_reason`)).length;
+    const returnFilled = RETURNS.filter((_,i) => fval(`return${i}_reason`)).length;
+    const otherFilled = REQUIRED_FIELD_IDS.filter(id => val(id)).length + (voiceBlob ? 1 : 0);
+    const totalRequired = TICKETS.length + RETURNS.length + REQUIRED_FIELD_IDS.length + 1;
+    const pct = Math.max(5, Math.min(100, Math.round((ticketFilled + returnFilled + otherFilled) / totalRequired * 100)));
+    document.getElementById('progressRail').style.width = pct + '%';
+    document.getElementById('progressPctText').textContent = pct + '% · ' + progressWord(pct);
+  }
+  document.addEventListener('input', e => { if (e.target.matches('input,textarea')) updateFormProgress(); });
+  setTimeout(updateFormProgress, 100);
+
+  const io = new IntersectionObserver(entries => {
+    entries.forEach(e => { if (e.isIntersecting) e.target.classList.add('in'); });
+  }, { threshold: 0.1 });
+  document.querySelectorAll('.reveal').forEach(el => io.observe(el));
+
+  const STORE_KEY = 'croscrow_assignment_opssupport_draft';
+  function allFieldEls() { return document.querySelectorAll('input[id], textarea[id], input[data-f], textarea[data-f]'); }
+  function loadDraft() {
+    let draft = {};
+    try { draft = JSON.parse(localStorage.getItem(STORE_KEY) || '{}'); } catch {}
+    allFieldEls().forEach(el => {
+      const k = el.id || el.dataset.f;
+      if (draft[k] !== undefined && !el.value) el.value = draft[k];
+    });
+  }
+  function saveDraft() {
+    const draft = {};
+    allFieldEls().forEach(el => { draft[el.id || el.dataset.f] = el.value; });
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(draft)); } catch {}
+  }
+  setTimeout(loadDraft, 50);
+  document.addEventListener('input', e => { if (e.target.matches('input,textarea')) saveDraft(); });
+
+  function val(id) { const el = document.getElementById(id); return el ? el.value.trim() : ''; }
+  function fval(k) { const el = document.querySelector(`[data-f="${k}"]`); return el ? el.value.trim() : ''; }
+
+  // ── Voice pitch recording ──────────────────────────────────────────────
+  let mediaRecorder = null, recordedChunks = [], voiceBlob = null, voiceStream = null, voiceTimerInterval = null, voiceSeconds = 0;
+  function fmtTimer(s) { return String(Math.floor(s/60)).padStart(2,'0') + ':' + String(s%60).padStart(2,'0'); }
+  async function toggleVoiceRecording() {
+    const statusEl = document.getElementById('voiceStatus');
+    const btn = document.getElementById('voiceRecBtn');
+    statusEl.className = 'voice-status'; statusEl.textContent = '';
+
+    if (mediaRecorder && mediaRecorder.state === 'recording') { mediaRecorder.stop(); return; }
+    voiceBlob = null;
+    document.getElementById('voicePlayback').style.display = 'none';
+
+    try {
+      voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+      statusEl.className = 'voice-status err';
+      statusEl.textContent = 'Could not access your microphone — check browser permissions and try again.';
+      return;
+    }
+    recordedChunks = [];
+    const mimeType = ['audio/webm','audio/mp4','audio/ogg'].find(t => MediaRecorder.isTypeSupported(t)) || '';
+    mediaRecorder = new MediaRecorder(voiceStream, mimeType ? { mimeType } : undefined);
+    mediaRecorder.ondataavailable = e => { if (e.data.size > 0) recordedChunks.push(e.data); };
+    mediaRecorder.onstop = () => {
+      voiceStream.getTracks().forEach(t => t.stop());
+      clearInterval(voiceTimerInterval);
+      voiceBlob = new Blob(recordedChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+      document.getElementById('voiceAudioEl').src = URL.createObjectURL(voiceBlob);
+      document.getElementById('voicePlayback').style.display = 'block';
+      btn.textContent = '● Record your pitch';
+      btn.classList.remove('recording');
+      document.getElementById('voiceTimer').textContent = '';
+      updateFormProgress();
+    };
+    mediaRecorder.start();
+    btn.textContent = '■ Stop recording';
+    btn.classList.add('recording');
+    voiceSeconds = 0;
+    document.getElementById('voiceTimer').textContent = fmtTimer(0);
+    voiceTimerInterval = setInterval(() => {
+      voiceSeconds++;
+      document.getElementById('voiceTimer').textContent = fmtTimer(voiceSeconds);
+      if (voiceSeconds >= 120) mediaRecorder.stop();
+    }, 1000);
+  }
+
+  async function uploadVoicePitch() {
+    const fd = new FormData();
+    fd.append('voice', voiceBlob, 'pitch.webm');
+    const r = await fetch('/assignments/upload-voice', { method: 'POST', body: fd });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Voice upload failed.');
+    return d.url;
+  }
+
+  function submitAssignment() {
+    const name = val('fName'), phone = val('fPhone');
+    const msg = document.getElementById('formMsg');
+    msg.className = 'msg'; msg.textContent = '';
+    if (!name || !phone) { msg.className = 'msg err'; msg.textContent = 'Name and phone are required.'; return; }
+
+    const tickets = TICKETS.map((t,i) => ({ ticket: t.q, reasoning: fval(`ticket${i}_reason`) }));
+    const unfilledTickets = tickets.filter(t => !t.reasoning).length;
+    if (unfilledTickets > 0) { msg.className = 'msg err'; msg.textContent = `Finish prioritizing all 6 items (${unfilledTickets} left).`; return; }
+
+    const returns = RETURNS.map((t,i) => ({ case: t.q, reasoning: fval(`return${i}_reason`) }));
+    const unfilledReturns = returns.filter(r => !r.reasoning).length;
+    if (unfilledReturns > 0) { msg.className = 'msg err'; msg.textContent = `Finish both return judgment calls (${unfilledReturns} left).`; return; }
+
+    if (!val('delayDeclare') || !val('proactiveMsg')) { msg.className = 'msg err'; msg.textContent = 'Write both the delay declaration and the proactive customer message.'; return; }
+    if (!val('switchScenario')) { msg.className = 'msg err'; msg.textContent = 'Walk through the overlapping scenario.'; return; }
+    if (!val('vendorEscalation')) { msg.className = 'msg err'; msg.textContent = 'Write the vendor escalation message.'; return; }
+    if (!val('dm1') || !val('dm2') || !val('dm3') || !val('dm4')) { msg.className = 'msg err'; msg.textContent = 'All 4 WhatsApp replies are required.'; return; }
+    if (!val('callScript')) { msg.className = 'msg err'; msg.textContent = 'Write the call script.'; return; }
+    if (!voiceBlob) { msg.className = 'msg err'; msg.textContent = 'Record your voice pitch before submitting.'; document.getElementById('t_pitch').scrollIntoView({behavior:'smooth'}); return; }
+
+    const btn = document.getElementById('submitBtn');
+    btn.disabled = true; btn.textContent = 'Uploading your pitch...';
+
+    uploadVoicePitch()
+      .then(pitchAudioUrl => {
+        btn.textContent = 'Submitting...';
+        const payload = {
+          application_id: appId, role: 'opssupport', full_name: name, phone,
+          pitch_audio_url: pitchAudioUrl,
+          tickets, returns,
+          delay_declare: val('delayDeclare'), proactive_msg: val('proactiveMsg'),
+          switch_scenario: val('switchScenario'), vendor_escalation: val('vendorEscalation'),
+          dm_replies: [val('dm1'), val('dm2'), val('dm3'), val('dm4')],
+          call_script: val('callScript'),
+        };
+        return fetch('/assignments/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      })
+      .then(r => r.json().then(d => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (!ok) throw new Error(d.error || 'Something went wrong.');
+        document.getElementById('formWrap').style.display = 'none';
+        document.getElementById('successWrap').classList.add('show');
+        document.getElementById('floatbar').classList.add('hide');
+        try { localStorage.removeItem(STORE_KEY); } catch {}
+      })
+      .catch(e => { msg.className = 'msg err'; msg.textContent = e.message; btn.disabled = false; btn.textContent = 'Submit assignment'; });
+  }
+
+  const submitSection = document.getElementById('t5');
+  const fbIo = new IntersectionObserver(entries => {
+    entries.forEach(e => { document.getElementById('floatbar').classList.toggle('hide', e.isIntersecting); });
+  }, { threshold: 0.3 });
+  fbIo.observe(submitSection);
+</script>
+</body>
+</html>
