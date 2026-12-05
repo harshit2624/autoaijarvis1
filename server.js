@@ -2627,7 +2627,9 @@ app.post("/webhooks/orders", (req, res) => {
               const _cloudTplAdv = { templateName: WA_TPL.ORDER_CONFIRMED_COD_ADVANCE, headerImageUrl: await confirmationHeaderImage(_enrichedAdv, WA_CLOUD_FALLBACK_IMAGE), bodyParams: [payload.name, _itemsListAdv, _addressLineAdv, _advAmtAdv.toFixed(0), Math.max(0, _totalAdv - _advAmtAdv).toFixed(0)], urlButtonParam: `${_orderSlugAdv}&contact=na` };
               await waSendToCustomer(_advPhone, _msgAdv, _cloudTplAdv).catch(e => console.error('WA advance-confirmed (create) error:', e.message));
               await mdb.collection('order_meta').updateOne({ shopify_id: sid }, { $set: { 'wa_notif_sent.confirmed_tag': new Date().toISOString() } });
-              waAdminAlert(`Advance received — ${payload.name} (₹${_advAmtAdv.toFixed(0)})`, 'order_ticket').catch(() => {});
+              // "Advance received" admin alert removed — COD is disabled
+              // site-wide, so this is no longer an event admin needs pinged
+              // on (every prepaid/advance order would fire it as noise). 2026-12-05.
               console.log(`📲 Advance confirmed card sent immediately for ${payload.name}`);
             } catch (e) { console.error('Advance confirmed-card send error:', e.message); }
           })();
@@ -2906,7 +2908,8 @@ app.post("/webhooks/orders", (req, res) => {
               if (_waConfirm) {
                 await waSendToCustomer(_confPhone, _waConfirm, _cloudTpl).catch(e => console.error('WA confirmed_tag error:', e.message));
                 await mdb.collection('order_meta').updateOne({ shopify_id: sid }, { $set: { [`wa_notif_sent.${_dedupKey}`]: new Date().toISOString() } });
-                if (_advAmtForAlert != null) waAdminAlert(`Advance received — ${payload.name} (₹${_advAmtForAlert.toFixed(0)})`, 'order_ticket').catch(() => {});
+                // "Advance received" admin alert removed — COD disabled
+                // site-wide, no longer a useful admin ping. 2026-12-05.
                 console.log(`✅ WA confirmed_tag sent for ${payload.name} (${_dedupKey})`);
               }
               waLogNotifTrigger({
@@ -19778,7 +19781,8 @@ async function recordOrderConfirmationPayment({ shopify_order_id, razorpay_payme
             const _trackUrl14 = `${SERVER_URL}/o/${orderSlug14}`;
             const waMsg = `${_Fp}\n▪ C R O S C R O W ▪\n█████░░░░░░░░░ 35%\nCONFIRMED ─ ADVANCE RECEIVED\n────────────────\nORDER  ${orderName}\n\nADV    ₹${CONFIRM_FEE} received\nCOD    ₹${remaining.toFixed(0)} at delivery\n\nSTATE  Confirmed and moving. Packing starts now.\n\nTRACK  ${_trackUrl14}\n────────────────\nDISPATCH UPDATE COMING SOON\n${_Fp}`;
             await waSendToCustomer(customerPhone, waMsg, { templateName: WA_TPL.ORDER_CONFIRMED_COD_ADVANCE, headerImageUrl: confImage14, bodyParams: [orderName, itemsList14, addressLine14, String(CONFIRM_FEE), remaining.toFixed(0)], urlButtonParam: `${orderSlug14}&contact=na` });
-            waAdminAlert(`Advance received — ${orderName} (₹${CONFIRM_FEE})`, 'order_ticket').catch(() => {});
+            // "Advance received" admin alert removed — COD disabled
+            // site-wide, no longer a useful admin ping. 2026-12-05.
           }
         }
       }
