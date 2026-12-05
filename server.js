@@ -754,13 +754,17 @@ const DELAY_REASON_CODES = {
   other:            'an internal production delay',
 };
 
-async function resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id }) {
+async function resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id, product_ids }) {
   if (scope === 'single' || scope === 'bulk') {
     return [...new Set((order_ids || []).map(String))];
   }
-  if (scope === 'product') {
+  // 'products' (plural) — select-all-at-once across several flagged
+  // products in one declaration, same vendor. 'product' (singular) kept for
+  // back-compat with the single-product prefill flow.
+  if (scope === 'product' || scope === 'products') {
+    const ids = scope === 'products' ? (product_ids || []).map(Number) : [Number(product_id)];
     const metas = await mdb.collection('order_meta').find(
-      { items: { $elemMatch: { vendor: vendor_name, product_id: Number(product_id) } } },
+      { items: { $elemMatch: { vendor: vendor_name, product_id: { $in: ids } } } },
       { projection: { shopify_id: 1, _id: 0 } }
     ).toArray();
     const candidateIds = metas.map(m => m.shopify_id);
@@ -779,10 +783,11 @@ async function resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id 
 // wired), keeps OVS in sync, notifies each affected customer once via the
 // approved WA template, records one vendor_delays summary doc, and alerts
 // admin. Shared by both the admin and vendor declare endpoints.
-async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, reason_code, eta_date, created_by }) {
+async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, product_ids, reason_code, eta_date, created_by }) {
   const reasonLabel = DELAY_REASON_CODES[reason_code] || DELAY_REASON_CODES.other;
-  const shopifyIds = await resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id });
+  const shopifyIds = await resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id, product_ids });
   if (!shopifyIds.length) return { ok: false, error: 'No matching pending orders found for that selection.' };
+  const productIdSet = scope === 'products' ? new Set((product_ids || []).map(Number)) : (scope === 'product' ? new Set([Number(product_id)]) : null);
 
   // AIR-shipping makeup window: dispatch ETA + 2 days (pickup/transit) to
   // ETA + 7 days (outer bound for a slower destination) — matches the
@@ -805,7 +810,7 @@ async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id
     // the order (usually one). Included in the customer message AND the
     // delay_remarks reason (so the public tracking page banner shows it
     // too), not just a generic reason label.
-    const matchingItems = (meta?.items || []).filter(i => i.vendor === vendor_name && (scope !== 'product' || i.product_id === Number(product_id)));
+    const matchingItems = (meta?.items || []).filter(i => i.vendor === vendor_name && (!productIdSet || productIdSet.has(i.product_id)));
     const productLine = matchingItems
       .map(i => i.variant_title && i.variant_title !== 'Default Title' ? `${i.title} (${i.variant_title})` : i.title)
       .filter(Boolean)
@@ -844,7 +849,8 @@ async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id
 
   const productSummary = [...productLinesSeen].join(', ');
   const declDoc = {
-    vendor_name, scope, product_id: product_id ? Number(product_id) : null, product_summary: productSummary,
+    vendor_name, scope, product_id: product_id ? Number(product_id) : null,
+    product_ids: product_ids ? product_ids.map(Number) : null, product_summary: productSummary,
     order_ids: shopifyIds, reason_code, reason_label: reasonLabel, eta_date,
     delivery_start: deliveryStart, delivery_end: deliveryEnd,
     created_by: created_by || 'vendor', created_at: now, resolved_at: null,
@@ -1048,19 +1054,19 @@ function missingDelayFields(fields) {
 }
 
 app.post("/admin/delays/declare", requirePermission('orders'), async (req, res) => {
-  const { vendor_name, scope, order_ids, product_id, reason_code, eta_date } = req.body || {};
+  const { vendor_name, scope, order_ids, product_id, product_ids, reason_code, eta_date } = req.body || {};
   const missing = missingDelayFields({ vendor_name, scope, reason_code, eta_date });
   if (missing.length) return res.status(400).json({ error: `Missing required field(s): ${missing.join(', ')}.`, missing });
-  const result = await applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, reason_code, eta_date, created_by: req.staffUsername || 'admin' });
+  const result = await applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, product_ids, reason_code, eta_date, created_by: req.staffUsername || 'admin' });
   if (!result.ok) return res.status(400).json({ error: result.error });
   res.json({ success: true, ...result });
 });
 
 app.post("/vendor/delays/declare", vendorAuth, async (req, res) => {
-  const { scope, order_ids, product_id, reason_code, eta_date } = req.body || {};
+  const { scope, order_ids, product_id, product_ids, reason_code, eta_date } = req.body || {};
   const missingV = missingDelayFields({ scope, reason_code, eta_date });
   if (missingV.length) return res.status(400).json({ error: `Missing required field(s): ${missingV.join(', ')}.`, missing: missingV });
-  const result = await applyDelayDeclaration({ vendor_name: req.vendor, scope, order_ids, product_id, reason_code, eta_date, created_by: 'vendor' });
+  const result = await applyDelayDeclaration({ vendor_name: req.vendor, scope, order_ids, product_id, product_ids, reason_code, eta_date, created_by: 'vendor' });
   if (!result.ok) return res.status(400).json({ error: result.error });
   res.json({ success: true, ...result });
 });

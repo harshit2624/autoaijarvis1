@@ -4182,6 +4182,7 @@
     const [msg, setMsg] = useState(null);
     const [busy, setBusy] = useState(false);
     const [form, setForm] = useState({ scope: 'single', order_ids: '', product_id: '', product_title: '', reason_code: '', eta_date: '' });
+    const [selected, setSelected] = useState(() => new Set());
 
     const load = () => {
       setLoading(true);
@@ -4202,21 +4203,35 @@
     };
     const quickEtaDate = (daysFromNow) => new Date(Date.now() + daysFromNow*86400000).toISOString().slice(0,10);
 
+    const flagKey = g => `${g.vendor_name}::${g.product_id}`;
+    const toggleSelect = g => setSelected(s => { const n = new Set(s); const k = flagKey(g); n.has(k) ? n.delete(k) : n.add(k); return n; });
+    const toggleSelectAll = () => setSelected(s => s.size === flagged.length ? new Set() : new Set(flagged.map(flagKey)));
+    const declareSelected = () => {
+      const picked = flagged.filter(g => selected.has(flagKey(g)));
+      if (!picked.length) return;
+      setForm(f => ({ ...f, scope: 'products', product_id: '', product_title: picked.map(g => g.product_title).join(', '), product_ids: picked.map(g => g.product_id), order_ids: '' }));
+      setTimeout(() => document.getElementById('declareDelayFormVendor')?.scrollIntoView({ behavior:'smooth', block:'start' }), 50);
+    };
+
     const submit = async () => {
       if (!form.reason_code || !form.eta_date) { setMsg({type:'error',text:'Pick a reason and an expected dispatch date.'}); return; }
-      if (form.scope !== 'product' && !form.order_ids.trim()) { setMsg({type:'error',text:'Enter at least one order number.'}); return; }
+      if (!['product','products'].includes(form.scope) && !form.order_ids.trim()) { setMsg({type:'error',text:'Enter at least one order number.'}); return; }
       if (form.scope === 'product' && !form.product_id) { setMsg({type:'error',text:'Pick a flagged product above, or switch scope.'}); return; }
+      if (form.scope === 'products' && !(form.product_ids||[]).length) { setMsg({type:'error',text:'Select at least one flagged product above, or switch scope.'}); return; }
       setBusy(true); setMsg(null);
       try {
         const body = {
           scope: form.scope, reason_code: form.reason_code, eta_date: form.eta_date,
-          ...(form.scope === 'product' ? { product_id: form.product_id } : { order_ids: form.order_ids.split(',').map(s=>s.trim()).filter(Boolean) }),
+          ...(form.scope === 'product' ? { product_id: form.product_id }
+            : form.scope === 'products' ? { product_ids: form.product_ids }
+            : { order_ids: form.order_ids.split(',').map(s=>s.trim()).filter(Boolean) }),
         };
         const r = await fetch(`${API}/vendor/delays/declare`, { method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify(body) });
         const d = await r.json();
         if (!r.ok) throw new Error(d.error || 'Failed');
         setMsg({type:'success', text:`Delay logged — ${d.orders_affected_count} order${d.orders_affected_count!==1?'s':''} covered, ${d.customers_notified} customer${d.customers_notified!==1?'s':''} notified. Penalties paused until ${form.eta_date}.`});
         setForm({ scope: 'single', order_ids: '', product_id: '', product_title: '', reason_code: '', eta_date: '' });
+        setSelected(new Set());
         load();
       } catch(e) { setMsg({type:'error', text:e.message}); }
       setBusy(false);
@@ -4243,13 +4258,22 @@
         {flagged.length > 0 && (
           <div style={{marginBottom:24,background:'var(--bg-card)',border:'1px solid var(--border-hi)',borderRadius:14,overflow:'hidden'}}>
             <div style={{padding:'14px 18px',display:'flex',alignItems:'center',gap:10,borderBottom:'1px solid var(--border)'}}>
+              <input type="checkbox" checked={flagged.length>0 && selected.size===flagged.length} onChange={toggleSelectAll} style={{width:15,height:15,accentColor:'var(--green)',cursor:'pointer'}}/>
               <span style={{fontSize:16}}>⏳</span>
               <span style={{fontWeight:700,fontSize:13.5}}>Needs attention</span>
               <span style={{marginLeft:'auto',fontSize:11,color:'var(--text-muted)',fontWeight:600}}>{flagged.length} pending 4+ days</span>
             </div>
+            {selected.size > 0 && (
+              <div style={{padding:'10px 18px',background:'var(--green-dim)',display:'flex',alignItems:'center',gap:10,flexWrap:'wrap'}}>
+                <span style={{fontSize:12.5,fontWeight:600,color:'var(--green)'}}>{selected.size} product{selected.size!==1?'s':''} selected</span>
+                <button className="btn btn-green btn-sm" style={{fontWeight:600}} onClick={declareSelected}>Declare delay for selected</button>
+                <button onClick={()=>setSelected(new Set())} style={{background:'none',border:'none',color:'var(--text-muted)',cursor:'pointer',fontSize:11.5,fontWeight:600}}>Clear</button>
+              </div>
+            )}
             {flagged.map(g => (
-              <div key={`${g.vendor_name}::${g.product_id}`} style={{padding:'14px 18px',borderTop:'1px solid var(--border)',display:'flex',justifyContent:'space-between',alignItems:'center',gap:14,flexWrap:'wrap'}}>
+              <div key={flagKey(g)} style={{padding:'14px 18px',borderTop:'1px solid var(--border)',display:'flex',justifyContent:'space-between',alignItems:'center',gap:14,flexWrap:'wrap'}}>
                 <div style={{display:'flex',alignItems:'center',gap:12,minWidth:0}}>
+                  <input type="checkbox" checked={selected.has(flagKey(g))} onChange={()=>toggleSelect(g)} style={{flex:'none',width:15,height:15,accentColor:'var(--green)',cursor:'pointer'}}/>
                   <span style={{flex:'none',padding:'4px 9px',borderRadius:999,fontSize:11,fontWeight:700,color:dayColor(g.oldest_days),background:dayBg(g.oldest_days)}}>{g.oldest_days}d+</span>
                   <div style={{minWidth:0}}>
                     <div style={{fontSize:13.5,fontWeight:600,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{g.product_title}</div>
@@ -4266,9 +4290,9 @@
           <div style={{fontWeight:700,fontSize:14.5,marginBottom:4}}>Declare a delay</div>
           <div style={{fontSize:11.5,color:'var(--text-muted)',marginBottom:16}}>Who does this cover?</div>
 
-          <div style={{display:'inline-flex',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:10,padding:3,marginBottom:14}}>
-            {['single','bulk','product'].map(s => (
-              <button key={s} onClick={()=>setForm(f=>({...f,scope:s}))} style={{textTransform:'capitalize',border:'none',borderRadius:8,padding:'6px 16px',fontSize:12.5,fontWeight:600,cursor:'pointer',background:form.scope===s?'var(--green)':'transparent',color:form.scope===s?'var(--on-green)':'var(--text-muted)',transition:'all .15s'}}>{s}</button>
+          <div style={{display:'inline-flex',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:10,padding:3,marginBottom:14,flexWrap:'wrap'}}>
+            {['single','bulk','product','products'].map(s => (
+              <button key={s} onClick={()=>setForm(f=>({...f,scope:s}))} style={{textTransform:'capitalize',border:'none',borderRadius:8,padding:'6px 16px',fontSize:12.5,fontWeight:600,cursor:'pointer',background:form.scope===s?'var(--green)':'transparent',color:form.scope===s?'var(--on-green)':'var(--text-muted)',transition:'all .15s'}}>{s==='products'?'Multiple products':s}</button>
             ))}
           </div>
 
@@ -4277,6 +4301,12 @@
               {form.product_id
                 ? <>Covering <b>{form.product_title || form.product_id}</b> <button onClick={()=>setForm(f=>({...f,product_id:'',product_title:''}))} style={{marginLeft:8,background:'none',border:'none',color:'var(--red)',cursor:'pointer',fontSize:11.5,fontWeight:600}}>Clear</button></>
                 : <span style={{color:'var(--text-muted)'}}>Pick a flagged product above, or switch scope.</span>}
+            </div>
+          ) : form.scope === 'products' ? (
+            <div style={{fontSize:13,marginBottom:16,padding:'10px 14px',background:'var(--bg-card2)',borderRadius:10,border:'1px solid var(--border)'}}>
+              {(form.product_ids||[]).length
+                ? <>Covering <b>{(form.product_ids||[]).length} products</b>: {form.product_title} <button onClick={()=>setForm(f=>({...f,product_ids:[],product_title:''}))} style={{marginLeft:8,background:'none',border:'none',color:'var(--red)',cursor:'pointer',fontSize:11.5,fontWeight:600}}>Clear</button></>
+                : <span style={{color:'var(--text-muted)'}}>Check 2+ flagged products above using the checkboxes, then "Declare delay for selected".</span>}
             </div>
           ) : (
             <input placeholder={form.scope==='single' ? 'Order number, e.g. 3912' : 'Order numbers, comma-separated, e.g. 3912, 3918, 3920'} value={form.order_ids} onChange={e=>setForm(f=>({...f,order_ids:e.target.value}))} style={{width:'100%',padding:'11px 13px',borderRadius:10,border:'1px solid var(--border)',background:'var(--bg-card2)',marginBottom:16,fontSize:13.5,color:'var(--text)'}}/>

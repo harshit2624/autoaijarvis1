@@ -7055,6 +7055,7 @@
     const [busy, setBusy] = useState(false);
     const [form, setForm] = useState({ vendor_name: '', scope: 'single', order_ids: '', product_id: '', product_title: '', reason_code: '', eta_date: '' });
     const [expandedKey, setExpandedKey] = useState(null);
+    const [selected, setSelected] = useState(() => new Set());
     const [orderActionBusy, setOrderActionBusy] = useState(null);
 
     const QUICK_ACTIONS = [
@@ -7098,22 +7099,50 @@
     };
     const quickEtaDate = (daysFromNow) => new Date(Date.now() + daysFromNow*86400000).toISOString().slice(0,10);
 
+    // Multi-select is constrained to one vendor at a time — the backend
+    // declare call takes a single vendor_name, so mixing vendors in one
+    // submission isn't possible. First checkbox picked "locks" the vendor;
+    // rows from other vendors stay visible but disabled until cleared.
+    const flagKey = g => `${g.vendor_name}::${g.product_id}`;
+    const selectedVendor = (() => {
+      const first = flagged.find(g => selected.has(flagKey(g)));
+      return first?.vendor_name || null;
+    })();
+    const toggleSelect = g => setSelected(s => { const n = new Set(s); const k = flagKey(g); n.has(k) ? n.delete(k) : n.add(k); return n; });
+    const toggleSelectAllForVendor = (vendorName) => {
+      const vendorKeys = flagged.filter(g => g.vendor_name === vendorName).map(flagKey);
+      setSelected(s => {
+        const allSelected = vendorKeys.every(k => s.has(k));
+        return allSelected ? new Set() : new Set(vendorKeys);
+      });
+    };
+    const declareSelected = () => {
+      const picked = flagged.filter(g => selected.has(flagKey(g)));
+      if (!picked.length) return;
+      setForm(f => ({ ...f, vendor_name: picked[0].vendor_name, scope: 'products', product_id: '', product_title: picked.map(g => g.product_title).join(', '), product_ids: picked.map(g => g.product_id), order_ids: '' }));
+      setTimeout(() => document.getElementById('declareDelayForm')?.scrollIntoView({ behavior:'smooth', block:'start' }), 50);
+    };
+
     const submit = async () => {
       if (!form.vendor_name.trim()) { setMsg({type:'error',text:'Vendor name is required.'}); return; }
       if (!form.reason_code || !form.eta_date) { setMsg({type:'error',text:'Pick a reason and an expected dispatch date.'}); return; }
-      if (form.scope !== 'product' && !form.order_ids.trim()) { setMsg({type:'error',text:'Enter at least one order number.'}); return; }
+      if (!['product','products'].includes(form.scope) && !form.order_ids.trim()) { setMsg({type:'error',text:'Enter at least one order number.'}); return; }
       if (form.scope === 'product' && !form.product_id) { setMsg({type:'error',text:'Pick a flagged product above, or switch scope.'}); return; }
+      if (form.scope === 'products' && !(form.product_ids||[]).length) { setMsg({type:'error',text:'Select at least one flagged product above, or switch scope.'}); return; }
       setBusy(true); setMsg(null);
       try {
         const body = {
           vendor_name: form.vendor_name.trim(), scope: form.scope, reason_code: form.reason_code, eta_date: form.eta_date,
-          ...(form.scope === 'product' ? { product_id: form.product_id } : { order_ids: form.order_ids.split(',').map(s=>s.trim()).filter(Boolean) }),
+          ...(form.scope === 'product' ? { product_id: form.product_id }
+            : form.scope === 'products' ? { product_ids: form.product_ids }
+            : { order_ids: form.order_ids.split(',').map(s=>s.trim()).filter(Boolean) }),
         };
         const r = await fetch(`${API}/admin/delays/declare`, { method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify(body) });
         const d = await r.json();
         if (!r.ok) throw new Error(d.error || 'Failed');
         setMsg({type:'success', text:`Delay logged — ${d.orders_affected_count} order${d.orders_affected_count!==1?'s':''} covered, ${d.customers_notified} customer${d.customers_notified!==1?'s':''} notified. Penalties paused until ${form.eta_date}.`});
         setForm({ vendor_name: '', scope: 'single', order_ids: '', product_id: '', product_title: '', reason_code: '', eta_date: '' });
+        setSelected(new Set());
         load();
       } catch(e) { setMsg({type:'error', text:e.message}); }
       setBusy(false);
@@ -7144,18 +7173,29 @@
               <span style={{fontWeight:700,fontSize:13.5}}>Needs attention</span>
               <span style={{marginLeft:'auto',fontSize:11,color:'var(--text-muted)',fontWeight:600}}>{flagged.length} vendor+product combo{flagged.length!==1?'s':''} pending 4+ days</span>
             </div>
+            {selected.size > 0 && (
+              <div style={{padding:'10px 18px',background:'var(--indigo-dim)',display:'flex',alignItems:'center',gap:10,flexWrap:'wrap'}}>
+                <span style={{fontSize:12.5,fontWeight:600,color:'var(--indigo)'}}>{selected.size} product{selected.size!==1?'s':''} selected ({selectedVendor})</span>
+                <button className="btn btn-indigo btn-sm" style={{fontWeight:600}} onClick={declareSelected}>Declare delay for selected</button>
+                <button onClick={()=>setSelected(new Set())} style={{background:'none',border:'none',color:'var(--text-muted)',cursor:'pointer',fontSize:11.5,fontWeight:600}}>Clear</button>
+              </div>
+            )}
             {flagged.map(g => {
-              const key = `${g.vendor_name}::${g.product_id}`;
+              const key = flagKey(g);
               const isOpen = expandedKey === key;
+              const disabledByVendorLock = selectedVendor && g.vendor_name !== selectedVendor;
               return (
-                <div key={key} style={{borderTop:'1px solid var(--border)'}}>
+                <div key={key} style={{borderTop:'1px solid var(--border)',opacity:disabledByVendorLock?0.45:1}}>
                   <div style={{padding:'14px 18px',display:'flex',justifyContent:'space-between',alignItems:'center',gap:14,flexWrap:'wrap'}}>
-                    <div style={{display:'flex',alignItems:'center',gap:12,minWidth:0,cursor:'pointer'}} onClick={()=>setExpandedKey(isOpen?null:key)}>
-                      <span style={{flex:'none',fontSize:11,color:'var(--text-muted)',width:12}}>{isOpen?'▾':'▸'}</span>
-                      <span style={{flex:'none',padding:'4px 9px',borderRadius:999,fontSize:11,fontWeight:700,color:dayColor(g.oldest_days),background:dayBg(g.oldest_days)}}>{g.oldest_days}d+</span>
-                      <div style={{minWidth:0}}>
-                        <div style={{fontSize:13.5,fontWeight:600,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{g.product_title}</div>
-                        <div style={{fontSize:11.5,color:'var(--text-muted)',marginTop:2}}>{g.vendor_name} · {g.order_count} order{g.order_count!==1?'s':''}</div>
+                    <div style={{display:'flex',alignItems:'center',gap:12,minWidth:0}}>
+                      <input type="checkbox" checked={selected.has(key)} disabled={disabledByVendorLock} onChange={()=>toggleSelect(g)} style={{flex:'none',width:15,height:15,accentColor:'var(--indigo)',cursor:disabledByVendorLock?'not-allowed':'pointer'}}/>
+                      <div style={{display:'flex',alignItems:'center',gap:12,minWidth:0,cursor:'pointer'}} onClick={()=>setExpandedKey(isOpen?null:key)}>
+                        <span style={{flex:'none',fontSize:11,color:'var(--text-muted)',width:12}}>{isOpen?'▾':'▸'}</span>
+                        <span style={{flex:'none',padding:'4px 9px',borderRadius:999,fontSize:11,fontWeight:700,color:dayColor(g.oldest_days),background:dayBg(g.oldest_days)}}>{g.oldest_days}d+</span>
+                        <div style={{minWidth:0}}>
+                          <div style={{fontSize:13.5,fontWeight:600,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{g.product_title}</div>
+                          <div style={{fontSize:11.5,color:'var(--text-muted)',marginTop:2}}>{g.vendor_name} · {g.order_count} order{g.order_count!==1?'s':''}</div>
+                        </div>
                       </div>
                     </div>
                     <button className="btn btn-indigo btn-sm" style={{flex:'none',fontWeight:600}} onClick={()=>prefillFromFlag(g)}>Declare delay</button>
@@ -7187,9 +7227,9 @@
           <input placeholder="Vendor name" value={form.vendor_name} onChange={e=>setForm(f=>({...f,vendor_name:e.target.value}))} style={{width:'100%',padding:'11px 13px',borderRadius:10,border:'1px solid var(--border)',background:'var(--bg-card2)',marginBottom:14,fontSize:13.5,color:'var(--text)'}}/>
 
           <div style={{fontSize:11.5,color:'var(--text-muted)',fontWeight:600,marginBottom:8,letterSpacing:'.02em',textTransform:'uppercase'}}>Scope</div>
-          <div style={{display:'inline-flex',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:10,padding:3,marginBottom:14}}>
-            {['single','bulk','product'].map(s => (
-              <button key={s} onClick={()=>setForm(f=>({...f,scope:s}))} style={{textTransform:'capitalize',border:'none',borderRadius:8,padding:'6px 16px',fontSize:12.5,fontWeight:600,cursor:'pointer',background:form.scope===s?'var(--indigo)':'transparent',color:form.scope===s?'#fff':'var(--text-muted)',transition:'all .15s'}}>{s}</button>
+          <div style={{display:'inline-flex',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:10,padding:3,marginBottom:14,flexWrap:'wrap'}}>
+            {['single','bulk','product','products'].map(s => (
+              <button key={s} onClick={()=>setForm(f=>({...f,scope:s}))} style={{textTransform:'capitalize',border:'none',borderRadius:8,padding:'6px 16px',fontSize:12.5,fontWeight:600,cursor:'pointer',background:form.scope===s?'var(--indigo)':'transparent',color:form.scope===s?'#fff':'var(--text-muted)',transition:'all .15s'}}>{s==='products'?'Multiple products':s}</button>
             ))}
           </div>
 
@@ -7198,6 +7238,12 @@
               {form.product_id
                 ? <>Covering <b>{form.product_title || form.product_id}</b> <button onClick={()=>setForm(f=>({...f,product_id:'',product_title:''}))} style={{marginLeft:8,background:'none',border:'none',color:'var(--red)',cursor:'pointer',fontSize:11.5,fontWeight:600}}>Clear</button></>
                 : <span style={{color:'var(--text-muted)'}}>Pick a flagged product above, or switch scope.</span>}
+            </div>
+          ) : form.scope === 'products' ? (
+            <div style={{fontSize:13,marginBottom:16,padding:'10px 14px',background:'var(--bg-card2)',borderRadius:10,border:'1px solid var(--border)'}}>
+              {(form.product_ids||[]).length
+                ? <>Covering <b>{(form.product_ids||[]).length} products</b> ({form.vendor_name}): {form.product_title} <button onClick={()=>setForm(f=>({...f,product_ids:[],product_title:''}))} style={{marginLeft:8,background:'none',border:'none',color:'var(--red)',cursor:'pointer',fontSize:11.5,fontWeight:600}}>Clear</button></>
+                : <span style={{color:'var(--text-muted)'}}>Check 2+ flagged products above (same vendor), then "Declare delay for selected".</span>}
             </div>
           ) : (
             <input placeholder={form.scope==='single' ? 'Order number, e.g. 3912' : 'Order numbers, comma-separated, e.g. 3912, 3918, 3920'} value={form.order_ids} onChange={e=>setForm(f=>({...f,order_ids:e.target.value}))} style={{width:'100%',padding:'11px 13px',borderRadius:10,border:'1px solid var(--border)',background:'var(--bg-card2)',marginBottom:16,fontSize:13.5,color:'var(--text)'}}/>
