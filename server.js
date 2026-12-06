@@ -25352,7 +25352,10 @@ app.get("/order/lookup", async (req, res) => {
       shipping_state: order.shipping_address?.province || order.billing_address?.province || '',
       // Full order-summary breakdown (subtotal/discount/shipping/tax/total)
       // and delivery address — shown on the track page below the item list.
-      subtotal: order.subtotal_price || null,
+      // Computed from line items (price × qty), not order.subtotal_price —
+      // Shopify's REST subtotal_price is already POST-discount, confirmed
+      // live on #4615 (showed 1972 instead of the true pre-discount 2376). 2026-12-06.
+      subtotal: confirmItems.reduce((s, i) => s + parseFloat(i.price || 0) * (i.quantity || 1), 0).toFixed(2),
       total_discounts: order.total_discounts || '0.00',
       discount_codes: (order.discount_codes || []).map(dc => ({ code: dc.code, amount: dc.amount })),
       total_shipping: (order.shipping_lines || []).reduce((s, l) => s + parseFloat(l.price || 0), 0).toFixed(2),
@@ -25775,12 +25778,18 @@ async function buildOrderPayload(order) {
   // reads subtotal/total/total_discounts/total_shipping/total_tax/
   // advance_paid/is_prepaid/payment_gateway_names/discount_codes, none of
   // which this function ever actually returned, so the whole summary card
-  // silently rendered as zeros/blank. subtotal_price on a Shopify order is
-  // already post-line-item-discount (the customer-facing "subtotal" shown
-  // at checkout) — total_discounts is shown as its own separate line, same
-  // as Shopify's own order page, not subtracted twice. 2026-12-06.
+  // silently rendered as zeros/blank. 2026-12-06.
+  //
+  // Subtotal is computed from the line items directly (price × qty), NOT
+  // order.subtotal_price — confirmed live on #4615 that Shopify's REST API
+  // subtotal_price is already POST-discount (₹1972), while Shopify's own
+  // admin UI (and what a customer expects next to a separate "Discount"
+  // line) shows the PRE-discount sum (₹2376). Using subtotal_price directly
+  // double-counted the discount (shown once in the subtotal, then again as
+  // its own line).
   const isPrepaidOrder = order.financial_status === 'paid';
   const advancePaidTotal = parseFloat(meta.advance_paid || 0);
+  const computedSubtotal = items.reduce((s, i) => s + parseFloat(i.price || 0) * (i.qty || 1), 0);
 
   return {
     shopify_order_id: order.id, order_name: order.name, customer_name: customerName,
@@ -25797,7 +25806,11 @@ async function buildOrderPayload(order) {
     delivery_status: meta.delivery_status || '',
     delivery_status_updated_at: meta.delivery_status_updated_at || '',
     tracking_history: meta.tracking_history || [],
-    subtotal: order.subtotal_price || '0.00',
+    // Computed from line items (price × qty), not order.subtotal_price —
+    // confirmed live on #4615 that Shopify's REST subtotal_price is already
+    // POST-discount; the pre-discount sum is what should show next to the
+    // separate Discount line. 2026-12-06.
+    subtotal: computedSubtotal.toFixed(2),
     total: order.total_price || '0.00',
     total_discounts: order.total_discounts || '0.00',
     // order.shipping_charge is the flat field the DB-first snapshot path
