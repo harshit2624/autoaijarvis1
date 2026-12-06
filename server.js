@@ -2669,6 +2669,15 @@ app.post("/webhooks/orders", (req, res) => {
         }
 
         if (payload.email) {
+          // Subject previously always said "Please Confirm on WhatsApp"
+          // regardless of payment status — wrong for a prepaid/advance order
+          // that's already confirmed the instant it was placed (nothing left
+          // to confirm; confirmed live: order #4615, paid in full online via
+          // GoKwik UPI, still got a 'please confirm' subject). Only the raw
+          // COD case genuinely needs a confirm/cancel ask. 2026-12-06.
+          const emailSubject = (isPrepaid || isPartiallyPaid)
+            ? `Order Received — ${payload.name}`
+            : `Your Order ${payload.name} — Please Confirm on WhatsApp`;
           // Delay 3 minutes so the WhatsApp confirmation message reaches customer first
           setTimeout(async () => {
             try {
@@ -2676,7 +2685,7 @@ app.post("/webhooks/orders", (req, res) => {
               const adsStrip = await getEmailAdsStrip();
               await sendEmail({
                 to: payload.email,
-                subject: `Your Order ${payload.name} — Please Confirm on WhatsApp`,
+                subject: emailSubject,
                 html: templateNewOrderCustomerSky({ order: enriched, adsStrip }),
                 shopifyId: sid, trigger: 'new_order_customer',
               });
@@ -4004,10 +4013,24 @@ async function buildVendorOrderWAMessage(payload, vendorName) {
   const subTotalMRP = myItems.reduce((s, li) => s + parseFloat(li.price || 0) * (li.quantity || 1), 0);
   const myDiscount  = myItems.reduce((s, li) => s + (li.discount_allocations || []).reduce((a, d) => a + parseFloat(d.amount || 0), 0), 0);
   const subTotal    = Math.max(0, subTotalMRP - myDiscount);
-  const shipping    = parseFloat(payload.total_shipping_price_set?.shop_money?.amount || 0);
-  const advance     = isPartiallyPaid
+  // Shipping and advance are ORDER-LEVEL totals — on a multi-vendor order
+  // these must be split across vendors, same as the vendor panel's own
+  // remainingCOD calc (server.js ~line 6300: orderShipping/vendorCount,
+  // advance_paid/vendorCount). This function used to apply the FULL
+  // order-level shipping and advance to every single vendor's message,
+  // silently undercharging the customer by the other vendors' shares —
+  // confirmed live on #4588 (3 vendors): panel correctly said collect
+  // ₹1991, this message said ₹1891, exactly 100 short (full ₹199 advance
+  // applied instead of this vendor's ₹66 third). 2026-12-06.
+  const vendorNamesOnOrder = [...new Set((payload.line_items || []).map(li => li.vendor).filter(Boolean))];
+  const vendorCount = vendorNamesOnOrder.length || 1;
+  const orderShippingTotal = (payload.shipping_lines || []).reduce((s, l) => s + parseFloat(l.price || 0), 0)
+    || parseFloat(payload.total_shipping_price_set?.shop_money?.amount || 0);
+  const shipping    = isPrepaid ? 0 : parseFloat((orderShippingTotal / vendorCount).toFixed(2));
+  const fullAdvance = isPartiallyPaid
     ? Math.max(0, parseFloat((parseFloat(payload.total_price || 0) - parseFloat(payload.total_outstanding || 0)).toFixed(2)))
     : 0;
+  const advance     = parseFloat((fullAdvance / vendorCount).toFixed(2));
   const codAmount   = isPrepaid ? 0 : Math.max(0, parseFloat((subTotal + shipping - advance).toFixed(2)));
 
   const paymentLine = isPrepaid
@@ -4194,8 +4217,19 @@ function templateOrderConfirmedVendor({ order, vendorName, meta = {} }) {
   const subTotalMRP = myItems.reduce((s, li) => s + parseFloat(li.price || 0) * (li.quantity || 1), 0);
   const myDiscount  = myItems.reduce((s, li) => s + (li.discount_allocations || []).reduce((a, d) => a + parseFloat(d.amount || 0), 0), 0);
   const subTotal    = parseFloat(Math.max(0, subTotalMRP - myDiscount).toFixed(2));
-  const shipping    = parseFloat(order.total_shipping_price_set?.shop_money?.amount || 0);
-  const advance     = parseFloat(meta.advance_paid || 0);
+  // Split shipping + advance across vendors on a multi-vendor order — same
+  // formula the vendor panel's own remainingCOD uses (server.js ~line 6300).
+  // This email used to apply the FULL order-level shipping and advance to
+  // every vendor, overstating one vendor's collect amount while understating
+  // another's — confirmed live on #4588 (3 vendors): this email showed
+  // ₹2090.32 to collect with no advance deducted at all, vs. the panel's
+  // correct ₹1991.32. 2026-12-06.
+  const vendorNamesOnOrder = [...new Set((order.line_items || []).map(li => li.vendor).filter(Boolean))];
+  const vendorCount = vendorNamesOnOrder.length || 1;
+  const orderShippingTotal = (order.shipping_lines || []).reduce((s, l) => s + parseFloat(l.price || 0), 0)
+    || parseFloat(order.total_shipping_price_set?.shop_money?.amount || 0);
+  const shipping    = isPrepaid ? 0 : parseFloat((orderShippingTotal / vendorCount).toFixed(2));
+  const advance     = parseFloat(((parseFloat(meta.advance_paid || 0)) / vendorCount).toFixed(2));
   const codAmount   = isPrepaid ? 0 : Math.max(0, subTotal + shipping - advance);
   const addr        = order.shipping_address;
 
@@ -25737,6 +25771,17 @@ async function buildOrderPayload(order) {
       : 'Your order is split — items are at different stages';
   }
 
+  // Payment summary fields — the customer tracking page's renderTrackSummary()
+  // reads subtotal/total/total_discounts/total_shipping/total_tax/
+  // advance_paid/is_prepaid/payment_gateway_names/discount_codes, none of
+  // which this function ever actually returned, so the whole summary card
+  // silently rendered as zeros/blank. subtotal_price on a Shopify order is
+  // already post-line-item-discount (the customer-facing "subtotal" shown
+  // at checkout) — total_discounts is shown as its own separate line, same
+  // as Shopify's own order page, not subtracted twice. 2026-12-06.
+  const isPrepaidOrder = order.financial_status === 'paid';
+  const advancePaidTotal = parseFloat(meta.advance_paid || 0);
+
   return {
     shopify_order_id: order.id, order_name: order.name, customer_name: customerName,
     customer_email: order.email || '', customer_phone: order.shipping_address?.phone || order.billing_address?.phone || order.phone || '',
@@ -25752,6 +25797,21 @@ async function buildOrderPayload(order) {
     delivery_status: meta.delivery_status || '',
     delivery_status_updated_at: meta.delivery_status_updated_at || '',
     tracking_history: meta.tracking_history || [],
+    subtotal: order.subtotal_price || '0.00',
+    total: order.total_price || '0.00',
+    total_discounts: order.total_discounts || '0.00',
+    // order.shipping_charge is the flat field the DB-first snapshot path
+    // (orderStubFromMeta) actually has; total_shipping_price_set is only
+    // present when this came straight from a live Shopify REST call.
+    total_shipping: order.shipping_charge || order.total_shipping_price_set?.shop_money?.amount || '0.00',
+    total_tax: order.total_tax || '0.00',
+    // Snapshot path (orderStubFromMeta) stores these as plain strings; a
+    // live Shopify order has {code, amount, type} objects — normalize to
+    // the object shape either way since the frontend reads dc.code.
+    discount_codes: (order.discount_codes || []).map(dc => typeof dc === 'string' ? { code: dc } : dc),
+    payment_gateway_names: order.payment_gateway_names || [],
+    is_prepaid: isPrepaidOrder,
+    advance_paid: advancePaidTotal,
   };
 }
 
