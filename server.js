@@ -20791,7 +20791,7 @@ async function deliveryFollowupCron() {
         if (phone.length !== 10) continue;
 
         const name = order.shipping_address?.first_name || order.customer?.first_name || 'there';
-        const msg = `Hey ${name} 👋\n\nWe hope you're loving your order ${order.name}! ❤️\n\nAs a thank you for shopping with CROSCROW, here's a special reward for your next purchase.\n\nGIFT : *₹500 OFF*\nCODE : *FLAT500*\n\nCan't wait to see what you pick next. 🚀`;
+        const msg = `Hey ${name} 👋\n\nWe hope you're loving your order ${order.name}! ❤️\n\nAs a thank you for shopping with CROSCROW, here's a special reward for your next purchase.\n\nGIFT : *₹500 OFF*\nCODE : *500OFF*\n\nCan't wait to see what you pick next. 🚀`;
 
         // Marketing category — Cloud API template first, Baileys image+caption
         // fallback only if the template send fails. win_back_gift_order_v2's
