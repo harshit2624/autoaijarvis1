@@ -14807,13 +14807,13 @@ async function shopifyTokenExchange(shop, sessionToken, offline = true) {
 // standard OAuth refresh, no session token or embedded context required, so
 // this works even when called from the vendor panel hours after any embed
 // session ended.
-async function shopifyRefreshToken(shop, refreshToken) {
+async function shopifyRefreshToken(shop, refreshToken, clientId, clientSecret) {
   const res = await fetch(`https://${shop}/admin/oauth/access_token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' },
     body: new URLSearchParams({
-      client_id:     process.env.VENDOR_APP_CLIENT_ID,
-      client_secret: process.env.VENDOR_APP_SECRET,
+      client_id:     clientId || process.env.VENDOR_APP_CLIENT_ID,
+      client_secret: clientSecret || process.env.VENDOR_APP_SECRET,
       grant_type:    'refresh_token',
       refresh_token: refreshToken,
     }),
@@ -14827,13 +14827,13 @@ async function shopifyRefreshToken(shop, refreshToken) {
 // no session token or merchant interaction required, per Shopify's documented
 // migration path (the old token itself is the subject_token). The original
 // non-expiring token is revoked by Shopify once this succeeds.
-async function shopifyMigrateToExpiringToken(shop, nonExpiringToken) {
+async function shopifyMigrateToExpiringToken(shop, nonExpiringToken, clientId, clientSecret) {
   const res = await fetch(`https://${shop}/admin/oauth/access_token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' },
     body: new URLSearchParams({
-      client_id:            process.env.VENDOR_APP_CLIENT_ID,
-      client_secret:        process.env.VENDOR_APP_SECRET,
+      client_id:            clientId || process.env.VENDOR_APP_CLIENT_ID,
+      client_secret:        clientSecret || process.env.VENDOR_APP_SECRET,
       grant_type:            'urn:ietf:params:oauth:grant-type:token-exchange',
       subject_token:         nonExpiringToken,
       subject_token_type:    'urn:shopify:params:oauth:token-type:offline-access-token',
@@ -14854,7 +14854,7 @@ async function getValidVendorToken(conn) {
   if (!conn.expires_at || !conn.refresh_token) return conn.access_token;
   if (Date.now() < conn.expires_at - 60000) return conn.access_token;
 
-  const data = await shopifyRefreshToken(conn.shop_domain, conn.refresh_token);
+  const data = await shopifyRefreshToken(conn.shop_domain, conn.refresh_token, conn.manual_client_id, conn.manual_client_secret);
   const expires_at = data.expires_in ? Date.now() + data.expires_in * 1000 : null;
   await mdb.collection('vendor_shopify_connections').updateOne(
     { shop_domain: conn.shop_domain },
@@ -15498,8 +15498,19 @@ app.get('/vendor/shopify/manual-callback', async (req, res) => {
         ...(session.code_verifier ? { code_verifier: session.code_verifier } : {}),
       }),
     });
-    const tokenData = await tokenRes.json();
+    let tokenData = await tokenRes.json();
     if (!tokenData.access_token) throw new Error(tokenData.error_description || tokenData.error || 'Failed to get access token');
+    // Same non-expiring-token problem the Quick Install path already handles
+    // (Shopify now hard-rejects non-expiring tokens on real API calls with a
+    // 403) — this manual path never had the migration fallback at all, so
+    // any vendor whose own custom app issued a non-expiring token failed on
+    // the very next line (registerShopifyAppWebhooks). Uses the vendor's own
+    // client_id/secret for the token-exchange call, since this is their app,
+    // not ours. 2026-12-06.
+    if (!tokenData.refresh_token) {
+      try { tokenData = await shopifyMigrateToExpiringToken(cleanShop, tokenData.access_token, session.client_id, session.client_secret); }
+      catch (e) { console.error(`⚠ Could not migrate to expiring token for ${cleanShop} (manual OAuth):`, e.message); }
+    }
 
     const accessToken = tokenData.access_token;
     const vendorName = session.vendor_name || null;
@@ -15508,14 +15519,18 @@ app.get('/vendor/shopify/manual-callback', async (req, res) => {
     await mdb.collection('vendor_shopify_connections').updateOne(
       { shop_domain: cleanShop },
       { $set: {
-        shop_domain:  cleanShop,
-        access_token: accessToken,
-        scope:        tokenData.scope || SHOPIFY_APP_SCOPES,
-        installed_at: Date.now(),
-        vendor_name:  vendorName,
-        sync_enabled: 1,
-        updated_at:   new Date().toISOString(),
+        shop_domain:   cleanShop,
+        access_token:  accessToken,
+        refresh_token: tokenData.refresh_token || null,
+        expires_at:    tokenData.expires_in ? Date.now() + tokenData.expires_in * 1000 : null,
+        scope:         tokenData.scope || SHOPIFY_APP_SCOPES,
+        installed_at:  Date.now(),
+        vendor_name:   vendorName,
+        sync_enabled:  1,
+        updated_at:    new Date().toISOString(),
         connection_type: 'manual_oauth',
+        manual_client_id: session.client_id,
+        manual_client_secret: session.client_secret,
       }},
       { upsert: true }
     );
