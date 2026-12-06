@@ -16489,6 +16489,19 @@ app.post("/admin/vendor-sync/sync-inventory", adminAuth, async (req, res) => {
                 headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ inventory_item: { id: ccInvItemId, tracked: true } }),
               });
+              // Mirror the vendor's "continue selling when out of stock" setting —
+              // this was never synced before (confirmed live: STARLINQ's MOSS
+              // ARCHIVE size S stayed stuck on 'continue' on our side even after
+              // the vendor's own store was set to 'deny', so it kept showing
+              // available at 0 stock while every other correctly-'deny' size
+              // went out of stock as expected). 2026-12-06.
+              if (vVariant.inventory_policy && vVariant.inventory_policy !== ccVarData.variant?.inventory_policy) {
+                await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/variants/${m.croscrow_variant_id}.json`, {
+                  method: 'PUT',
+                  headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ variant: { id: m.croscrow_variant_id, inventory_policy: vVariant.inventory_policy } }),
+                });
+              }
               // Set the quantity
               const setRes = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/inventory_levels/set.json`, {
                 method: 'POST',
