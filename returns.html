@@ -416,6 +416,23 @@ html,body{min-height:100%;background:var(--bg);color:var(--text);
 .fee-free-box{background:var(--green-light);border:1px solid var(--green-border);border-radius:var(--radius-sm);
   padding:12px 16px;margin-top:12px;display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600;color:var(--green)}
 
+/* Exchange — optional new delivery address for the replacement item */
+.addr-toggle-card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius-sm);
+  padding:14px 16px;margin-top:12px}
+.addr-toggle-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;cursor:pointer}
+.addr-toggle-text .addr-toggle-title{font-size:13px;font-weight:700;color:var(--text)}
+.addr-toggle-text .addr-toggle-sub{font-size:11.5px;color:var(--muted);margin-top:3px;line-height:1.5}
+.switch{position:relative;width:40px;height:23px;flex-shrink:0;margin-top:1px}
+.switch input{opacity:0;width:0;height:0}
+.switch-track{position:absolute;inset:0;background:var(--border-strong);border-radius:100px;transition:.15s;cursor:pointer}
+.switch-track::before{content:'';position:absolute;width:17px;height:17px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.15s;box-shadow:0 1px 2px rgba(0,0,0,.2)}
+.switch input:checked + .switch-track{background:var(--blue)}
+.switch input:checked + .switch-track::before{transform:translateX(17px)}
+.addr-form{margin-top:14px;display:flex;flex-direction:column;gap:10px}
+.addr-form .inp-row{display:flex;gap:10px}
+.addr-form .inp-row .inp{flex:1}
+.addr-err{font-size:11px;color:var(--red);margin-top:-4px}
+
 /* Sticky CTA */
 .step-cta{position:fixed;bottom:0;left:0;right:0;z-index:80;
   background:linear-gradient(to top,var(--surface) 65%,rgba(255,255,255,0));
@@ -690,6 +707,7 @@ html,body{min-height:100%;background:var(--bg);color:var(--text);
   </div>
   <div class="step-body">
     <div class="review-card" id="review-card"></div>
+    <div id="exchange-address-section"></div>
     <div id="fee-section"></div>
   </div>
   <div class="step-cta">
@@ -748,6 +766,8 @@ let uploadedPhotoUrls = [];
 let rrFee = 199;
 let submitting = false;
 let adminForceItems = false; // set true when force code applied at items step
+let wantsNewAddress = false; // exchange flow — ship the replacement item to a different address
+let newAddress = { name:'', phone:'', address1:'', address2:'', city:'', state:'', pincode:'' };
 
 const REASONS_RETURN = [
   'Wrong size / fit issue',
@@ -1287,6 +1307,8 @@ function startFlow(type) {
   if (!adminForceItems) adminCodeType = null;
   uploadedPhotoUrls = [];
   Object.keys(itemOptionSel).forEach(k => delete itemOptionSel[k]);
+  wantsNewAddress = false;
+  newAddress = { name:'', phone:'', address1:'', address2:'', city:'', state:'', pincode:'' };
   // Do NOT reset adminForceItems — portal-level REFORCE carries into the flow
   stepHistory = [];
   buildItemsStep();
@@ -1942,6 +1964,8 @@ function buildReviewStep() {
     ${creditOwed > 0 ? `<div class="review-row" style="border-bottom:none"><span class="review-label">Store credit after swap</span><span class="review-val" style="color:var(--green)">₹${fmt(creditOwed)}</span></div>` : ''}
   `;
 
+  renderExchangeAddressSection();
+
   const feeSection = document.getElementById('fee-section');
   if (needsFee) {
     const feeNote = rrFee > 0 && !adminCodeType
@@ -1966,6 +1990,60 @@ function buildReviewStep() {
   }
 }
 
+// ── Exchange: optional new delivery address for the replacement item ────
+// Exchanges can take 7-15 days to process — if the customer has moved
+// house in that time, the replacement needs to go somewhere other than
+// the original order address. Return (refund) flow doesn't need this —
+// nothing ships back out.
+function renderExchangeAddressSection() {
+  const el = document.getElementById('exchange-address-section');
+  if (flowType !== 'exchange') { el.innerHTML = ''; return; }
+
+  const a = orderData?.shipping_address;
+  const origLine = a ? [a.name, [a.address1, a.city, a.province, a.zip].filter(Boolean).join(', ')].filter(Boolean).join(' — ') : 'your order address';
+
+  el.innerHTML = `
+    <div class="addr-toggle-card">
+      <label class="addr-toggle-row">
+        <div class="addr-toggle-text">
+          <div class="addr-toggle-title">Deliver the new item somewhere else?</div>
+          <div class="addr-toggle-sub">Exchanges can take 7–15 days. Moving in that time? We'll ship your replacement to a new address instead of ${esc(origLine)}.</div>
+        </div>
+        <span class="switch">
+          <input type="checkbox" id="new-addr-toggle" ${wantsNewAddress?'checked':''} onchange="toggleNewAddress(this.checked)">
+          <span class="switch-track"></span>
+        </span>
+      </label>
+      <div class="addr-form ${wantsNewAddress?'':'hidden'}" id="new-addr-form">
+        <input class="inp" id="na-name" placeholder="Full name" value="${esc(newAddress.name)}" oninput="newAddress.name=this.value">
+        <input class="inp" id="na-phone" placeholder="Phone number" inputmode="numeric" value="${esc(newAddress.phone)}" oninput="newAddress.phone=this.value">
+        <input class="inp" id="na-address1" placeholder="House no., street, area" value="${esc(newAddress.address1)}" oninput="newAddress.address1=this.value">
+        <input class="inp" id="na-address2" placeholder="Landmark (optional)" value="${esc(newAddress.address2)}" oninput="newAddress.address2=this.value">
+        <div class="inp-row">
+          <input class="inp" id="na-city" placeholder="City" value="${esc(newAddress.city)}" oninput="newAddress.city=this.value">
+          <input class="inp" id="na-state" placeholder="State" value="${esc(newAddress.state)}" oninput="newAddress.state=this.value">
+        </div>
+        <input class="inp" id="na-pincode" placeholder="Pincode" inputmode="numeric" maxlength="6" value="${esc(newAddress.pincode)}" oninput="newAddress.pincode=this.value">
+        <div class="addr-err hidden" id="new-addr-err"></div>
+      </div>
+    </div>`;
+}
+
+function toggleNewAddress(checked) {
+  wantsNewAddress = checked;
+  document.getElementById('new-addr-form').classList.toggle('hidden', !checked);
+}
+
+// Returns an error string, or null if valid / not applicable
+function validateNewAddress() {
+  if (!wantsNewAddress) return null;
+  const required = ['name','phone','address1','city','state','pincode'];
+  if (required.some(k => !String(newAddress[k]||'').trim())) return 'Please fill in all required address fields.';
+  if (newAddress.phone.replace(/\D/g,'').length < 10) return 'Please enter a valid 10-digit phone number.';
+  if (newAddress.pincode.replace(/\D/g,'').length !== 6) return 'Please enter a valid 6-digit pincode.';
+  return null;
+}
+
 // Items array shape both /track/razorpay-order and /track/request need to
 // independently re-verify a swap's real price — the server never trusts
 // selectedItems.price_diff, only product_id/variant_id + the original price.
@@ -1982,6 +2060,12 @@ function buildSwapItemsPayload() {
 // ── Submit ────────────────────────────────────────────────────
 async function handleSubmit() {
   if (submitting) return;
+  const addrErr = validateNewAddress();
+  if (addrErr) {
+    const el = document.getElementById('new-addr-err');
+    if (el) { el.textContent = addrErr; el.classList.remove('hidden'); el.scrollIntoView({ behavior:'smooth', block:'center' }); }
+    return;
+  }
   const priceDiffTotal = Object.values(selectedItems).reduce((s,sel) => s + (sel.price_diff || 0), 0);
   const needsFee = (rrFee > 0 && !adminCodeType) || priceDiffTotal > 0;
   if (needsFee) { await payAndSubmit(); }
@@ -2061,6 +2145,11 @@ async function submitRequest(paymentId, rzOrderId) {
         razorpay_order_id: rzOrderId || undefined,
         admin_code: adminCode || undefined,
         image_urls: uploadedPhotoUrls,
+        ...(flowType === 'exchange' && wantsNewAddress ? { new_address: {
+          name: newAddress.name.trim(), phone: newAddress.phone.replace(/\D/g,'').slice(-10),
+          address1: newAddress.address1.trim(), address2: newAddress.address2.trim(),
+          city: newAddress.city.trim(), state: newAddress.state.trim(), pincode: newAddress.pincode.trim(),
+        } } : {}),
       })
     });
     const d = await r.json();
@@ -2080,7 +2169,8 @@ function showSuccessScreen(reqId) {
   document.getElementById('success-card').innerHTML = `
     <div class="success-row"><span class="success-label">Type</span><span class="success-val">${isEx ? 'Exchange' : 'Return'}</span></div>
     <div class="success-row"><span class="success-label">Order</span><span class="success-val">${esc(orderData?.order_name || '')}</span></div>
-    <div class="success-row" style="border-bottom:none"><span class="success-label">Status</span><span class="success-val" style="color:var(--amber)">Under Review</span></div>`;
+    <div class="success-row" ${flowType==='exchange' && wantsNewAddress ? '' : 'style="border-bottom:none"'}><span class="success-label">Status</span><span class="success-val" style="color:var(--amber)">Under Review</span></div>
+    ${flowType==='exchange' && wantsNewAddress ? `<div class="success-row" style="border-bottom:none"><span class="success-label">New address</span><span class="success-val" style="text-align:right;font-size:11.5px">${esc(newAddress.address1)}, ${esc(newAddress.city)} ${esc(newAddress.pincode)}</span></div>` : ''}`;
   document.getElementById('next-step-1').textContent = 'Our team reviews your request (usually within 24 hours)';
   document.getElementById('next-step-2').textContent = isEx
     ? 'We coordinate exchange with the vendor'

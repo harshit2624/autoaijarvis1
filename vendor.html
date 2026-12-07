@@ -3721,6 +3721,16 @@
     return (
       <div style={{marginTop:14,borderTop:'1px solid var(--border)',paddingTop:14}}>
         <div style={{fontSize:11,fontWeight:700,color:'var(--text-muted)',letterSpacing:1,textTransform:'uppercase',marginBottom:10}}>📦 Shipments</div>
+        {isExchange && rr.exchange_new_address && (
+          <div style={{marginBottom:10,padding:'10px 12px',borderRadius:6,border:'1px solid #f59e0b',background:'rgba(245,158,11,0.08)'}}>
+            <div style={{fontSize:11,fontWeight:700,color:'#f59e0b'}}>⚠️ Customer asked for the replacement to ship to a NEW address</div>
+            <div style={{fontSize:11,color:'var(--text)',marginTop:4,lineHeight:1.5}}>
+              {rr.exchange_new_address.name}, {rr.exchange_new_address.address1}{rr.exchange_new_address.address2?`, ${rr.exchange_new_address.address2}`:''}, {rr.exchange_new_address.city}, {rr.exchange_new_address.state} - {rr.exchange_new_address.pincode}<br/>
+              Ph: {rr.exchange_new_address.phone}
+            </div>
+            <div style={{fontSize:10,color:'var(--text-muted)',marginTop:4}}>This is used automatically for the Forward Dispatch shipment below — the reverse pickup still uses the original order address.</div>
+          </div>
+        )}
         {msg && <div className={`alert alert-${msg.type}`} style={{marginBottom:10,fontSize:11}}>{msg.type==='success'?'✓':'⚠'} {msg.text}</div>}
 
         {(revShip||fwdShip) && (

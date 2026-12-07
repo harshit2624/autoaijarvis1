@@ -26805,13 +26805,30 @@ app.post('/webhooks/inventory-levels', async (req, res) => {
 // ── Public: submit return/exchange request ────────────────────────────────
 app.post("/track/request", async (req, res) => {
   try {
-    const { shopify_order_id, order_name, customer_email, customer_name, customer_phone, type, items, reason, vendor_name, payment_id, razorpay_order_id, admin_code, image_urls } = req.body;
+    const { shopify_order_id, order_name, customer_email, customer_name, customer_phone, type, items, reason, vendor_name, payment_id, razorpay_order_id, admin_code, image_urls, new_address } = req.body;
 
     if (!shopify_order_id || !type || !items?.length || !reason) {
       return res.status(400).json({ error: "Missing required fields" });
     }
     if (!['return', 'exchange'].includes(type)) {
       return res.status(400).json({ error: "type must be 'return' or 'exchange'" });
+    }
+
+    // Exchange only — the replacement item's forward shipment goes here
+    // instead of the original order address. Return flow has nothing to
+    // ship back out, so this is ignored for type === 'return'.
+    let exchangeNewAddress = null;
+    if (type === 'exchange' && new_address && typeof new_address === 'object') {
+      const na = new_address;
+      const required = ['name', 'phone', 'address1', 'city', 'state', 'pincode'];
+      if (required.every(k => String(na[k] || '').trim())) {
+        exchangeNewAddress = {
+          name: String(na.name).trim(), phone: String(na.phone).replace(/\D/g, '').slice(-10),
+          address1: String(na.address1).trim(), address2: String(na.address2 || '').trim(),
+          city: String(na.city).trim(), state: String(na.state).trim(),
+          pincode: String(na.pincode).replace(/\D/g, '').slice(0, 6),
+        };
+      }
     }
 
     const feeWaiverCode = process.env.RR_FEE_WAIVER_CODE || '';
@@ -26893,6 +26910,11 @@ app.post("/track/request", async (req, res) => {
         ...(priceDiffTotal !== 0 && { price_diff_total: priceDiffTotal, price_diff_resolution: priceDiffTotal > 0 ? 'paid_by_customer' : 'owed_to_customer' }),
         ...(isFeeWaived && { fee_waived_by_admin: true }),
         ...(isForceEnabled && { force_enabled_by_admin: true }),
+        // Customer asked for the replacement item shipped somewhere other
+        // than the original order address — createRRShipment (forward
+        // direction) reads this instead of customer_address*/customer_city/
+        // etc when it's present. Never touches the reverse (pickup) leg.
+        ...(exchangeNewAddress && { exchange_new_address: exchangeNewAddress }),
         history: [{ status: 'pending', at: now.toISOString(), note: 'Request submitted by customer', source: 'customer' }],
       };
 
@@ -26900,7 +26922,13 @@ app.post("/track/request", async (req, res) => {
       sendRREmail('submitted', doc).catch(() => {});
       sendRRWANotif(doc, 'request_received').catch(() => {});
       sendRRVendorWANotif(doc, 'request_received').catch(() => {});
-      waAdminAlert(`📦 New ${type === 'exchange' ? 'exchange' : 'return'} request — ${order_name || shopify_order_id}\nVendor: ${vendorName || '(none)'}\nCustomer: ${customer_name || customer_email}\nItems: ${vendorItems.map(x => x.title).join(', ')}\nRequest ID: ${request_id}`).catch(() => {});
+      const newAddrLine = exchangeNewAddress
+        ? `\n📍 *New delivery address for the swap item:*\n${exchangeNewAddress.name}, ${exchangeNewAddress.address1}${exchangeNewAddress.address2 ? ', ' + exchangeNewAddress.address2 : ''}, ${exchangeNewAddress.city}, ${exchangeNewAddress.state} - ${exchangeNewAddress.pincode}\nPh: ${exchangeNewAddress.phone}`
+        : '';
+      waAdminAlert(`📦 New ${type === 'exchange' ? 'exchange' : 'return'} request — ${order_name || shopify_order_id}\nVendor: ${vendorName || '(none)'}\nCustomer: ${customer_name || customer_email}\nItems: ${vendorItems.map(x => x.title).join(', ')}\nRequest ID: ${request_id}${newAddrLine}`).catch(() => {});
+      if (exchangeNewAddress) {
+        waAdminAlert(`📍 Note: the forward shipment for *${request_id}* ships to the NEW address above, not the original order address — admin/vendor create-shipment already picks this up automatically.`, 'return_receipt').catch(() => {});
+      }
       created.push(doc);
     }
 
@@ -28354,8 +28382,20 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
   //            'forward' = vendor→customer (send exchange item out)
   const isReverse = direction === 'reverse';
 
-  // Addresses
-  const customerAddr = {
+  // Addresses. Forward (exchange replacement) leg ships to exchange_new_address
+  // when the customer gave one at request time — reverse (pickup) always
+  // uses the original order address since that's where the item physically is.
+  const useNewAddr = !isReverse && rr.exchange_new_address;
+  const customerAddr = useNewAddr ? {
+    name:     rr.exchange_new_address.name    || rr.customer_name || 'Customer',
+    address1: rr.exchange_new_address.address1 || '',
+    address2: rr.exchange_new_address.address2 || '',
+    city:     rr.exchange_new_address.city     || '',
+    state:    rr.exchange_new_address.state    || '',
+    zip:      rr.exchange_new_address.pincode   || '',
+    phone:    rr.exchange_new_address.phone     || rr.customer_phone || '',
+    email:    rr.customer_email || '',
+  } : {
     name:     rr.customer_name || 'Customer',
     address1: rr.customer_address1 || '',
     address2: rr.customer_address2 || '',
