@@ -13229,6 +13229,20 @@ app.get("/vendor/orders/:shopifyId/fulfillment-items", vendorAuth, async (req, r
         price: parseFloat(li.price || 0),
       }));
 
+    // Manually-added items don't exist as real Shopify line items, so they never
+    // get a fulfillment_order line — Shopify's Fulfillment API has nothing to
+    // fulfill. Still surface them here so the vendor sees they need to ship it,
+    // flagged so the UI can skip the normal fulfillable-quantity flow for them.
+    const edit = await mdb.collection('order_item_edits').findOne({ shopify_id: sid }, { projection: { _id: 0 } });
+    for (const ai of (edit?.added_items || [])) {
+      if ((ai.vendor || '').toLowerCase() !== req.vendor.toLowerCase()) continue;
+      items.push({
+        line_item_id: String(ai.line_item_id), title: ai.title, sku: ai.sku || '',
+        quantity: ai.qty, fulfillable_quantity: 0, price: parseFloat(ai.price || 0),
+        manually_added: true,
+      });
+    }
+
     res.json({ items });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -13264,6 +13278,18 @@ app.get("/admin/orders/:shopifyId/fulfillment-items", requirePermission('orders'
       fulfillable_quantity: foliMap[String(li.id)] ?? 0,
       price: parseFloat(li.price || 0),
     }));
+
+    // Manually-added items aren't real Shopify line items, so they have no
+    // fulfillment_order line — show them here (flagged) so admin doesn't forget
+    // to ship them, even though they can't go through the normal fulfill flow.
+    const itemEdit = await mdb.collection('order_item_edits').findOne({ shopify_id: sid }, { projection: { _id: 0 } });
+    for (const ai of (itemEdit?.added_items || [])) {
+      items.push({
+        line_item_id: String(ai.line_item_id), title: ai.title, vendor: ai.vendor || '',
+        sku: ai.sku || '', quantity: ai.qty, fulfillable_quantity: 0, price: parseFloat(ai.price || 0),
+        manually_added: true,
+      });
+    }
 
     const shipments = await mdb.collection('order_shipments')
       .find({ shopify_id: sid }, { projection: { _id: 0 } })

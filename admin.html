@@ -2869,27 +2869,38 @@
                     <tbody>
                       {shipItems.map(it=>(
                         <tr key={it.line_item_id} style={{borderTop:'1px solid var(--border)'}}>
-                          <td style={{padding:'4px 6px'}}>{it.title}</td>
+                          <td style={{padding:'4px 6px'}}>
+                            {it.title}
+                            {it.manually_added && <div style={{fontSize:9,color:'#f59e0b',fontWeight:700,marginTop:2}}>⚠️ MANUALLY ADDED — ships outside Shopify, enter AWB manually</div>}
+                          </td>
                           <td style={{padding:'4px 6px'}}>{it.vendor||'—'}</td>
                           <td style={{padding:'4px 6px'}}>{it.quantity}</td>
-                          <td style={{padding:'4px 6px',color: it.fulfillable_quantity>0?'#fbbf24':'#10b981'}}>{it.fulfillable_quantity}</td>
+                          <td style={{padding:'4px 6px',color: it.manually_added?'#f59e0b':it.fulfillable_quantity>0?'#fbbf24':'#10b981'}}>{it.manually_added?'N/A':it.fulfillable_quantity}</td>
                           <td style={{padding:'4px 6px'}}>
-                            <input type="number" min="0" max={it.fulfillable_quantity}
-                              style={{width:54,fontSize:11,padding:'3px 6px',borderRadius:4,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--text)'}}
-                              value={shipQty[it.line_item_id]||0}
-                              disabled={it.fulfillable_quantity===0}
-                              onChange={e=>{
-                                let v = parseInt(e.target.value)||0;
-                                v = Math.max(0, Math.min(v, it.fulfillable_quantity));
-                                setShipQty(p=>({...p,[it.line_item_id]:v}));
-                              }}/>
+                            {it.manually_added ? (
+                              <span style={{fontSize:10,color:'var(--text-muted)'}}>—</span>
+                            ) : (
+                              <input type="number" min="0" max={it.fulfillable_quantity}
+                                style={{width:54,fontSize:11,padding:'3px 6px',borderRadius:4,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--text)'}}
+                                value={shipQty[it.line_item_id]||0}
+                                disabled={it.fulfillable_quantity===0}
+                                onChange={e=>{
+                                  let v = parseInt(e.target.value)||0;
+                                  v = Math.max(0, Math.min(v, it.fulfillable_quantity));
+                                  setShipQty(p=>({...p,[it.line_item_id]:v}));
+                                }}/>
+                            )}
                           </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
 
-                  {shipItems.every(it=>it.fulfillable_quantity===0) ? (
+                  {shipItems.some(it=>it.manually_added) && (
+                    <div style={{fontSize:11,color:'#f59e0b',marginBottom:8}}>⚠️ This order has manually-added item(s) that don't exist on Shopify — they can't be fulfilled through this form. Ship them separately and track them outside this flow.</div>
+                  )}
+
+                  {shipItems.filter(it=>!it.manually_added).every(it=>it.fulfillable_quantity===0) ? (
                     <div style={{fontSize:11,color:'#10b981',marginBottom:8}}>✓ All items on this order have already been fulfilled.</div>
                   ) : (
                     <>

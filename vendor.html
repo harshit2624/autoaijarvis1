@@ -1708,26 +1708,36 @@
                           <tbody>
                             {shipFulfillItems.map(it=>(
                               <tr key={it.line_item_id} style={{borderTop:'1px solid var(--border)'}}>
-                                <td style={{padding:'4px 6px'}}>{it.title}</td>
-                                <td style={{padding:'4px 6px',color: it.fulfillable_quantity>0?'var(--yellow)':'var(--green)'}}>
-                                  {it.fulfillable_quantity>0 ? it.fulfillable_quantity : 'Shipped'}
+                                <td style={{padding:'4px 6px'}}>
+                                  {it.title}
+                                  {it.manually_added && <div style={{fontSize:9,color:'#f59e0b',fontWeight:700,marginTop:2}}>⚠️ MANUALLY ADDED BY ADMIN — SHIP THIS</div>}
+                                </td>
+                                <td style={{padding:'4px 6px',color: it.manually_added?'#f59e0b':it.fulfillable_quantity>0?'var(--yellow)':'var(--green)'}}>
+                                  {it.manually_added ? 'Ship manually' : it.fulfillable_quantity>0 ? it.fulfillable_quantity : 'Shipped'}
                                 </td>
                                 <td style={{padding:'4px 6px'}}>
-                                  <input type="number" min="0" max={it.fulfillable_quantity}
-                                    style={{width:54,fontSize:11,padding:'3px 6px',borderRadius:4,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--text)'}}
-                                    value={shipQty[it.line_item_id]||0}
-                                    disabled={it.fulfillable_quantity===0}
-                                    onChange={e=>{
-                                      let v = parseInt(e.target.value)||0;
-                                      v = Math.max(0, Math.min(v, it.fulfillable_quantity));
-                                      setShipQty(p=>({...p,[it.line_item_id]:v}));
-                                    }}/>
+                                  {it.manually_added ? (
+                                    <span style={{fontSize:10,color:'var(--text-muted)'}}>—</span>
+                                  ) : (
+                                    <input type="number" min="0" max={it.fulfillable_quantity}
+                                      style={{width:54,fontSize:11,padding:'3px 6px',borderRadius:4,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--text)'}}
+                                      value={shipQty[it.line_item_id]||0}
+                                      disabled={it.fulfillable_quantity===0}
+                                      onChange={e=>{
+                                        let v = parseInt(e.target.value)||0;
+                                        v = Math.max(0, Math.min(v, it.fulfillable_quantity));
+                                        setShipQty(p=>({...p,[it.line_item_id]:v}));
+                                      }}/>
+                                  )}
                                 </td>
                               </tr>
                             ))}
                           </tbody>
                         </table>
-                        {shipFulfillItems.every(it=>it.fulfillable_quantity===0) && (
+                        {shipFulfillItems.some(it=>it.manually_added) && (
+                          <div style={{fontSize:11,color:'#f59e0b',marginTop:6}}>⚠️ This order has an item CROSCROW added manually — it isn't on Shopify, so it won't appear in the fulfill form below. Ship it and arrange its tracking separately.</div>
+                        )}
+                        {shipFulfillItems.filter(it=>!it.manually_added).every(it=>it.fulfillable_quantity===0) && (
                           <div style={{fontSize:11,color:'var(--green)',marginTop:6}}>✓ All your items in this order have already been shipped.</div>
                         )}
                       </div>
@@ -1872,26 +1882,36 @@
                       <tbody>
                         {shipFulfillItems.map(it=>(
                           <tr key={it.line_item_id} style={{borderTop:'1px solid var(--border)'}}>
-                            <td style={{padding:'4px 6px'}}>{it.title}</td>
-                            <td style={{padding:'4px 6px',color: it.fulfillable_quantity>0?'var(--yellow)':'var(--green)'}}>
-                              {it.fulfillable_quantity>0 ? it.fulfillable_quantity : 'Shipped'}
+                            <td style={{padding:'4px 6px'}}>
+                              {it.title}
+                              {it.manually_added && <div style={{fontSize:9,color:'#f59e0b',fontWeight:700,marginTop:2}}>⚠️ MANUALLY ADDED BY ADMIN — SHIP THIS</div>}
+                            </td>
+                            <td style={{padding:'4px 6px',color: it.manually_added?'#f59e0b':it.fulfillable_quantity>0?'var(--yellow)':'var(--green)'}}>
+                              {it.manually_added ? 'Ship manually' : it.fulfillable_quantity>0 ? it.fulfillable_quantity : 'Shipped'}
                             </td>
                             <td style={{padding:'4px 6px'}}>
-                              <input type="number" min="0" max={it.fulfillable_quantity}
-                                style={{width:54,fontSize:11,padding:'3px 6px',borderRadius:4,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--text)'}}
-                                value={shipQty[it.line_item_id]||0}
-                                disabled={it.fulfillable_quantity===0}
-                                onChange={e=>{
-                                  let v = parseInt(e.target.value)||0;
-                                  v = Math.max(0, Math.min(v, it.fulfillable_quantity));
-                                  setShipQty(p=>({...p,[it.line_item_id]:v}));
-                                }}/>
+                              {it.manually_added ? (
+                                <span style={{fontSize:10,color:'var(--text-muted)'}}>—</span>
+                              ) : (
+                                <input type="number" min="0" max={it.fulfillable_quantity}
+                                  style={{width:54,fontSize:11,padding:'3px 6px',borderRadius:4,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--text)'}}
+                                  value={shipQty[it.line_item_id]||0}
+                                  disabled={it.fulfillable_quantity===0}
+                                  onChange={e=>{
+                                    let v = parseInt(e.target.value)||0;
+                                    v = Math.max(0, Math.min(v, it.fulfillable_quantity));
+                                    setShipQty(p=>({...p,[it.line_item_id]:v}));
+                                  }}/>
+                              )}
                             </td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
-                    {shipFulfillItems.every(it=>it.fulfillable_quantity===0) && (
+                    {shipFulfillItems.some(it=>it.manually_added) && (
+                      <div style={{fontSize:11,color:'#f59e0b',marginTop:6}}>⚠️ This order has an item CROSCROW added manually — it isn't on Shopify, so it won't appear below. Ship it and arrange its tracking separately.</div>
+                    )}
+                    {shipFulfillItems.filter(it=>!it.manually_added).every(it=>it.fulfillable_quantity===0) && (
                       <div style={{fontSize:11,color:'var(--green)',marginTop:6}}>✓ All your items in this order have already been shipped.</div>
                     )}
                   </div>
