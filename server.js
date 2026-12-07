@@ -14090,36 +14090,67 @@ app.delete("/admin/orders/:id/price-overrides/:lineItemId", requirePermission('o
 // POST   /admin/orders/:id/item-edits/add            { variant_id, qty, vendor }
 // DELETE /admin/orders/:id/item-edits/added/:lineItemId
 
-// ── Admin: variant-level product search (for the "Add item" picker) ──────
-// Returns one row per VARIANT (not per product) with its own image/price/
-// sku, since that's the exact unit the item-edit endpoint needs a
-// variant_id for.
-app.get("/admin/product-variant-search", requirePermission('orders'), async (req, res) => {
+// Shared GraphQL → { product_id, title, vendor, image, variants:[...] } shaper,
+// used by both the search endpoint and the single-product lookup below.
+function shapeProductNode(p) {
+  const productImage = p.featuredImage?.url || null;
+  return {
+    product_id: p.id.replace(/\D/g, ''),
+    title: p.title,
+    vendor: p.vendor || '',
+    image: productImage,
+    variants: (p.variants?.edges || []).map(({ node: v }) => ({
+      variant_id: v.id.replace(/\D/g, ''),
+      variant_title: (v.title && v.title !== 'Default Title') ? v.title : 'Default',
+      sku: v.sku || '',
+      price: v.price,
+      image: v.image?.url || productImage,
+      available: v.availableForSale,
+    })),
+  };
+}
+
+// ── Admin: product search for the "Add item" picker ───────────────────────
+// One row per PRODUCT (with photo) — picking a product reveals its own
+// variant list to choose the exact size/variant from, instead of a messy
+// flat list repeating the same product once per size.
+app.get("/admin/product-search", requirePermission('orders'), async (req, res) => {
   try {
     const q = (req.query.q || '').trim();
-    if (!q) return res.json({ variants: [] });
-    const data = await shopifyGQL(`{ products(first: 10, query: "status:active AND title:*${q.replace(/"/g, '')}*") {
+    if (!q) return res.json({ products: [] });
+    const data = await shopifyGQL(`{ products(first: 15, query: "status:active AND title:*${q.replace(/"/g, '')}*") {
       edges { node { id title vendor featuredImage { url }
         variants(first: 50) { edges { node { id title sku price availableForSale image { url } } } } } } } }`);
     const edges = data.data?.products?.edges || [];
-    const variants = [];
-    for (const { node: p } of edges) {
-      const productImage = p.featuredImage?.url || null;
-      for (const { node: v } of (p.variants?.edges || [])) {
-        variants.push({
-          variant_id: v.id.replace(/\D/g, ''),
-          product_id: p.id.replace(/\D/g, ''),
-          product_title: p.title,
-          variant_title: (v.title && v.title !== 'Default Title') ? v.title : '',
-          sku: v.sku || '',
-          price: v.price,
-          vendor: p.vendor || '',
-          image: v.image?.url || productImage,
-          available: v.availableForSale,
-        });
-      }
-    }
-    res.json({ variants: variants.slice(0, 60) });
+    res.json({ products: edges.map(({ node: p }) => shapeProductNode(p)) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── Admin: a single product's variants, by product_id ─────────────────────
+// Used by the "Change size/variant" flow — we already know which product
+// the line item being swapped belongs to, so no search is needed at all,
+// just the size list to pick from.
+app.get("/admin/products/:productId/variants", requirePermission('orders'), async (req, res) => {
+  try {
+    const pRes = await shopifyREST(`/products/${req.params.productId}.json?fields=id,title,vendor,image,images,variants`);
+    const p = pRes?.product;
+    if (!p) return res.status(404).json({ error: 'Product not found on Shopify.' });
+    const productImage = p.image?.src || (p.images || [])[0]?.src || null;
+    const variantImageMap = Object.fromEntries((p.images || []).map(img => [img.id, img.src]));
+    res.json({
+      product_id: String(p.id),
+      title: p.title,
+      vendor: p.vendor || '',
+      image: productImage,
+      variants: (p.variants || []).map(v => ({
+        variant_id: String(v.id),
+        variant_title: (v.title && v.title !== 'Default Title') ? v.title : 'Default',
+        sku: v.sku || '',
+        price: v.price,
+        image: variantImageMap[v.image_id] || productImage,
+        available: (v.inventory_policy === 'continue') || (v.inventory_quantity > 0),
+      })),
+    });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 

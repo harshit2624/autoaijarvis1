@@ -1559,9 +1559,10 @@
     const [addQty,        setAddQty]        = useState('1');
     const [addVendor,     setAddVendor]     = useState('');
     const [addSearchQ,    setAddSearchQ]    = useState('');
-    const [addSearchRes,  setAddSearchRes]  = useState([]);
+    const [addSearchRes,  setAddSearchRes]  = useState([]); // grouped-by-product results
     const [addSearching,  setAddSearching]  = useState(false);
-    const [addPicked,     setAddPicked]     = useState(null); // selected variant from search
+    const [addProduct,    setAddProduct]    = useState(null); // the picked PRODUCT (with its own .variants[])
+    const [addPickedVariantId, setAddPickedVariantId] = useState(''); // which variant within addProduct is selected
     const [swapTarget,    setSwapTarget]    = useState(null); // line item being size/variant-swapped, or null for a plain add
 
     const loadReturnOverride = () => {
@@ -1693,18 +1694,35 @@
       if (!q.trim()) { setAddSearchRes([]); return; }
       addSearchTimer.current = setTimeout(() => {
         setAddSearching(true);
-        fetch(`${API}/admin/product-variant-search?q=${encodeURIComponent(q.trim())}`, { headers:{ Authorization:`Bearer ${token}` } })
-          .then(r=>r.json()).then(d=>setAddSearchRes(d.variants||[])).catch(()=>setAddSearchRes([]))
+        fetch(`${API}/admin/product-search?q=${encodeURIComponent(q.trim())}`, { headers:{ Authorization:`Bearer ${token}` } })
+          .then(r=>r.json()).then(d=>setAddSearchRes(d.products||[])).catch(()=>setAddSearchRes([]))
           .finally(()=>setAddSearching(false));
       }, 350);
     };
 
-    const pickAddItem = (v) => {
-      setAddPicked(v);
-      setAddVariantId(v.variant_id);
-      setAddVendor(v.vendor || '');
+    // Pick a PRODUCT from search results — reveals its variant list below,
+    // doesn't finalize anything yet (that happens in pickVariant).
+    const pickAddProduct = (p) => {
+      setAddProduct(p);
+      setAddVendor(p.vendor || '');
+      setAddPickedVariantId('');
+      setAddVariantId('');
       setAddSearchRes([]);
-      setAddSearchQ(`${v.product_title}${v.variant_title?' / '+v.variant_title:''}`);
+    };
+
+    const pickVariant = (variantId) => {
+      setAddPickedVariantId(variantId);
+      setAddVariantId(variantId);
+    };
+
+    // Swap mode never searches — we already know the product (from the line
+    // item being resized), so jump straight to its variant list.
+    const loadVariantsForSwap = (li) => {
+      setAddSearching(true);
+      fetch(`${API}/admin/products/${li.product_id}/variants`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>{ if (!d.error) setAddProduct(d); })
+        .catch(()=>{})
+        .finally(()=>setAddSearching(false));
     };
 
     const loadItemEdits = () => {
@@ -1714,7 +1732,7 @@
 
     const closeAddItemForm = () => {
       setAddItemOpen(false); setAddVariantId(''); setAddQty('1'); setAddVendor('');
-      setAddSearchQ(''); setAddSearchRes([]); setAddPicked(null); setSwapTarget(null);
+      setAddSearchQ(''); setAddSearchRes([]); setAddProduct(null); setAddPickedVariantId(''); setSwapTarget(null);
     };
 
     const removeLineItem = async (li) => {
@@ -2225,7 +2243,7 @@
                               style={{fontSize:10,padding:'3px 10px',borderRadius:4,border:'1px solid #ef4444',background:'none',color:'#ef4444',cursor:'pointer',marginRight:6}}>
                               🗑 Remove item
                             </button>
-                            <button onClick={()=>{ setSwapTarget(li); setAddItemOpen(true); }} disabled={itemEditBusy}
+                            <button onClick={()=>{ setSwapTarget(li); setAddItemOpen(true); loadVariantsForSwap(li); }} disabled={itemEditBusy}
                               style={{fontSize:10,padding:'3px 10px',borderRadius:4,border:'1px solid var(--border)',background:'var(--bg-card2)',color:'var(--text-muted)',cursor:'pointer'}}>
                               🔁 Change size/variant
                             </button>
@@ -2309,58 +2327,87 @@
                       ➕ Add item
                     </button>
                   ) : (
-                    <div style={{display:'flex',flexDirection:'column',gap:6,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:10,position:'relative'}}>
-                      {swapTarget ? (
-                        <div style={{fontSize:10,color:'var(--text-muted)'}}>Changing size/variant for <b style={{color:'var(--text)'}}>{swapTarget.title}{swapTarget.variant?' ('+swapTarget.variant+')':''}</b> — search and pick the replacement.</div>
-                      ) : (
-                        <div style={{fontSize:10,color:'var(--text-muted)'}}>Search by product name — pick the exact size/variant from the results.</div>
+                    <div style={{display:'flex',flexDirection:'column',gap:8,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:10}}>
+
+                      {/* Swap mode: no search at all — variants load straight from the current product */}
+                      {swapTarget && !addProduct && (
+                        <div style={{fontSize:11,color:'var(--text-muted)'}}>Loading sizes for <b style={{color:'var(--text)'}}>{swapTarget.title}</b>…</div>
                       )}
-                      <input className="form-input" placeholder="Search products…" value={addSearchQ}
-                        onChange={e=>{ setAddPicked(null); setAddVariantId(''); searchAddItems(e.target.value); }}
-                        style={{fontSize:11,padding:'6px 8px'}} autoFocus/>
 
-                      {addSearching && <div style={{fontSize:10,color:'var(--text-muted)'}}>Searching…</div>}
-
-                      {!addPicked && addSearchRes.length > 0 && (
-                        <div style={{maxHeight:260,overflowY:'auto',border:'1px solid var(--border)',borderRadius:6,background:'var(--bg-card)'}}>
-                          {addSearchRes.map((v,vi)=>(
-                            <div key={vi} onClick={()=>pickAddItem(v)}
-                              style={{display:'flex',alignItems:'center',gap:8,padding:'6px 8px',cursor:'pointer',borderBottom:vi<addSearchRes.length-1?'1px solid var(--border)':'none',opacity:v.available?1:0.5}}>
-                              {v.image
-                                ? <img src={v.image} alt="" style={{width:32,height:32,borderRadius:4,objectFit:'cover',flexShrink:0}}/>
-                                : <div style={{width:32,height:32,borderRadius:4,background:'var(--bg-card2)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:14,flexShrink:0}}>📦</div>
-                              }
-                              <div style={{flex:1,minWidth:0}}>
-                                <div style={{fontSize:11,color:'var(--text)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{v.product_title}</div>
-                                <div style={{fontSize:10,color:'var(--text-muted)'}}>{v.variant_title || 'Default'} · {v.vendor || '—'}{!v.available?' · Sold out':''}</div>
-                              </div>
-                              <div style={{fontSize:11,fontWeight:700,color:'var(--cyan)',flexShrink:0}}>{fmtCur(v.price)}</div>
+                      {/* Add mode, no product chosen yet: search box */}
+                      {!swapTarget && !addProduct && (
+                        <>
+                          <input className="form-input" placeholder="Search products by name…" value={addSearchQ}
+                            onChange={e=>searchAddItems(e.target.value)}
+                            style={{fontSize:11,padding:'6px 8px'}} autoFocus/>
+                          {addSearching && <div style={{fontSize:10,color:'var(--text-muted)'}}>Searching…</div>}
+                          {addSearchRes.length > 0 && (
+                            <div style={{maxHeight:280,overflowY:'auto',border:'1px solid var(--border)',borderRadius:6,background:'var(--bg-card)'}}>
+                              {addSearchRes.map((p,pi)=>(
+                                <div key={pi} onClick={()=>pickAddProduct(p)}
+                                  style={{display:'flex',alignItems:'center',gap:8,padding:'7px 8px',cursor:'pointer',borderBottom:pi<addSearchRes.length-1?'1px solid var(--border)':'none'}}>
+                                  {p.image
+                                    ? <img src={p.image} alt="" style={{width:36,height:36,borderRadius:4,objectFit:'cover',flexShrink:0}}/>
+                                    : <div style={{width:36,height:36,borderRadius:4,background:'var(--bg-card2)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:16,flexShrink:0}}>📦</div>
+                                  }
+                                  <div style={{flex:1,minWidth:0}}>
+                                    <div style={{fontSize:11,color:'var(--text)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{p.title}</div>
+                                    <div style={{fontSize:10,color:'var(--text-muted)'}}>{p.vendor || '—'} · {p.variants.length} size{p.variants.length!==1?'s':''}</div>
+                                  </div>
+                                </div>
+                              ))}
                             </div>
-                          ))}
-                        </div>
+                          )}
+                        </>
                       )}
 
-                      {addPicked && (
-                        <div style={{display:'flex',alignItems:'center',gap:8,padding:'6px 8px',border:'1px solid #22c55e',borderRadius:6,background:'rgba(34,197,94,0.08)'}}>
-                          {addPicked.image
-                            ? <img src={addPicked.image} alt="" style={{width:36,height:36,borderRadius:4,objectFit:'cover',flexShrink:0}}/>
-                            : <div style={{width:36,height:36,borderRadius:4,background:'var(--bg-card2)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:16,flexShrink:0}}>📦</div>
-                          }
-                          <div style={{flex:1,minWidth:0}}>
-                            <div style={{fontSize:11,color:'var(--text)',fontWeight:600}}>{addPicked.product_title}</div>
-                            <div style={{fontSize:10,color:'var(--text-muted)'}}>{addPicked.variant_title || 'Default'} · {fmtCur(addPicked.price)}</div>
+                      {/* A product is selected (search pick, or auto-loaded for swap): show it + its variant chips */}
+                      {addProduct && (
+                        <>
+                          <div style={{display:'flex',alignItems:'center',gap:8}}>
+                            {addProduct.image
+                              ? <img src={addProduct.image} alt="" style={{width:40,height:40,borderRadius:4,objectFit:'cover',flexShrink:0}}/>
+                              : <div style={{width:40,height:40,borderRadius:4,background:'var(--bg-card)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:16,flexShrink:0}}>📦</div>
+                            }
+                            <div style={{flex:1,minWidth:0}}>
+                              <div style={{fontSize:12,color:'var(--text)',fontWeight:600,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{addProduct.title}</div>
+                              <div style={{fontSize:10,color:'var(--text-muted)'}}>{addProduct.vendor || '—'}</div>
+                            </div>
+                            {!swapTarget && (
+                              <button onClick={()=>{ setAddProduct(null); setAddPickedVariantId(''); setAddVariantId(''); setAddSearchQ(''); }}
+                                style={{fontSize:10,padding:'3px 8px',borderRadius:4,border:'1px solid var(--border)',background:'none',color:'var(--text-muted)',cursor:'pointer',flexShrink:0}}>
+                                ↩ Change product
+                              </button>
+                            )}
                           </div>
-                          <button onClick={()=>{setAddPicked(null); setAddVariantId(''); setAddSearchQ('');}}
-                            style={{fontSize:10,padding:'3px 8px',borderRadius:4,border:'1px solid var(--border)',background:'none',color:'var(--text-muted)',cursor:'pointer'}}>
-                            Change
-                          </button>
+
+                          <div style={{fontSize:10,color:'var(--text-muted)'}}>Pick a size/variant:</div>
+                          <div style={{display:'flex',flexWrap:'wrap',gap:6}}>
+                            {addProduct.variants.map(v=>(
+                              <button key={v.variant_id} onClick={()=>pickVariant(v.variant_id)} disabled={!v.available}
+                                title={!v.available?'Sold out':''}
+                                style={{
+                                  fontSize:11, padding:'6px 10px', borderRadius:6, cursor:v.available?'pointer':'not-allowed',
+                                  opacity:v.available?1:0.4,
+                                  border: addPickedVariantId===v.variant_id ? '1px solid #22c55e' : '1px solid var(--border)',
+                                  background: addPickedVariantId===v.variant_id ? 'rgba(34,197,94,0.15)' : 'var(--bg-card)',
+                                  color: addPickedVariantId===v.variant_id ? '#22c55e' : 'var(--text)',
+                                  fontWeight: addPickedVariantId===v.variant_id ? 700 : 500,
+                                }}>
+                                {v.variant_title}{!v.available?' · Sold out':''} · {fmtCur(v.price)}
+                              </button>
+                            ))}
+                          </div>
+                        </>
+                      )}
+
+                      {!swapTarget && addProduct && addPickedVariantId && (
+                        <div style={{display:'flex',gap:6}}>
+                          <input className="form-input" type="number" min="1" placeholder="Qty" value={addQty} onChange={e=>setAddQty(e.target.value)} style={{fontSize:11,padding:'6px 8px',width:70}}/>
+                          <input className="form-input" placeholder="Vendor (optional override)" value={addVendor} onChange={e=>setAddVendor(e.target.value)} style={{fontSize:11,padding:'6px 8px',flex:1}}/>
                         </div>
                       )}
 
-                      <div style={{display:'flex',gap:6}}>
-                        {!swapTarget && <input className="form-input" type="number" min="1" placeholder="Qty" value={addQty} onChange={e=>setAddQty(e.target.value)} style={{fontSize:11,padding:'6px 8px',width:70}}/>}
-                        {!swapTarget && <input className="form-input" placeholder="Vendor (optional override)" value={addVendor} onChange={e=>setAddVendor(e.target.value)} style={{fontSize:11,padding:'6px 8px',flex:1}}/>}
-                      </div>
                       <div style={{display:'flex',gap:6}}>
                         <button onClick={addLineItem} disabled={itemEditBusy || !addVariantId}
                           style={{fontSize:11,padding:'6px 12px',borderRadius:4,border:'none',background:'#22c55e',color:'#000',cursor:'pointer',fontWeight:700,opacity:(!addVariantId||itemEditBusy)?0.5:1}}>
