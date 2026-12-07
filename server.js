@@ -25799,6 +25799,12 @@ app.get("/order/lookup", async (req, res) => {
     if (order.cancelled_at) return res.status(400).json({ error: "This order has been cancelled." });
 
     const orderItemEdit = await mdb.collection('order_item_edits').findOne({ shopify_id: String(order.id) }, { projection: { _id: 0 } }).catch(() => null);
+    // Compute the refund/collect diff off the order's ORIGINAL (pre-overlay)
+    // line items — calcOrderEditPriceDiff applies the edits overlay itself,
+    // so merging order.line_items in place first would double-apply added_items.
+    const editPriceDiff = (orderItemEdit && (orderItemEdit.added_items?.length || orderItemEdit.removed_line_item_ids?.length))
+      ? calcOrderEditPriceDiff(order, orderItemEdit, order.financial_status === 'paid' ? 'prepaid' : 'cod')
+      : null;
     order.line_items = mergeEditsIntoShopifyLineItems(order.line_items, orderItemEdit);
 
     const meta = await mdb.collection('order_meta').findOne({ shopify_id: String(order.id) }, { projection: { _id: 0 } }) || {};
@@ -25880,6 +25886,16 @@ app.get("/order/lookup", async (req, res) => {
         zip: order.shipping_address.zip || '',
         country: order.shipping_address.country || '',
         phone: order.shipping_address.phone || '',
+      } : null,
+      // Only present when admin has edited this order's items — shown as an
+      // extra line under the payment summary: what was actually paid, what
+      // the edited order now comes to, and whether that's a refund due or
+      // extra to collect. Never exposes the discount code/breakdown.
+      edit_price_diff: editPriceDiff && editPriceDiff.direction !== 'none' ? {
+        paid: editPriceDiff.original_total,
+        new_total: editPriceDiff.new_total,
+        direction: editPriceDiff.direction,
+        amount: editPriceDiff.amount,
       } : null,
     });
   } catch (e) {

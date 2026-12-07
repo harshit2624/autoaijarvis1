@@ -1486,6 +1486,12 @@ function renderTrack(d) {
       rows += `<div class="summary-row"><span class="summary-label">Payment</span><span class="summary-val" style="color:var(--amber,#b45309)">Pending — Cash on Delivery</span></div>`;
       rows += `<div class="summary-row"><span class="summary-label">Due on delivery</span><span class="summary-val">₹${fmt(codDue)}</span></div>`;
     }
+    if (d.edit_price_diff) {
+      const pd = d.edit_price_diff;
+      const isRefund = pd.direction === 'refund';
+      rows += `<div class="summary-row"><span class="summary-label">New order total (after edit)</span><span class="summary-val">₹${fmt(pd.new_total)}</span></div>`;
+      rows += `<div class="summary-row"><span class="summary-label" style="color:${isRefund?'var(--green,#16a34a)':'#b45309'};font-weight:600">${isRefund?'Refund due to you':'Extra amount due from you'}</span><span class="summary-val" style="color:${isRefund?'var(--green,#16a34a)':'#b45309'};font-weight:700">₹${fmt(pd.amount)}</span></div>`;
+    }
     card.innerHTML = rows;
   })();
 
