@@ -2314,28 +2314,29 @@ function composeEditNotice(kind, { orderName, vendorName, customerName, itemLabe
   if (vendorName)   rows.push(`VENDOR    *${vendorName}*`);
   if (customerName) rows.push(`CUSTOMER  *${customerName}*`);
 
-  let title, bodyLines = [];
+  let title, emoji, bodyLines = [];
   if (kind === 'add') {
-    title = 'NEW ITEM ADDED';
+    title = 'NEW ITEM ADDED'; emoji = '➕';
     bodyLines.push(`ITEM      ${itemLabel}`);
   } else if (kind === 'remove_full') {
-    title = 'ORDER CANCELLED FOR VENDOR';
+    title = 'ORDER CANCELLED FOR VENDOR'; emoji = '❌';
     bodyLines.push('All of this vendor\'s items were removed from the order.');
   } else if (kind === 'remove_partial') {
-    title = 'ITEM REMOVED';
+    title = 'ITEM REMOVED'; emoji = '🗑️';
     bodyLines.push(`ITEM      ${itemLabel}`);
   } else if (kind === 'swap') {
-    title = 'SIZE / VARIANT CHANGED';
+    title = 'SIZE / VARIANT CHANGED'; emoji = '🔁';
     bodyLines.push(`FROM      ${itemLabel}`);
     bodyLines.push(`TO        ${newItemLabel}`);
   } else {
-    title = 'ORDER UPDATED';
+    title = 'ORDER UPDATED'; emoji = '✏️';
   }
 
   return [
     '▪ C R O S C R O W ▪',
-    title,
-    '────────────────',
+    '',
+    `${title} ${emoji}`,
+    '───',
     ...rows,
     '',
     ...bodyLines,
