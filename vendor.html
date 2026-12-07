@@ -1611,6 +1611,7 @@
                 <tbody>
                   {order.myItems.map(item => {
                     const img = productImages[item.product_id] || null;
+                    const manuallyAdded = String(item.id||'').startsWith('local_');
                     return (
                     <tr key={item.id} className={item.fulfilled?'item-done':''}>
                       <td style={{maxWidth:220}}>
@@ -1619,7 +1620,10 @@
                             ? <img src={img} alt="" style={{width:40,height:40,borderRadius:6,objectFit:'cover',border:'1px solid var(--border)',flexShrink:0}}/>
                             : <div style={{width:40,height:40,borderRadius:6,background:'var(--bg-card2)',border:'1px solid var(--border)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:18,flexShrink:0}}>📦</div>
                           }
-                          <span style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{item.title}</span>
+                          <div style={{minWidth:0}}>
+                            <div style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{item.title}</div>
+                            {manuallyAdded && <div style={{fontSize:9,color:'#ef4444',fontWeight:700,marginTop:1}}>⚠️ MANUALLY ADDED BY ADMIN — SHIP THIS</div>}
+                          </div>
                         </div>
                       </td>
                       <td style={{color:'var(--text-muted)',fontSize:11}}>{item.sku||'—'}</td>
@@ -2479,6 +2483,9 @@
                                 <div style={{color:'var(--text-dim)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',maxWidth:170}}>{item.title}</div>
                                 {item.variant && item.variant !== 'Default Title' && (
                                   <div style={{fontSize:10,color:'var(--text-muted)',fontWeight:500,marginTop:1}}>{item.variant}</div>
+                                )}
+                                {String(item.id||'').startsWith('local_') && (
+                                  <div style={{fontSize:9,color:'#ef4444',fontWeight:700,marginTop:1}}>⚠️ MANUALLY ADDED</div>
                                 )}
                               </div>
                             ))}

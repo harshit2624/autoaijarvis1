@@ -2307,8 +2307,10 @@ function calcOrderEditPriceDiff(order, edit) {
 // Nicely spaced, bolded (*text*) block — matches the format every other
 // ops alert in this file already uses. Returns a multi-line string; only
 // safe to send as a free-form session message, NEVER as a template body
-// param (Meta rejects newlines/tabs there) — previewEditNotice below
-// handles that split.
+// param (Meta rejects newlines/tabs there) — sendVendorEditNotice/
+// sendCustomerEditNotice below only use this for the session-message path,
+// falling back to the approved template (whose formatting is static) when
+// no session is open.
 function composeEditNotice(kind, { orderName, vendorName, customerName, itemLabel, newItemLabel, note }) {
   const rows = [`ORDER     *${orderName}*`];
   if (vendorName)   rows.push(`VENDOR    *${vendorName}*`);
@@ -2344,23 +2346,54 @@ function composeEditNotice(kind, { orderName, vendorName, customerName, itemLabe
   ].join('\n');
 }
 
-// Vendor/customer WA templates for item-edit notices aren't submitted to
-// Meta yet (standing rule: never submit a new template without previewing
-// the exact copy on admin's own WA first). Until that happens, route the
-// notice through admin's own WA, clearly labelled as a preview — as a
-// free-form session message when possible (keeps the nice formatting/
-// bold), falling back to the approved ops-alert TEMPLATE only if the
-// session window is closed, flattened to one line since Meta template
-// params reject newlines.
-async function previewEditNotice(audienceLabel, phoneHint, niceText) {
-  const header = `[PREVIEW → would notify ${audienceLabel}${phoneHint ? ' (' + phoneHint + ')' : ''}]`;
-  const full = `${header}\n${niceText}`;
+// All 7 item-edit templates APPROVED by Meta 2026-12-07 (confirmed via
+// GET /message_templates) — real sends to the vendor/customer now, not a
+// preview to admin. Tries a free-form session message first (keeps the
+// nice multi-line/bold formatting if their 24h window is open), falls
+// back to the matching approved template (its formatting is baked into
+// the template's own static text, so params here are plain single-line
+// values — order name, vendor/customer name, item label(s)).
+async function sendVendorEditNotice(vendorName, kind, ctx) {
+  if (!mdb || !vendorName) return;
+  const vp = await mdb.collection('vendor_profiles').findOne({ vendor_name: vendorName }, { projection: { phone: 1 } }).catch(() => null);
+  const phone10 = (vp?.phone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
+  if (phone10.length !== 10) return;
+  const jid = `91${phone10}@s.whatsapp.net`;
+
   try {
-    const sessionResult = await waCloudSendSession(`91${WA_ADMIN_NO}@s.whatsapp.net`, { text: full });
+    const sessionResult = await waCloudSendSession(jid, { text: composeEditNotice(kind, { ...ctx, vendorName }) });
     if (sessionResult.sent) return;
   } catch {}
-  const flat = full.replace(/[─]+/g, '-').replace(/\s*\n\s*/g, '  |  ');
-  await sendWACloudTemplate({ phone10: WA_ADMIN_NO, templateName: WA_TPL.ADMIN_ALERT, bodyParams: ['Order Item Edit (preview)', flat] }).catch(() => {});
+
+  const tplMap = {
+    add:            [WA_TPL.VENDOR_ITEM_ADDED,          [ctx.orderName, vendorName, ctx.itemLabel]],
+    remove_full:    [WA_TPL.VENDOR_ITEM_REMOVED_FULL,   [ctx.orderName, vendorName]],
+    remove_partial: [WA_TPL.VENDOR_ITEM_REMOVED_PARTIAL,[ctx.orderName, vendorName, ctx.itemLabel]],
+    swap:           [WA_TPL.VENDOR_ITEM_VARIANT_CHANGED,[ctx.orderName, vendorName, ctx.itemLabel, ctx.newItemLabel]],
+  };
+  const [templateName, bodyParams] = tplMap[kind] || [];
+  if (!templateName) return;
+  await sendWACloudTemplate({ phone10, templateName, bodyParams }).catch(() => {});
+}
+
+async function sendCustomerEditNotice(rawPhone, customerName, kind, ctx) {
+  const phone10 = (rawPhone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
+  if (phone10.length !== 10) return;
+  const jid = `91${phone10}@s.whatsapp.net`;
+
+  try {
+    const sessionResult = await waCloudSendSession(jid, { text: composeEditNotice(kind, { ...ctx, customerName }) });
+    if (sessionResult.sent) return;
+  } catch {}
+
+  const tplMap = {
+    add:            [WA_TPL.CUSTOMER_ITEM_ADDED,          [ctx.orderName, customerName, ctx.itemLabel]],
+    remove_partial: [WA_TPL.CUSTOMER_ITEM_REMOVED,        [ctx.orderName, customerName, ctx.itemLabel]],
+    swap:           [WA_TPL.CUSTOMER_ITEM_VARIANT_CHANGED,[ctx.orderName, customerName, ctx.itemLabel, ctx.newItemLabel]],
+  };
+  const [templateName, bodyParams] = tplMap[kind] || [];
+  if (!templateName) return;
+  await sendWACloudTemplate({ phone10, templateName, bodyParams }).catch(() => {});
 }
 
 async function tagOrderManuallyEdited(shopifyId) {
@@ -14198,8 +14231,8 @@ app.post("/admin/orders/:id/item-edits/remove", requirePermission('orders'), asy
       const vendorRemaining = effective.filter(x => (x.vendor || '') === vendor).length;
       const custName = order.customer ? `${order.customer.first_name || ''} ${order.customer.last_name || ''}`.trim() : (order.shipping_address?.name || 'Customer');
       const kind = vendorRemaining === 0 ? 'remove_full' : 'remove_partial';
-      await previewEditNotice(`VENDOR ${vendor}`, '', composeEditNotice(kind, { orderName: order.name, vendorName: vendor, itemLabel, note: 'Check your vendor panel for the updated order details.' }));
-      await previewEditNotice(`CUSTOMER ${custName}`, order.shipping_address?.phone || '', composeEditNotice('remove_partial', { orderName: order.name, customerName: custName, itemLabel, note: 'We will share any refund due separately.' }));
+      await sendVendorEditNotice(vendor, kind, { orderName: order.name, itemLabel, note: 'Check your vendor panel for the updated order details.' });
+      await sendCustomerEditNotice(order.shipping_address?.phone || '', custName, 'remove_partial', { orderName: order.name, itemLabel, note: 'We will share any refund due separately.' });
     }
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -14255,8 +14288,8 @@ app.post("/admin/orders/:id/item-edits/add", requirePermission('orders'), async 
 
     if (order) {
       const custName = order.customer ? `${order.customer.first_name || ''} ${order.customer.last_name || ''}`.trim() : (order.shipping_address?.name || 'Customer');
-      await previewEditNotice(`VENDOR ${newItem.vendor}`, '', composeEditNotice('add', { orderName: order.name, vendorName: newItem.vendor, itemLabel, note: 'Check your vendor panel for the updated order details.' }));
-      await previewEditNotice(`CUSTOMER ${custName}`, order.shipping_address?.phone || '', composeEditNotice('add', { orderName: order.name, customerName: custName, itemLabel, note: 'We will share any extra amount to collect separately.' }));
+      await sendVendorEditNotice(newItem.vendor, 'add', { orderName: order.name, itemLabel, note: 'Check your vendor panel for the updated order details.' });
+      await sendCustomerEditNotice(order.shipping_address?.phone || '', custName, 'add', { orderName: order.name, itemLabel, note: 'We will share any extra amount to collect separately.' });
     }
     res.json({ success: true, item: newItem });
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -14307,8 +14340,8 @@ app.post("/admin/orders/:id/item-edits/change-variant", requirePermission('order
 
     if (order && vendor) {
       const custName = order.customer ? `${order.customer.first_name || ''} ${order.customer.last_name || ''}`.trim() : (order.shipping_address?.name || 'Customer');
-      await previewEditNotice(`VENDOR ${vendor}`, '', composeEditNotice('swap', { orderName: order.name, vendorName: vendor, itemLabel: oldLabel, newItemLabel: newLabel, note: 'Check your vendor panel for the updated order details.' }));
-      await previewEditNotice(`CUSTOMER ${custName}`, order.shipping_address?.phone || '', composeEditNotice('swap', { orderName: order.name, customerName: custName, itemLabel: oldLabel, newItemLabel: newLabel }));
+      await sendVendorEditNotice(vendor, 'swap', { orderName: order.name, itemLabel: oldLabel, newItemLabel: newLabel, note: 'Check your vendor panel for the updated order details.' });
+      await sendCustomerEditNotice(order.shipping_address?.phone || '', custName, 'swap', { orderName: order.name, itemLabel: oldLabel, newItemLabel: newLabel });
     }
     res.json({ success: true, item: newItem });
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -33369,6 +33402,16 @@ const WA_TPL = {
   VENDOR_STUCK_ORDER_NUDGE: 'vendor_stuck_order_nudge',
   VENDOR_DISPATCH_WARNING: 'vendor_dispatch_warning',
   VENDOR_PENALTY_TRIGGERED: 'vendor_penalty_triggered',
+  // Order item-edit notices (add/remove/change-variant on order_item_edits)
+  // — all 7 APPROVED by Meta 2026-12-07, see
+  // memory/project_wa_template_pending_approvals.md.
+  VENDOR_ITEM_ADDED: 'vendor_item_added',
+  VENDOR_ITEM_REMOVED_FULL: 'vendor_item_removed_full',
+  VENDOR_ITEM_REMOVED_PARTIAL: 'vendor_item_removed_partial',
+  VENDOR_ITEM_VARIANT_CHANGED: 'vendor_item_variant_changed',
+  CUSTOMER_ITEM_ADDED: 'customer_item_added',
+  CUSTOMER_ITEM_REMOVED: 'customer_item_removed',
+  CUSTOMER_ITEM_VARIANT_CHANGED: 'customer_item_variant_changed',
   // Submitted to Meta 2026-10-29, PENDING review — see
   // memory/project_wa_template_pending_approvals.md. Until approved,
   // sendWACloudTemplate's call below will fail (template not found/not
