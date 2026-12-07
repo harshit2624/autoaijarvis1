@@ -2280,27 +2280,46 @@ async function getOrderEditContext(shopifyId) {
   return od?.order || null;
 }
 
-// Same proportional-discount method used for the ODD GRAB forward-shipment
-// CSV: keep the ORIGINAL discount ratio (amount ÷ pre-discount subtotal)
-// and scale it to the new, post-edit subtotal — rather than assuming the
-// discount still applies dollar-for-dollar once items change.
-function calcOrderEditPriceDiff(order, edit) {
+// Recomputes the order's REAL discount rule instead of just re-scaling the
+// original ₹ amount — the old proportional-ratio method didn't know FLAT200
+// is conditional on cart having 2+ items, so it silently kept crediting it
+// even on a post-edit single-item order. The actual stacked rule (confirmed
+// against #4638's live numbers, 2026-12-08): the cart-progress coupon
+// (currently FLAT200, min 2 items — matches live cc_cart_progress_min_items/
+// cc_cart_progress_discount in the theme's settings_data.json) comes off the
+// PRODUCT subtotal first, then GoKwik's separate 5% prepaid-only discount
+// applies to what's left. Shipping is never discounted either way.
+const CART_DISCOUNT_MIN_ITEMS = 2;
+const CART_DISCOUNT_FLAT = 200;
+const GOKWIK_PREPAID_DISCOUNT_PCT = 0.05;
+function calcOrderEditPriceDiff(order, edit, payType) {
   if (!order) return null;
-  const originalItems = order.line_items || [];
-  const originalSubtotal = originalItems.reduce((s, li) => s + parseFloat(li.price || 0) * (li.quantity || 1), 0);
-  const effectiveItems = mergeEditsIntoShopifyLineItems(originalItems, edit);
+  const effectiveItems = mergeEditsIntoShopifyLineItems(order.line_items || [], edit);
+  const effectiveItemCount = effectiveItems.reduce((s, li) => s + (li.quantity || 1), 0);
   const effectiveSubtotal = effectiveItems.reduce((s, li) => s + parseFloat(li.price || 0) * (li.quantity || 1), 0);
-  const totalDiscount = parseFloat(order.total_discounts || 0);
-  const discountRatio = originalSubtotal > 0 ? (totalDiscount / originalSubtotal) : 0;
-  const effectiveDiscount = parseFloat((effectiveSubtotal * discountRatio).toFixed(2));
+
+  const qualifiesForCartDiscount = effectiveItemCount >= CART_DISCOUNT_MIN_ITEMS;
+  const flatDiscount = qualifiesForCartDiscount ? CART_DISCOUNT_FLAT : 0;
+  const afterFlat = Math.max(0, effectiveSubtotal - flatDiscount);
+  const isPrepaid = payType === 'prepaid';
+  const prepaidDiscount = isPrepaid ? parseFloat((afterFlat * GOKWIK_PREPAID_DISCOUNT_PCT).toFixed(2)) : 0;
+  const totalDiscount = parseFloat((flatDiscount + prepaidDiscount).toFixed(2));
+
   const shipping = (order.shipping_lines || []).reduce((s, l) => s + parseFloat(l.price || 0), 0);
-  const newTotal = parseFloat(Math.max(0, effectiveSubtotal - effectiveDiscount + shipping).toFixed(2));
+  const newTotal = parseFloat(Math.max(0, effectiveSubtotal - totalDiscount + shipping).toFixed(2));
   const originalTotal = parseFloat(order.total_price || 0);
   const diff = parseFloat((newTotal - originalTotal).toFixed(2));
   return {
     original_total: originalTotal, new_total: newTotal, diff,
     direction: diff > 0.01 ? 'collect' : diff < -0.01 ? 'refund' : 'none',
     amount: Math.abs(diff),
+    discount_breakdown: {
+      qualifies_cart_discount: qualifiesForCartDiscount,
+      cart_discount: flatDiscount,
+      prepaid_discount_applied: isPrepaid,
+      prepaid_discount: prepaidDiscount,
+      total_discount: totalDiscount,
+    },
   };
 }
 
@@ -14192,11 +14211,13 @@ app.get("/admin/orders/:id/item-edits", requirePermission('orders'), async (req,
     const id = String(req.params.id);
     const edit = await mdb.collection('order_item_edits').findOne({ shopify_id: id }, { projection: { _id: 0 } });
     const order = await getOrderEditContext(id);
+    const meta = await mdb.collection('order_meta').findOne({ shopify_id: id }, { projection: { payment_type: 1, _id: 0 } });
+    const payType = meta?.payment_type || (order ? paymentTypeFromFinancial(order.financial_status) : 'cod');
     res.json({
       removed_line_item_ids: edit?.removed_line_item_ids || [],
       added_items: edit?.added_items || [],
       edit_log: edit?.edit_log || [],
-      price_diff: calcOrderEditPriceDiff(order, edit),
+      price_diff: calcOrderEditPriceDiff(order, edit, payType),
     });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

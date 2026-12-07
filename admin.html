@@ -2431,7 +2431,17 @@
                         : `💰 Collect ₹${itemEdits.price_diff.amount.toFixed(2)} more from customer`}
                     </div>
                     <div style={{fontSize:10,color:'var(--text-muted)',marginTop:2}}>
-                      Original total {fmtCur(itemEdits.price_diff.original_total)} → New total {fmtCur(itemEdits.price_diff.new_total)} (discount re-applied proportionally). This is a display-only calculation — no refund/charge or message is sent automatically.
+                      Original total {fmtCur(itemEdits.price_diff.original_total)} → New total {fmtCur(itemEdits.price_diff.new_total)}.
+                    </div>
+                    {itemEdits.price_diff.discount_breakdown && (
+                      <div style={{fontSize:10,color:'var(--text-muted)',marginTop:4,paddingTop:4,borderTop:'1px solid var(--border)'}}>
+                        Discount — {itemEdits.price_diff.discount_breakdown.qualifies_cart_discount ? `₹${itemEdits.price_diff.discount_breakdown.cart_discount} (2+ items)` : 'none (fewer than 2 items)'}
+                        {itemEdits.price_diff.discount_breakdown.prepaid_discount_applied && ` + ₹${itemEdits.price_diff.discount_breakdown.prepaid_discount} (5% prepaid)`}
+                        {' '}= ₹{itemEdits.price_diff.discount_breakdown.total_discount} total. Shipping not discounted.
+                      </div>
+                    )}
+                    <div style={{fontSize:10,color:'var(--text-muted)',marginTop:4}}>
+                      This is a display-only calculation — no refund/charge or message is sent automatically.
                     </div>
                   </div>
                 )}
