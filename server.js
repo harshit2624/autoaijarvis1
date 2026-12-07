@@ -25798,6 +25798,9 @@ app.get("/order/lookup", async (req, res) => {
     if (!order) return res.status(404).json({ error: "Order not found. Please check your order number." });
     if (order.cancelled_at) return res.status(400).json({ error: "This order has been cancelled." });
 
+    const orderItemEdit = await mdb.collection('order_item_edits').findOne({ shopify_id: String(order.id) }, { projection: { _id: 0 } }).catch(() => null);
+    order.line_items = mergeEditsIntoShopifyLineItems(order.line_items, orderItemEdit);
+
     const meta = await mdb.collection('order_meta').findOne({ shopify_id: String(order.id) }, { projection: { _id: 0 } }) || {};
     const isPrepaid = order.financial_status === 'paid';
     const advancePaid = parseFloat(meta.advance_paid || 0);
