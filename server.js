@@ -363,11 +363,16 @@ async function snapshotOrder(payload) {
   const customerName = payload.shipping_address
     ? `${payload.shipping_address.first_name||''} ${payload.shipping_address.last_name||''}`.trim()
     : payload.customer ? `${payload.customer.first_name||''} ${payload.customer.last_name||''}`.trim() : '';
-  const items = (payload.line_items || []).map(li => ({
+  let items = (payload.line_items || []).map(li => ({
     line_item_id: li.id, product_id: li.product_id, variant_id: li.variant_id,
     title: li.title, variant_title: li.variant_title, sku: li.sku,
     qty: li.quantity, price: li.price, vendor: li.vendor || '',
   }));
+  // Admin manual item edits (add/remove) are never pushed back to Shopify —
+  // they only need to show up everywhere WE read orders from. Reapply on
+  // every snapshot so the next webhook can't silently discard an edit.
+  const itemEdit = mdb ? await mdb.collection('order_item_edits').findOne({ shopify_id: sid }, { projection: { _id: 0 } }) : null;
+  items = mergeEditsIntoMetaItems(items, itemEdit);
   const vendors = [...new Set(items.map(i => i.vendor).filter(Boolean))];
   const fulfillments = (payload.fulfillments || []).map(f => ({
     tracking_number: f.tracking_number || '',
@@ -2226,6 +2231,64 @@ async function createShopifyDiscountCode(customerId, amount, currency = 'INR', o
   return { code: dcData.discount_code.code, priceRuleId, discountCodeId: dcData.discount_code.id, amount: amt, currency, minOrderAmount: amt };
 }
 
+// ── Admin manual item edits — overlay merged onto every order we read ──────
+// Deliberately NOT pushed back to Shopify (no Order Edit API call, no
+// "must be unfulfilled" restriction, works on any order anytime) — it only
+// needs to show up everywhere WE read orders from: settlements, vendor
+// panel, order_meta snapshot, tracking page. fetchAllOrders() is the one
+// chokepoint nearly every consumer funnels through, so merging there covers
+// settlements + vendor panel in one place; snapshotOrder() gets its own
+// merge (see above) since it builds order_meta.items from a single webhook
+// payload, never through fetchAllOrders.
+function mergeEditsIntoShopifyLineItems(lineItems, edit) {
+  if (!edit) return lineItems;
+  let items = lineItems || [];
+  const removed = new Set((edit.removed_line_item_ids || []).map(String));
+  if (removed.size) items = items.filter(li => !removed.has(String(li.id)));
+  for (const a of (edit.added_items || [])) {
+    items = [...items, {
+      id: a.line_item_id, product_id: a.product_id, variant_id: a.variant_id,
+      title: a.title, variant_title: a.variant_title, sku: a.sku,
+      price: a.price, quantity: a.qty, vendor: a.vendor,
+      discount_allocations: [], fulfillable_quantity: a.qty, fulfillment_status: null,
+    }];
+  }
+  return items;
+}
+function mergeEditsIntoMetaItems(items, edit) {
+  if (!edit) return items;
+  let out = items || [];
+  const removed = new Set((edit.removed_line_item_ids || []).map(String));
+  if (removed.size) out = out.filter(i => !removed.has(String(i.line_item_id)));
+  for (const a of (edit.added_items || [])) out = [...out, { ...a }];
+  return out;
+}
+async function applyItemEditsOverlay(allOrders) {
+  if (!mdb || !allOrders.length) return allOrders;
+  const ids = [...new Set(allOrders.map(o => String(o.id)))];
+  const edits = await mdb.collection('order_item_edits').find({ shopify_id: { $in: ids } }, { projection: { _id: 0 } }).toArray();
+  if (!edits.length) return allOrders;
+  const editMap = new Map(edits.map(e => [e.shopify_id, e]));
+  for (const o of allOrders) {
+    const e = editMap.get(String(o.id));
+    if (e) o.line_items = mergeEditsIntoShopifyLineItems(o.line_items, e);
+  }
+  return allOrders;
+}
+async function tagOrderManuallyEdited(shopifyId) {
+  try {
+    const token = await getAccessToken();
+    const currentOd = await shopifyREST(`/orders/${shopifyId}.json?fields=id,tags`).catch(() => null);
+    const currentTags = (currentOd?.order?.tags || '').split(',').map(t => t.trim()).filter(Boolean);
+    if (currentTags.some(t => t.includes('Manually Edited'))) return;
+    currentTags.push('⚠️ Manually Edited');
+    await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/orders/${shopifyId}.json`, {
+      method: "PUT", headers: { "X-Shopify-Access-Token": token, "Content-Type": "application/json" },
+      body: JSON.stringify({ order: { id: shopifyId, tags: currentTags.join(', ') } }),
+    });
+  } catch (e) { console.error('tagOrderManuallyEdited error:', e.message); }
+}
+
 // ── Fetch ALL orders using cursor-based pagination ─────────────────────────
 // Shopify's default window is ~60 days. Pass created_at_min to go further back.
 // Note: date filters only go on the FIRST request — page_info cursors carry the
@@ -2256,6 +2319,7 @@ async function fetchAllOrders(status = "any", createdAtMin = null, createdAtMax 
   }
 
   console.log(`✅  fetchAllOrders complete — ${allOrders.length} total`);
+  await applyItemEditsOverlay(allOrders);
   return allOrders;
 }
 
@@ -13914,6 +13978,95 @@ app.post("/admin/orders/:id/price-overrides", requirePermission('orders'), async
 app.delete("/admin/orders/:id/price-overrides/:lineItemId", requirePermission('orders'), async (req, res) => {
   try {
     await mdb.collection('order_price_overrides').deleteOne({ shopify_order_id: String(req.params.id), line_item_id: String(req.params.lineItemId) });
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// ── Admin: manually edit an order's items (remove / add) ──────────────────
+// Never pushed to Shopify — see mergeEditsIntoShopifyLineItems/fetchAllOrders
+// comment. Tags the Shopify order "⚠️ Manually Edited" so it's visibly
+// flagged there too, even though the actual line items aren't touched.
+// GET    /admin/orders/:id/item-edits
+// POST   /admin/orders/:id/item-edits/remove        { line_item_id }
+// POST   /admin/orders/:id/item-edits/undo-remove    { line_item_id }
+// POST   /admin/orders/:id/item-edits/add            { variant_id, qty, vendor }
+// DELETE /admin/orders/:id/item-edits/added/:lineItemId
+
+app.get("/admin/orders/:id/item-edits", requirePermission('orders'), async (req, res) => {
+  try {
+    const edit = await mdb.collection('order_item_edits').findOne({ shopify_id: String(req.params.id) }, { projection: { _id: 0 } });
+    res.json({ removed_line_item_ids: edit?.removed_line_item_ids || [], added_items: edit?.added_items || [] });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post("/admin/orders/:id/item-edits/remove", requirePermission('orders'), async (req, res) => {
+  try {
+    const { line_item_id } = req.body || {};
+    if (!line_item_id) return res.status(400).json({ error: 'line_item_id required' });
+    const id = String(req.params.id);
+    await mdb.collection('order_item_edits').updateOne(
+      { shopify_id: id },
+      { $addToSet: { removed_line_item_ids: String(line_item_id) }, $setOnInsert: { shopify_id: id, added_items: [] }, $set: { updated_at: new Date().toISOString() } },
+      { upsert: true }
+    );
+    await tagOrderManuallyEdited(id);
+    auditLog("admin", "item_edit_remove", id, { line_item_id });
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post("/admin/orders/:id/item-edits/undo-remove", requirePermission('orders'), async (req, res) => {
+  try {
+    const { line_item_id } = req.body || {};
+    if (!line_item_id) return res.status(400).json({ error: 'line_item_id required' });
+    const id = String(req.params.id);
+    await mdb.collection('order_item_edits').updateOne(
+      { shopify_id: id },
+      { $pull: { removed_line_item_ids: String(line_item_id) }, $set: { updated_at: new Date().toISOString() } }
+    );
+    auditLog("admin", "item_edit_undo_remove", id, { line_item_id });
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post("/admin/orders/:id/item-edits/add", requirePermission('orders'), async (req, res) => {
+  try {
+    const { variant_id, qty, vendor } = req.body || {};
+    const parsedQty = parseInt(qty, 10) || 1;
+    if (!variant_id) return res.status(400).json({ error: 'variant_id required' });
+    const id = String(req.params.id);
+    const vRes = await shopifyREST(`/variants/${variant_id}.json`);
+    const v = vRes?.variant;
+    if (!v) return res.status(404).json({ error: 'Variant not found on Shopify.' });
+    const pRes = await shopifyREST(`/products/${v.product_id}.json?fields=id,title,vendor`).catch(() => null);
+    const p = pRes?.product;
+    const newItem = {
+      line_item_id: `local_${id}_${Date.now()}`,
+      product_id: v.product_id, variant_id: v.id,
+      title: p?.title || '', variant_title: (v.title && v.title !== 'Default Title') ? v.title : '',
+      sku: v.sku || '', qty: parsedQty, price: v.price,
+      vendor: vendor || p?.vendor || '',
+    };
+    await mdb.collection('order_item_edits').updateOne(
+      { shopify_id: id },
+      { $push: { added_items: newItem }, $setOnInsert: { shopify_id: id, removed_line_item_ids: [] }, $set: { updated_at: new Date().toISOString() } },
+      { upsert: true }
+    );
+    mdb.collection('order_item_edits').createIndex({ shopify_id: 1 }, { unique: true }).catch(() => {});
+    await tagOrderManuallyEdited(id);
+    auditLog("admin", "item_edit_add", id, newItem);
+    res.json({ success: true, item: newItem });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.delete("/admin/orders/:id/item-edits/added/:lineItemId", requirePermission('orders'), async (req, res) => {
+  try {
+    const id = String(req.params.id);
+    await mdb.collection('order_item_edits').updateOne(
+      { shopify_id: id },
+      { $pull: { added_items: { line_item_id: req.params.lineItemId } }, $set: { updated_at: new Date().toISOString() } }
+    );
+    auditLog("admin", "item_edit_remove_added", id, { line_item_id: req.params.lineItemId });
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

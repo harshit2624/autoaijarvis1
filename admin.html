@@ -1552,6 +1552,12 @@
     const [savingPrice,    setSavingPrice]     = useState({}); // { line_item_id: bool }
     const [returnOverride, setReturnOverride] = useState(null); // { force_unlock, fee_waived, note, set_by, set_at }
     const [savingReturnOv, setSavingReturnOv] = useState(false);
+    const [itemEdits,     setItemEdits]     = useState({ removed_line_item_ids: [], added_items: [] });
+    const [itemEditBusy,  setItemEditBusy]  = useState(false);
+    const [addItemOpen,   setAddItemOpen]   = useState(false);
+    const [addVariantId,  setAddVariantId]  = useState('');
+    const [addQty,        setAddQty]        = useState('1');
+    const [addVendor,     setAddVendor]     = useState('');
 
     const loadReturnOverride = () => {
       fetch(`${API}/admin/orders/${order.shopifyId}/return-override`, { headers:{ Authorization:`Bearer ${token}` } })
@@ -1672,6 +1678,72 @@
       setSavingPrice(p=>({...p,[String(li.id)]:false}));
     };
 
+    // ── Manual item edits (remove / add) — local-only overlay, never pushed
+    // to Shopify. Shows up in vendor panel + settlements + here, everywhere
+    // orders are read on our side. ──
+    const loadItemEdits = () => {
+      fetch(`${API}/admin/orders/${order.shopifyId}/item-edits`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>setItemEdits({ removed_line_item_ids: d.removed_line_item_ids||[], added_items: d.added_items||[] })).catch(()=>{});
+    };
+
+    const removeLineItem = async (li) => {
+      if (!window.confirm(`Remove "${li.title}${li.variant?' ('+li.variant+')':''}" from this order? This only updates CROSCROW's records (vendor panel, settlements) — the real Shopify order is untouched.`)) return;
+      setItemEditBusy(true);
+      try {
+        const r = await fetch(`${API}/admin/orders/${order.shopifyId}/item-edits/remove`, {
+          method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
+          body: JSON.stringify({ line_item_id: String(li.id) }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setItemEdits(p=>({ ...p, removed_line_item_ids: [...p.removed_line_item_ids, String(li.id)] }));
+        setMsg({ type:'success', text:'Item removed from CROSCROW records. Order tagged "⚠️ Manually Edited" on Shopify.' });
+      } catch(e) { setMsg({ type:'error', text:e.message }); }
+      setItemEditBusy(false);
+    };
+
+    const undoRemoveLineItem = async (lineItemId) => {
+      setItemEditBusy(true);
+      try {
+        await fetch(`${API}/admin/orders/${order.shopifyId}/item-edits/undo-remove`, {
+          method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
+          body: JSON.stringify({ line_item_id: String(lineItemId) }),
+        });
+        setItemEdits(p=>({ ...p, removed_line_item_ids: p.removed_line_item_ids.filter(id=>id!==String(lineItemId)) }));
+        setMsg({ type:'success', text:'Item restored.' });
+      } catch(e) { setMsg({ type:'error', text:e.message }); }
+      setItemEditBusy(false);
+    };
+
+    const addLineItem = async () => {
+      if (!addVariantId.trim()) { setMsg({ type:'error', text:'Enter a variant ID.' }); return; }
+      setItemEditBusy(true);
+      try {
+        const r = await fetch(`${API}/admin/orders/${order.shopifyId}/item-edits/add`, {
+          method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
+          body: JSON.stringify({ variant_id: addVariantId.trim(), qty: parseInt(addQty,10)||1, vendor: addVendor.trim() }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setItemEdits(p=>({ ...p, added_items: [...p.added_items, d.item] }));
+        setAddItemOpen(false); setAddVariantId(''); setAddQty('1'); setAddVendor('');
+        setMsg({ type:'success', text:`Added "${d.item.title}" to CROSCROW records. Order tagged "⚠️ Manually Edited" on Shopify.` });
+      } catch(e) { setMsg({ type:'error', text:e.message }); }
+      setItemEditBusy(false);
+    };
+
+    const removeAddedItem = async (lineItemId) => {
+      setItemEditBusy(true);
+      try {
+        await fetch(`${API}/admin/orders/${order.shopifyId}/item-edits/added/${lineItemId}`, {
+          method:'DELETE', headers:{'Authorization':`Bearer ${token}`},
+        });
+        setItemEdits(p=>({ ...p, added_items: p.added_items.filter(i=>i.line_item_id!==lineItemId) }));
+        setMsg({ type:'success', text:'Added item removed.' });
+      } catch(e) { setMsg({ type:'error', text:e.message }); }
+      setItemEditBusy(false);
+    };
+
     const loadNotes = () => {
       fetch(`${API}/admin/orders/${order.shopifyId}/notes`,{headers:{Authorization:`Bearer ${token}`}})
         .then(r=>r.json()).then(d=>{ setNoteThread(d.notes||[]); setRemarks(d.remarks||[]); }).catch(()=>{});
@@ -1699,6 +1771,7 @@
       }
       loadNotes();
       loadPriceOverrides();
+      loadItemEdits();
       loadReturnOverride();
       loadShipmentData();
       fetch(`${API}/admin/order-tags`,{headers:{Authorization:`Bearer ${token}`}})
@@ -2067,17 +2140,19 @@
                   const hasOverride = priceOverrides[liId] !== undefined;
                   const effectivePrice = hasOverride ? priceOverrides[liId] : parseFloat(li.price||0);
                   const isDrafting = priceEditing[liId] !== undefined;
+                  const isRemoved = itemEdits.removed_line_item_ids.includes(liId);
                   return (
-                    <div key={i} style={{display:'flex',flexDirection:'column',gap:6,padding:'10px 0',borderBottom:'1px solid var(--border)'}}>
+                    <div key={i} style={{display:'flex',flexDirection:'column',gap:6,padding:'10px 0',borderBottom:'1px solid var(--border)',opacity:isRemoved?0.45:1}}>
                       <div style={{display:'flex',alignItems:'center',gap:10}}>
                         {img
                           ? <img src={img} alt="" style={{width:44,height:44,borderRadius:6,objectFit:'cover',border:'1px solid var(--border)',flexShrink:0}}/>
                           : <div style={{width:44,height:44,borderRadius:6,background:'var(--bg-card2)',border:'1px solid var(--border)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:20,flexShrink:0}}>📦</div>
                         }
                         <div style={{flex:1,minWidth:0}}>
-                          <div style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',fontSize:12,color:'var(--text)',fontWeight:500}}>{li.title}</div>
+                          <div style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',fontSize:12,color:'var(--text)',fontWeight:500,textDecoration:isRemoved?'line-through':'none'}}>{li.title}</div>
                           {li.variant && li.variant!=='Default Title' && <div style={{fontSize:10,color:'var(--text-muted)'}}>{li.variant}</div>}
                           <div style={{fontSize:10,color:'var(--text-muted)',marginTop:2}}>SKU: {li.sku||'—'} · Vendor: {li.vendor||'—'}</div>
+                          {isRemoved && <div style={{fontSize:10,color:'#ef4444',marginTop:2,fontWeight:600}}>🗑 Removed from CROSCROW records</div>}
                         </div>
                         <div style={{flexShrink:0,textAlign:'right'}}>
                           <div style={{fontSize:13,fontWeight:700,color: hasOverride ? '#f59e0b' : 'var(--cyan)'}}>
@@ -2091,6 +2166,19 @@
                             <div style={{fontSize:10,color:'#f59e0b'}}>−₹{(li.discountAmount).toFixed(2)} disc</div>
                           )}
                         </div>
+                      </div>
+                      <div style={{paddingLeft:54}}>
+                        {isRemoved ? (
+                          <button onClick={()=>undoRemoveLineItem(liId)} disabled={itemEditBusy}
+                            style={{fontSize:10,padding:'3px 10px',borderRadius:4,border:'1px solid var(--border)',background:'var(--bg-card2)',color:'var(--text-muted)',cursor:'pointer'}}>
+                            ↩ Restore item
+                          </button>
+                        ) : (
+                          <button onClick={()=>removeLineItem(li)} disabled={itemEditBusy}
+                            style={{fontSize:10,padding:'3px 10px',borderRadius:4,border:'1px solid #ef4444',background:'none',color:'#ef4444',cursor:'pointer'}}>
+                            🗑 Remove item
+                          </button>
+                        )}
                       </div>
                       {/* Inline price override editor */}
                       <div style={{display:'flex',alignItems:'center',gap:6,paddingLeft:54}}>
@@ -2136,6 +2224,59 @@
                     </div>
                   );
                 })}
+
+                {/* Manually-added items (local-only, never on Shopify) */}
+                {itemEdits.added_items.map((a,i)=>(
+                  <div key={'added-'+i} style={{display:'flex',flexDirection:'column',gap:6,padding:'10px 0',borderBottom:'1px solid var(--border)',background:'rgba(34,197,94,0.06)'}}>
+                    <div style={{display:'flex',alignItems:'center',gap:10}}>
+                      <div style={{width:44,height:44,borderRadius:6,background:'var(--bg-card2)',border:'1px solid var(--border)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:20,flexShrink:0}}>➕</div>
+                      <div style={{flex:1,minWidth:0}}>
+                        <div style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',fontSize:12,color:'var(--text)',fontWeight:500}}>{a.title}</div>
+                        {a.variant_title && <div style={{fontSize:10,color:'var(--text-muted)'}}>{a.variant_title}</div>}
+                        <div style={{fontSize:10,color:'var(--text-muted)',marginTop:2}}>SKU: {a.sku||'—'} · Vendor: {a.vendor||'—'}</div>
+                        <div style={{fontSize:10,color:'#22c55e',marginTop:2,fontWeight:600}}>➕ Added to CROSCROW records (not on Shopify)</div>
+                      </div>
+                      <div style={{flexShrink:0,textAlign:'right'}}>
+                        <div style={{fontSize:13,fontWeight:700,color:'#22c55e'}}>{a.qty}× {fmtCur(a.price)}</div>
+                      </div>
+                    </div>
+                    <div style={{paddingLeft:54}}>
+                      <button onClick={()=>removeAddedItem(a.line_item_id)} disabled={itemEditBusy}
+                        style={{fontSize:10,padding:'3px 10px',borderRadius:4,border:'1px solid #ef4444',background:'none',color:'#ef4444',cursor:'pointer'}}>
+                        🗑 Remove
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                {/* Add item */}
+                <div style={{paddingTop:10}}>
+                  {!addItemOpen ? (
+                    <button onClick={()=>setAddItemOpen(true)}
+                      style={{fontSize:11,padding:'6px 12px',borderRadius:4,border:'1px solid var(--border)',background:'var(--bg-card2)',color:'var(--text)',cursor:'pointer'}}>
+                      ➕ Add item
+                    </button>
+                  ) : (
+                    <div style={{display:'flex',flexDirection:'column',gap:6,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:10}}>
+                      <div style={{fontSize:10,color:'var(--text-muted)'}}>Shopify Variant ID — find it on the product page URL or admin product JSON. Price/title/SKU are pulled from Shopify automatically.</div>
+                      <input className="form-input" placeholder="Variant ID e.g. 47653408718979" value={addVariantId} onChange={e=>setAddVariantId(e.target.value)} style={{fontSize:11,padding:'6px 8px'}}/>
+                      <div style={{display:'flex',gap:6}}>
+                        <input className="form-input" type="number" min="1" placeholder="Qty" value={addQty} onChange={e=>setAddQty(e.target.value)} style={{fontSize:11,padding:'6px 8px',width:70}}/>
+                        <input className="form-input" placeholder="Vendor (optional override)" value={addVendor} onChange={e=>setAddVendor(e.target.value)} style={{fontSize:11,padding:'6px 8px',flex:1}}/>
+                      </div>
+                      <div style={{display:'flex',gap:6}}>
+                        <button onClick={addLineItem} disabled={itemEditBusy}
+                          style={{fontSize:11,padding:'6px 12px',borderRadius:4,border:'none',background:'#22c55e',color:'#000',cursor:'pointer',fontWeight:700}}>
+                          {itemEditBusy?'Adding…':'Add to order'}
+                        </button>
+                        <button onClick={()=>{setAddItemOpen(false);setAddVariantId('');setAddQty('1');setAddVendor('');}}
+                          style={{fontSize:11,padding:'6px 12px',borderRadius:4,border:'1px solid var(--border)',background:'none',color:'var(--text-muted)',cursor:'pointer'}}>
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
