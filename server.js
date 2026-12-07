@@ -2336,7 +2336,7 @@ function composeEditNotice(kind, { orderName, vendorName, customerName, itemLabe
     '▪ C R O S C R O W ▪',
     '',
     `${title} ${emoji}`,
-    '───',
+    '────────────',
     ...rows,
     '',
     ...bodyLines,
