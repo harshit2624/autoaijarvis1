@@ -1429,11 +1429,13 @@ function renderTrack(d) {
     badgeEl.classList.remove('hidden');
   })();
 
-  // Compact item list (thumb + title + price) — same rows as the confirm
-  // page, shown whenever there's more than one line item.
+  // Compact item list (thumb + title + size + price) — same rows as the
+  // confirm page. Shown for every order, single-item included: without
+  // this, a single-item order showed only the hero photo with no name or
+  // size anywhere on the page.
   (function renderTrackItemsList() {
     const el = document.getElementById('track-items-list');
-    if ((d.items||[]).length > 1) {
+    if ((d.items||[]).length >= 1) {
       el.classList.remove('hidden');
       el.innerHTML = d.items.map(it => `
         <div class="item-row">
