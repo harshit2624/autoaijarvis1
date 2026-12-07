@@ -122,6 +122,29 @@ html,body{min-height:100%;background:var(--bg);color:var(--text);
   letter-spacing:.07em;text-transform:uppercase;border:1px solid;white-space:nowrap;flex-shrink:0}
 .chip-delivered{background:var(--green-light);color:var(--green);border-color:var(--green-border)}
 .chip-transit{background:var(--blue-light);color:var(--blue);border-color:var(--blue-border)}
+
+/* Per-product rows + payment summary on the portal screen — one row per
+   item instead of a single comma-joined line, plus the same paid/total/
+   refund-due breakdown the order tracking page shows. */
+.order-items-list{display:flex;flex-direction:column;gap:8px;padding:16px 20px 0}
+.order-item-row{display:flex;gap:12px;align-items:center;padding:12px 14px;
+  background:var(--card);border:1px solid var(--border);border-radius:10px}
+.order-item-thumb{width:44px;height:44px;border-radius:8px;object-fit:cover;
+  background:var(--bg);flex-shrink:0;border:1px solid var(--border)}
+.order-item-info{flex:1;min-width:0}
+.order-item-title{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;color:var(--text)}
+.order-item-meta{font-size:11px;color:var(--muted);margin-top:2px;letter-spacing:.03em}
+.order-item-price{font-size:13px;font-weight:700;flex-shrink:0;color:var(--text)}
+.pay-summary-card{margin:12px 20px 0;background:var(--card);border:1px solid var(--border);
+  border-radius:12px;overflow:hidden}
+.pay-summary-row{display:flex;justify-content:space-between;align-items:center;
+  padding:12px 14px;border-bottom:1px solid var(--border)}
+.pay-summary-row:last-child{border-bottom:none}
+.pay-summary-label{font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+.pay-summary-val{font-size:13px;font-weight:700;color:var(--text)}
+.pay-summary-val.green{color:var(--green)}
+.pay-summary-val.amber{color:var(--amber)}
 .chip-pending{background:var(--amber-light);color:var(--amber);border-color:var(--amber-border)}
 .chip-rto{background:var(--red-light);color:var(--red);border-color:var(--red-border)}
 
@@ -517,6 +540,13 @@ html,body{min-height:100%;background:var(--bg);color:var(--text);
     <div class="stage-chip" id="stage-chip">—</div>
   </div>
 
+  <!-- One row per product, instead of a single comma-joined line -->
+  <div class="order-items-list" id="order-items-list"></div>
+
+  <!-- Payment summary: subtotal, discount, total, what was paid, and any
+       refund-due/extra-to-pay line after an admin item edit -->
+  <div class="pay-summary-card" id="pay-summary-card"></div>
+
   <div class="portal-body">
 
     <!-- Existing RR requests -->
@@ -822,14 +852,54 @@ async function doLookup() {
 function renderPortal(d) {
   // Order mini card
   document.getElementById('order-card-name').textContent = d.order_name || '';
-  // Always list every item's name + size here — this card used to collapse
-  // to a bare "N items" for multi-item/multi-vendor orders with no names or
-  // sizes shown anywhere, and single-item orders never showed the size.
-  const title = (d.items || [])
-    .map(i => `${i.title}${i.variant_title ? ` (${i.variant_title})` : ''}${i.quantity > 1 ? ` ×${i.quantity}` : ''}`)
-    .join(', ');
-  document.getElementById('order-card-title').textContent = title;
+  document.getElementById('order-card-title').textContent = `${(d.items||[]).length} item${(d.items||[]).length===1?'':'s'}`;
   document.getElementById('order-card-sub').textContent = `₹${fmt(d.total)} · ${d.is_prepaid ? 'Prepaid' : 'COD'}`;
+
+  // One row per product — name, size, qty, price — instead of a single
+  // comma-joined line that got unreadable past 2 items.
+  document.getElementById('order-items-list').innerHTML = (d.items || []).map(it => `
+    <div class="order-item-row">
+      ${it.image_url ? `<img class="order-item-thumb" src="${esc(it.image_url)}" alt="">` : `<div class="order-item-thumb"></div>`}
+      <div class="order-item-info">
+        <div class="order-item-title">${esc(it.title)}</div>
+        <div class="order-item-meta">${esc(it.variant_title||'')}${it.quantity>1?` · ×${it.quantity}`:''}</div>
+      </div>
+      <div class="order-item-price">₹${fmt(parseFloat(it.price)*it.quantity)}</div>
+    </div>`).join('');
+
+  // Payment summary — subtotal, discount, shipping, total, what was
+  // actually paid, and (only when admin edited this order's items) the
+  // refund-due/extra-to-pay line.
+  (function renderPaySummary() {
+    const subtotal = parseFloat(d.subtotal || d.total || 0);
+    const discount = parseFloat(d.total_discounts || 0);
+    const shipping = parseFloat(d.total_shipping || 0);
+    const tax = parseFloat(d.total_tax || 0);
+    const total = parseFloat(d.total || 0);
+    const advance = parseFloat(d.advance_paid || 0);
+    const codDue = Math.max(0, total - advance);
+    let rows = `<div class="pay-summary-row"><span class="pay-summary-label">Subtotal</span><span class="pay-summary-val">₹${fmt(subtotal)}</span></div>`;
+    if (discount > 0) rows += `<div class="pay-summary-row"><span class="pay-summary-label">Discount</span><span class="pay-summary-val green">−₹${fmt(discount)}</span></div>`;
+    if (shipping > 0) rows += `<div class="pay-summary-row"><span class="pay-summary-label">Shipping</span><span class="pay-summary-val">₹${fmt(shipping)}</span></div>`;
+    if (tax > 0) rows += `<div class="pay-summary-row"><span class="pay-summary-label">Tax</span><span class="pay-summary-val">₹${fmt(tax)}</span></div>`;
+    rows += `<div class="pay-summary-row"><span class="pay-summary-label">Order total</span><span class="pay-summary-val">₹${fmt(total)}</span></div>`;
+    if (d.is_prepaid) {
+      rows += `<div class="pay-summary-row"><span class="pay-summary-label">Paid online</span><span class="pay-summary-val green">₹${fmt(total)}</span></div>`;
+    } else if (advance > 0) {
+      rows += `<div class="pay-summary-row"><span class="pay-summary-label">Advance paid</span><span class="pay-summary-val green">₹${fmt(advance)}</span></div>`;
+      rows += `<div class="pay-summary-row"><span class="pay-summary-label">Due on delivery</span><span class="pay-summary-val">₹${fmt(codDue)}</span></div>`;
+    } else {
+      rows += `<div class="pay-summary-row"><span class="pay-summary-label">Payment</span><span class="pay-summary-val amber">Pending — Cash on Delivery</span></div>`;
+      rows += `<div class="pay-summary-row"><span class="pay-summary-label">Due on delivery</span><span class="pay-summary-val">₹${fmt(codDue)}</span></div>`;
+    }
+    if (d.edit_price_diff) {
+      const pd = d.edit_price_diff;
+      const isRefund = pd.direction === 'refund';
+      rows += `<div class="pay-summary-row"><span class="pay-summary-label">New total (after edit)</span><span class="pay-summary-val">₹${fmt(pd.new_total)}</span></div>`;
+      rows += `<div class="pay-summary-row"><span class="pay-summary-label ${isRefund?'green':'amber'}" style="color:var(--${isRefund?'green':'amber'})">${isRefund?'Refund due to you':'Extra amount due from you'}</span><span class="pay-summary-val ${isRefund?'green':'amber'}">₹${fmt(pd.amount)}</span></div>`;
+    }
+    document.getElementById('pay-summary-card').innerHTML = rows;
+  })();
 
   const itemsWithImg = (d.items || []).filter(i => i.image_url);
   const thumbsEl = document.getElementById('order-thumbs');
