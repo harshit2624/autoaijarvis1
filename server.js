@@ -2304,26 +2304,62 @@ function calcOrderEditPriceDiff(order, edit) {
   };
 }
 
-function composeEditNotice(kind, { orderName, itemLabel, newItemLabel }) {
-  if (kind === 'add')           return `Order ${orderName}: a new item has been added — ${itemLabel}.`;
-  if (kind === 'remove_full')   return `Order ${orderName}: this order has been cancelled for you — all your items were removed.`;
-  if (kind === 'remove_partial')return `Order ${orderName}: an item was removed — ${itemLabel}.`;
-  if (kind === 'swap')          return `Order ${orderName}: size/variant updated — ${itemLabel} → ${newItemLabel}.`;
-  return `Order ${orderName}: items updated.`;
+// Nicely spaced, bolded (*text*) block — matches the format every other
+// ops alert in this file already uses. Returns a multi-line string; only
+// safe to send as a free-form session message, NEVER as a template body
+// param (Meta rejects newlines/tabs there) — previewEditNotice below
+// handles that split.
+function composeEditNotice(kind, { orderName, vendorName, customerName, itemLabel, newItemLabel, note }) {
+  const rows = [`ORDER     *${orderName}*`];
+  if (vendorName)   rows.push(`VENDOR    *${vendorName}*`);
+  if (customerName) rows.push(`CUSTOMER  *${customerName}*`);
+
+  let title, bodyLines = [];
+  if (kind === 'add') {
+    title = 'NEW ITEM ADDED';
+    bodyLines.push(`ITEM      ${itemLabel}`);
+  } else if (kind === 'remove_full') {
+    title = 'ORDER CANCELLED FOR VENDOR';
+    bodyLines.push('All of this vendor\'s items were removed from the order.');
+  } else if (kind === 'remove_partial') {
+    title = 'ITEM REMOVED';
+    bodyLines.push(`ITEM      ${itemLabel}`);
+  } else if (kind === 'swap') {
+    title = 'SIZE / VARIANT CHANGED';
+    bodyLines.push(`FROM      ${itemLabel}`);
+    bodyLines.push(`TO        ${newItemLabel}`);
+  } else {
+    title = 'ORDER UPDATED';
+  }
+
+  return [
+    '▪ C R O S C R O W ▪',
+    title,
+    '────────────────',
+    ...rows,
+    '',
+    ...bodyLines,
+    ...(note ? ['', note] : []),
+  ].join('\n');
 }
 
 // Vendor/customer WA templates for item-edit notices aren't submitted to
 // Meta yet (standing rule: never submit a new template without previewing
 // the exact copy on admin's own WA first). Until that happens, route the
-// notice through the existing approved ops-alert template, to admin only,
-// clearly labelled as a preview of what the real send would say.
-async function previewEditNotice(audienceLabel, phoneHint, text) {
-  await waQueueAndSendAlert({
-    phone10: WA_ADMIN_NO,
-    message: `[PREVIEW → would notify ${audienceLabel}${phoneHint ? ' (' + phoneHint + ')' : ''}]\n${text}`,
-    templateName: WA_TPL.ADMIN_ALERT,
-    categoryLabel: 'Order Item Edit (preview)',
-  }).catch(() => {});
+// notice through admin's own WA, clearly labelled as a preview — as a
+// free-form session message when possible (keeps the nice formatting/
+// bold), falling back to the approved ops-alert TEMPLATE only if the
+// session window is closed, flattened to one line since Meta template
+// params reject newlines.
+async function previewEditNotice(audienceLabel, phoneHint, niceText) {
+  const header = `[PREVIEW → would notify ${audienceLabel}${phoneHint ? ' (' + phoneHint + ')' : ''}]`;
+  const full = `${header}\n${niceText}`;
+  try {
+    const sessionResult = await waCloudSendSession(`91${WA_ADMIN_NO}@s.whatsapp.net`, { text: full });
+    if (sessionResult.sent) return;
+  } catch {}
+  const flat = full.replace(/[─]+/g, '-').replace(/\s*\n\s*/g, '  |  ');
+  await sendWACloudTemplate({ phone10: WA_ADMIN_NO, templateName: WA_TPL.ADMIN_ALERT, bodyParams: ['Order Item Edit (preview)', flat] }).catch(() => {});
 }
 
 async function tagOrderManuallyEdited(shopifyId) {
@@ -14130,8 +14166,8 @@ app.post("/admin/orders/:id/item-edits/remove", requirePermission('orders'), asy
       const vendorRemaining = effective.filter(x => (x.vendor || '') === vendor).length;
       const custName = order.customer ? `${order.customer.first_name || ''} ${order.customer.last_name || ''}`.trim() : (order.shipping_address?.name || 'Customer');
       const kind = vendorRemaining === 0 ? 'remove_full' : 'remove_partial';
-      await previewEditNotice(`VENDOR ${vendor}`, '', composeEditNotice(kind, { orderName: order.name, itemLabel }));
-      await previewEditNotice(`CUSTOMER ${custName}`, order.shipping_address?.phone || '', composeEditNotice('remove_partial', { orderName: order.name, itemLabel }) + ' We will share any refund due separately.');
+      await previewEditNotice(`VENDOR ${vendor}`, '', composeEditNotice(kind, { orderName: order.name, vendorName: vendor, itemLabel, note: 'Check your vendor panel for the updated order details.' }));
+      await previewEditNotice(`CUSTOMER ${custName}`, order.shipping_address?.phone || '', composeEditNotice('remove_partial', { orderName: order.name, customerName: custName, itemLabel, note: 'We will share any refund due separately.' }));
     }
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -14187,8 +14223,8 @@ app.post("/admin/orders/:id/item-edits/add", requirePermission('orders'), async 
 
     if (order) {
       const custName = order.customer ? `${order.customer.first_name || ''} ${order.customer.last_name || ''}`.trim() : (order.shipping_address?.name || 'Customer');
-      await previewEditNotice(`VENDOR ${newItem.vendor}`, '', composeEditNotice('add', { orderName: order.name, itemLabel }));
-      await previewEditNotice(`CUSTOMER ${custName}`, order.shipping_address?.phone || '', composeEditNotice('add', { orderName: order.name, itemLabel }) + ' We will share any extra amount to collect separately.');
+      await previewEditNotice(`VENDOR ${newItem.vendor}`, '', composeEditNotice('add', { orderName: order.name, vendorName: newItem.vendor, itemLabel, note: 'Check your vendor panel for the updated order details.' }));
+      await previewEditNotice(`CUSTOMER ${custName}`, order.shipping_address?.phone || '', composeEditNotice('add', { orderName: order.name, customerName: custName, itemLabel, note: 'We will share any extra amount to collect separately.' }));
     }
     res.json({ success: true, item: newItem });
   } catch (err) { res.status(500).json({ error: err.message }); }
@@ -14239,8 +14275,8 @@ app.post("/admin/orders/:id/item-edits/change-variant", requirePermission('order
 
     if (order && vendor) {
       const custName = order.customer ? `${order.customer.first_name || ''} ${order.customer.last_name || ''}`.trim() : (order.shipping_address?.name || 'Customer');
-      await previewEditNotice(`VENDOR ${vendor}`, '', composeEditNotice('swap', { orderName: order.name, itemLabel: oldLabel, newItemLabel: newLabel }));
-      await previewEditNotice(`CUSTOMER ${custName}`, order.shipping_address?.phone || '', composeEditNotice('swap', { orderName: order.name, itemLabel: oldLabel, newItemLabel: newLabel }));
+      await previewEditNotice(`VENDOR ${vendor}`, '', composeEditNotice('swap', { orderName: order.name, vendorName: vendor, itemLabel: oldLabel, newItemLabel: newLabel, note: 'Check your vendor panel for the updated order details.' }));
+      await previewEditNotice(`CUSTOMER ${custName}`, order.shipping_address?.phone || '', composeEditNotice('swap', { orderName: order.name, customerName: custName, itemLabel: oldLabel, newItemLabel: newLabel }));
     }
     res.json({ success: true, item: newItem });
   } catch (err) { res.status(500).json({ error: err.message }); }
