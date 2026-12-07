@@ -1558,6 +1558,10 @@
     const [addVariantId,  setAddVariantId]  = useState('');
     const [addQty,        setAddQty]        = useState('1');
     const [addVendor,     setAddVendor]     = useState('');
+    const [addSearchQ,    setAddSearchQ]    = useState('');
+    const [addSearchRes,  setAddSearchRes]  = useState([]);
+    const [addSearching,  setAddSearching]  = useState(false);
+    const [addPicked,     setAddPicked]     = useState(null); // selected variant from search
 
     const loadReturnOverride = () => {
       fetch(`${API}/admin/orders/${order.shopifyId}/return-override`, { headers:{ Authorization:`Bearer ${token}` } })
@@ -1681,6 +1685,27 @@
     // ── Manual item edits (remove / add) — local-only overlay, never pushed
     // to Shopify. Shows up in vendor panel + settlements + here, everywhere
     // orders are read on our side. ──
+    const addSearchTimer = useRef(null);
+    const searchAddItems = (q) => {
+      setAddSearchQ(q);
+      if (addSearchTimer.current) clearTimeout(addSearchTimer.current);
+      if (!q.trim()) { setAddSearchRes([]); return; }
+      addSearchTimer.current = setTimeout(() => {
+        setAddSearching(true);
+        fetch(`${API}/admin/product-variant-search?q=${encodeURIComponent(q.trim())}`, { headers:{ Authorization:`Bearer ${token}` } })
+          .then(r=>r.json()).then(d=>setAddSearchRes(d.variants||[])).catch(()=>setAddSearchRes([]))
+          .finally(()=>setAddSearching(false));
+      }, 350);
+    };
+
+    const pickAddItem = (v) => {
+      setAddPicked(v);
+      setAddVariantId(v.variant_id);
+      setAddVendor(v.vendor || '');
+      setAddSearchRes([]);
+      setAddSearchQ(`${v.product_title}${v.variant_title?' / '+v.variant_title:''}`);
+    };
+
     const loadItemEdits = () => {
       fetch(`${API}/admin/orders/${order.shopifyId}/item-edits`, { headers:{ Authorization:`Bearer ${token}` } })
         .then(r=>r.json()).then(d=>setItemEdits({ removed_line_item_ids: d.removed_line_item_ids||[], added_items: d.added_items||[] })).catch(()=>{});
@@ -1726,7 +1751,7 @@
         const d = await r.json();
         if (!r.ok) throw new Error(d.error);
         setItemEdits(p=>({ ...p, added_items: [...p.added_items, d.item] }));
-        setAddItemOpen(false); setAddVariantId(''); setAddQty('1'); setAddVendor('');
+        setAddItemOpen(false); setAddVariantId(''); setAddQty('1'); setAddVendor(''); setAddSearchQ(''); setAddSearchRes([]); setAddPicked(null);
         setMsg({ type:'success', text:`Added "${d.item.title}" to CROSCROW records. Order tagged "⚠️ Manually Edited" on Shopify.` });
       } catch(e) { setMsg({ type:'error', text:e.message }); }
       setItemEditBusy(false);
@@ -2257,19 +2282,60 @@
                       ➕ Add item
                     </button>
                   ) : (
-                    <div style={{display:'flex',flexDirection:'column',gap:6,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:10}}>
-                      <div style={{fontSize:10,color:'var(--text-muted)'}}>Shopify Variant ID — find it on the product page URL or admin product JSON. Price/title/SKU are pulled from Shopify automatically.</div>
-                      <input className="form-input" placeholder="Variant ID e.g. 47653408718979" value={addVariantId} onChange={e=>setAddVariantId(e.target.value)} style={{fontSize:11,padding:'6px 8px'}}/>
+                    <div style={{display:'flex',flexDirection:'column',gap:6,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:10,position:'relative'}}>
+                      <div style={{fontSize:10,color:'var(--text-muted)'}}>Search by product name — pick the exact size/variant from the results.</div>
+                      <input className="form-input" placeholder="Search products…" value={addSearchQ}
+                        onChange={e=>{ setAddPicked(null); setAddVariantId(''); searchAddItems(e.target.value); }}
+                        style={{fontSize:11,padding:'6px 8px'}} autoFocus/>
+
+                      {addSearching && <div style={{fontSize:10,color:'var(--text-muted)'}}>Searching…</div>}
+
+                      {!addPicked && addSearchRes.length > 0 && (
+                        <div style={{maxHeight:260,overflowY:'auto',border:'1px solid var(--border)',borderRadius:6,background:'var(--bg-card)'}}>
+                          {addSearchRes.map((v,vi)=>(
+                            <div key={vi} onClick={()=>pickAddItem(v)}
+                              style={{display:'flex',alignItems:'center',gap:8,padding:'6px 8px',cursor:'pointer',borderBottom:vi<addSearchRes.length-1?'1px solid var(--border)':'none',opacity:v.available?1:0.5}}>
+                              {v.image
+                                ? <img src={v.image} alt="" style={{width:32,height:32,borderRadius:4,objectFit:'cover',flexShrink:0}}/>
+                                : <div style={{width:32,height:32,borderRadius:4,background:'var(--bg-card2)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:14,flexShrink:0}}>📦</div>
+                              }
+                              <div style={{flex:1,minWidth:0}}>
+                                <div style={{fontSize:11,color:'var(--text)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{v.product_title}</div>
+                                <div style={{fontSize:10,color:'var(--text-muted)'}}>{v.variant_title || 'Default'} · {v.vendor || '—'}{!v.available?' · Sold out':''}</div>
+                              </div>
+                              <div style={{fontSize:11,fontWeight:700,color:'var(--cyan)',flexShrink:0}}>{fmtCur(v.price)}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {addPicked && (
+                        <div style={{display:'flex',alignItems:'center',gap:8,padding:'6px 8px',border:'1px solid #22c55e',borderRadius:6,background:'rgba(34,197,94,0.08)'}}>
+                          {addPicked.image
+                            ? <img src={addPicked.image} alt="" style={{width:36,height:36,borderRadius:4,objectFit:'cover',flexShrink:0}}/>
+                            : <div style={{width:36,height:36,borderRadius:4,background:'var(--bg-card2)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:16,flexShrink:0}}>📦</div>
+                          }
+                          <div style={{flex:1,minWidth:0}}>
+                            <div style={{fontSize:11,color:'var(--text)',fontWeight:600}}>{addPicked.product_title}</div>
+                            <div style={{fontSize:10,color:'var(--text-muted)'}}>{addPicked.variant_title || 'Default'} · {fmtCur(addPicked.price)}</div>
+                          </div>
+                          <button onClick={()=>{setAddPicked(null); setAddVariantId(''); setAddSearchQ('');}}
+                            style={{fontSize:10,padding:'3px 8px',borderRadius:4,border:'1px solid var(--border)',background:'none',color:'var(--text-muted)',cursor:'pointer'}}>
+                            Change
+                          </button>
+                        </div>
+                      )}
+
                       <div style={{display:'flex',gap:6}}>
                         <input className="form-input" type="number" min="1" placeholder="Qty" value={addQty} onChange={e=>setAddQty(e.target.value)} style={{fontSize:11,padding:'6px 8px',width:70}}/>
                         <input className="form-input" placeholder="Vendor (optional override)" value={addVendor} onChange={e=>setAddVendor(e.target.value)} style={{fontSize:11,padding:'6px 8px',flex:1}}/>
                       </div>
                       <div style={{display:'flex',gap:6}}>
-                        <button onClick={addLineItem} disabled={itemEditBusy}
-                          style={{fontSize:11,padding:'6px 12px',borderRadius:4,border:'none',background:'#22c55e',color:'#000',cursor:'pointer',fontWeight:700}}>
+                        <button onClick={addLineItem} disabled={itemEditBusy || !addVariantId}
+                          style={{fontSize:11,padding:'6px 12px',borderRadius:4,border:'none',background:'#22c55e',color:'#000',cursor:'pointer',fontWeight:700,opacity:(!addVariantId||itemEditBusy)?0.5:1}}>
                           {itemEditBusy?'Adding…':'Add to order'}
                         </button>
-                        <button onClick={()=>{setAddItemOpen(false);setAddVariantId('');setAddQty('1');setAddVendor('');}}
+                        <button onClick={()=>{setAddItemOpen(false);setAddVariantId('');setAddQty('1');setAddVendor('');setAddSearchQ('');setAddSearchRes([]);setAddPicked(null);}}
                           style={{fontSize:11,padding:'6px 12px',borderRadius:4,border:'1px solid var(--border)',background:'none',color:'var(--text-muted)',cursor:'pointer'}}>
                           Cancel
                         </button>

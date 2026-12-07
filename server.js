@@ -13992,6 +13992,39 @@ app.delete("/admin/orders/:id/price-overrides/:lineItemId", requirePermission('o
 // POST   /admin/orders/:id/item-edits/add            { variant_id, qty, vendor }
 // DELETE /admin/orders/:id/item-edits/added/:lineItemId
 
+// ── Admin: variant-level product search (for the "Add item" picker) ──────
+// Returns one row per VARIANT (not per product) with its own image/price/
+// sku, since that's the exact unit the item-edit endpoint needs a
+// variant_id for.
+app.get("/admin/product-variant-search", requirePermission('orders'), async (req, res) => {
+  try {
+    const q = (req.query.q || '').trim();
+    if (!q) return res.json({ variants: [] });
+    const data = await shopifyGQL(`{ products(first: 10, query: "status:active AND title:*${q.replace(/"/g, '')}*") {
+      edges { node { id title vendor featuredImage { url }
+        variants(first: 50) { edges { node { id title sku price availableForSale image { url } } } } } } } }`);
+    const edges = data.data?.products?.edges || [];
+    const variants = [];
+    for (const { node: p } of edges) {
+      const productImage = p.featuredImage?.url || null;
+      for (const { node: v } of (p.variants?.edges || [])) {
+        variants.push({
+          variant_id: v.id.replace(/\D/g, ''),
+          product_id: p.id.replace(/\D/g, ''),
+          product_title: p.title,
+          variant_title: (v.title && v.title !== 'Default Title') ? v.title : '',
+          sku: v.sku || '',
+          price: v.price,
+          vendor: p.vendor || '',
+          image: v.image?.url || productImage,
+          available: v.availableForSale,
+        });
+      }
+    }
+    res.json({ variants: variants.slice(0, 60) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get("/admin/orders/:id/item-edits", requirePermission('orders'), async (req, res) => {
   try {
     const edit = await mdb.collection('order_item_edits').findOne({ shopify_id: String(req.params.id) }, { projection: { _id: 0 } });
