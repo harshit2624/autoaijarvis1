@@ -2280,6 +2280,20 @@ async function getOrderEditContext(shopifyId) {
   return od?.order || null;
 }
 
+// order_meta.items is what /track/order, the exchange flow, and anything else
+// reading via orderStubFromMeta sees — it's only kept correct by re-running
+// snapshotOrder (which re-applies the item-edits overlay) after every edit.
+// Without this, those surfaces kept showing the pre-edit item set (confirmed
+// on #4638: track/returns page still showed the removed SICOS zipper instead
+// of the added vintage wash hoodie) even though admin/vendor panels — which
+// read live from Shopify via fetchAllOrders — were already correct.
+async function refreshOrderMetaAfterEdit(shopifyId) {
+  try {
+    const { order } = await shopifyREST(`/orders/${shopifyId}.json`);
+    if (order) await snapshotOrder(order);
+  } catch (e) { console.error('refreshOrderMetaAfterEdit failed:', e.message); }
+}
+
 // Recomputes the order's REAL discount rule instead of just re-scaling the
 // original ₹ amount — the old proportional-ratio method didn't know FLAT200
 // is conditional on cart having 2+ items, so it silently kept crediting it
@@ -14281,6 +14295,7 @@ app.post("/admin/orders/:id/item-edits/remove", requirePermission('orders'), asy
       await sendVendorEditNotice(vendor, kind, { orderName: order.name, itemLabel, note: 'Check your vendor panel for the updated order details.' });
       await sendCustomerEditNotice(order.shipping_address?.phone || '', custName, 'remove_partial', { orderName: order.name, itemLabel, note: 'We will share any refund due separately.' });
     }
+    await refreshOrderMetaAfterEdit(id);
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -14295,6 +14310,7 @@ app.post("/admin/orders/:id/item-edits/undo-remove", requirePermission('orders')
       { $pull: { removed_line_item_ids: String(line_item_id) }, $set: { updated_at: new Date().toISOString() } }
     );
     auditLog("admin", "item_edit_undo_remove", id, { line_item_id });
+    await refreshOrderMetaAfterEdit(id);
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -14338,6 +14354,7 @@ app.post("/admin/orders/:id/item-edits/add", requirePermission('orders'), async 
       await sendVendorEditNotice(newItem.vendor, 'add', { orderName: order.name, itemLabel, note: 'Check your vendor panel for the updated order details.' });
       await sendCustomerEditNotice(order.shipping_address?.phone || '', custName, 'add', { orderName: order.name, itemLabel, note: 'We will share any extra amount to collect separately.' });
     }
+    await refreshOrderMetaAfterEdit(id);
     res.json({ success: true, item: newItem });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -14390,6 +14407,7 @@ app.post("/admin/orders/:id/item-edits/change-variant", requirePermission('order
       await sendVendorEditNotice(vendor, 'swap', { orderName: order.name, itemLabel: oldLabel, newItemLabel: newLabel, note: 'Check your vendor panel for the updated order details.' });
       await sendCustomerEditNotice(order.shipping_address?.phone || '', custName, 'swap', { orderName: order.name, itemLabel: oldLabel, newItemLabel: newLabel });
     }
+    await refreshOrderMetaAfterEdit(id);
     res.json({ success: true, item: newItem });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -14402,6 +14420,7 @@ app.delete("/admin/orders/:id/item-edits/added/:lineItemId", requirePermission('
       { $pull: { added_items: { line_item_id: req.params.lineItemId } }, $set: { updated_at: new Date().toISOString() } }
     );
     auditLog("admin", "item_edit_remove_added", id, { line_item_id: req.params.lineItemId });
+    await refreshOrderMetaAfterEdit(id);
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -26593,6 +26612,8 @@ app.get("/track/order-by-id", async (req, res) => {
     if (!id) return res.status(400).json({ error: "id required" });
     const data = await shopifyREST(`/orders/${id}.json`);
     if (!data.order) return res.status(404).json({ error: "Order not found" });
+    const itemEdit = await mdb.collection('order_item_edits').findOne({ shopify_id: String(id) }, { projection: { _id: 0 } }).catch(() => null);
+    data.order.line_items = mergeEditsIntoShopifyLineItems(data.order.line_items, itemEdit);
     res.json(await buildOrderPayload(data.order));
   } catch (err) {
     console.error("❌ /track/order-by-id:", err.message);
