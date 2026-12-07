@@ -1502,6 +1502,7 @@
                 <div className="detail-row"><span className="dr-label">Order ID</span>   <span className="dr-val" style={{color:'var(--green)'}}>{order.id}</span></div>
                 <div className="detail-row"><span className="dr-label">Date</span>        <span className="dr-val">{fmtDate(order.date)}</span></div>
                 <div className="detail-row"><span className="dr-label">Stage</span>        <span className="dr-val"><StagePill stage={order.stage} awb={order.awb} courier={order.courier} trackingUrl={order.trackingUrl}/></span></div>
+                {order.edited && <div className="detail-row"><span className="dr-label">⚠️ Note</span><span className="dr-val" style={{color:'#ef4444',fontWeight:600}}>This order was edited by CROSCROW admin — items may differ from the original order.</span></div>}
                 <div className="detail-row"><span className="dr-label">Payment</span>     <span className="dr-val" style={{textTransform:'capitalize'}}>{order.financial}</span></div>
                 {order.awb && <div className="detail-row"><span className="dr-label">AWB</span><span className="dr-val" style={{color:'var(--teal)',fontFamily:'monospace'}}>{order.awb}</span></div>}
                 {order.courier && <div className="detail-row"><span className="dr-label">Courier</span><span className="dr-val" style={{textTransform:'capitalize'}}>{order.courier}</span></div>}
@@ -2209,6 +2210,7 @@
                       <div style={{display:'flex',alignItems:'center',gap:2}}>
                         <StagePill stage={o.stage} awb={o.awb} courier={o.courier} trackingUrl={o.trackingUrl}/>
                         <PenaltyTimer stageStartedAt={o.stageStartedAt} penaltyTriggered={o.penaltyTriggered} stage={o.stage}/>
+                        {o.edited&&<span title="This order was edited by CROSCROW admin" style={{fontSize:9,padding:'2px 6px',borderRadius:4,background:'rgba(239,68,68,0.15)',border:'1px solid rgba(239,68,68,0.5)',color:'#ef4444',fontWeight:700}}>✏️ Edited</span>}
                         {o.ccStock&&<span style={{fontSize:9,padding:'2px 6px',borderRadius:4,background:'rgba(251,191,36,0.15)',border:'1px solid rgba(251,191,36,0.5)',color:'#fbbf24',fontWeight:700}}>🏬 CC Stock</span>}
                       </div>
                     </td>
@@ -2481,7 +2483,7 @@
                               </div>
                             ))}
                           </td>
-                          <td><div style={{display:'flex',alignItems:'center',gap:2,flexWrap:'wrap'}}><StagePill stage={o.stage} awb={o.awb} courier={o.courier} trackingUrl={o.trackingUrl}/>{o.superHold&&<SuperHoldBadge/>}<PenaltyTimer stageStartedAt={o.stageStartedAt} penaltyTriggered={o.penaltyTriggered} stage={o.stage}/><PenaltyBadge triggered={o.penaltyTriggered>0} confirmedAmount={o.confirmedPenalty||0} shopifyId={o.shopifyId} token={token}/>{o.ccStock&&<span style={{fontSize:9,padding:'2px 6px',borderRadius:4,background:'rgba(251,191,36,0.15)',border:'1px solid rgba(251,191,36,0.5)',color:'#fbbf24',fontWeight:700}}>🏬 CC Stock</span>}</div></td>
+                          <td><div style={{display:'flex',alignItems:'center',gap:2,flexWrap:'wrap'}}><StagePill stage={o.stage} awb={o.awb} courier={o.courier} trackingUrl={o.trackingUrl}/>{o.edited&&<span title="This order was edited by CROSCROW admin" style={{fontSize:9,padding:'2px 6px',borderRadius:4,background:'rgba(239,68,68,0.15)',border:'1px solid rgba(239,68,68,0.5)',color:'#ef4444',fontWeight:700}}>✏️ Edited</span>}{o.superHold&&<SuperHoldBadge/>}<PenaltyTimer stageStartedAt={o.stageStartedAt} penaltyTriggered={o.penaltyTriggered} stage={o.stage}/><PenaltyBadge triggered={o.penaltyTriggered>0} confirmedAmount={o.confirmedPenalty||0} shopifyId={o.shopifyId} token={token}/>{o.ccStock&&<span style={{fontSize:9,padding:'2px 6px',borderRadius:4,background:'rgba(251,191,36,0.15)',border:'1px solid rgba(251,191,36,0.5)',color:'#fbbf24',fontWeight:700}}>🏬 CC Stock</span>}</div></td>
                           <td>{(()=>{
                             const ds = o.deliveryStatus;
                             const allFulfilled = o.myItems.length > 0 && o.myItems.every(i=>i.fulfilled);

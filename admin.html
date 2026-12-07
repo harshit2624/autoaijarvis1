@@ -1562,6 +1562,7 @@
     const [addSearchRes,  setAddSearchRes]  = useState([]);
     const [addSearching,  setAddSearching]  = useState(false);
     const [addPicked,     setAddPicked]     = useState(null); // selected variant from search
+    const [swapTarget,    setSwapTarget]    = useState(null); // line item being size/variant-swapped, or null for a plain add
 
     const loadReturnOverride = () => {
       fetch(`${API}/admin/orders/${order.shopifyId}/return-override`, { headers:{ Authorization:`Bearer ${token}` } })
@@ -1708,7 +1709,12 @@
 
     const loadItemEdits = () => {
       fetch(`${API}/admin/orders/${order.shopifyId}/item-edits`, { headers:{ Authorization:`Bearer ${token}` } })
-        .then(r=>r.json()).then(d=>setItemEdits({ removed_line_item_ids: d.removed_line_item_ids||[], added_items: d.added_items||[] })).catch(()=>{});
+        .then(r=>r.json()).then(d=>setItemEdits({ removed_line_item_ids: d.removed_line_item_ids||[], added_items: d.added_items||[], price_diff: d.price_diff||null })).catch(()=>{});
+    };
+
+    const closeAddItemForm = () => {
+      setAddItemOpen(false); setAddVariantId(''); setAddQty('1'); setAddVendor('');
+      setAddSearchQ(''); setAddSearchRes([]); setAddPicked(null); setSwapTarget(null);
     };
 
     const removeLineItem = async (li) => {
@@ -1722,7 +1728,8 @@
         const d = await r.json();
         if (!r.ok) throw new Error(d.error);
         setItemEdits(p=>({ ...p, removed_line_item_ids: [...p.removed_line_item_ids, String(li.id)] }));
-        setMsg({ type:'success', text:'Item removed from CROSCROW records. Order tagged "⚠️ Manually Edited" on Shopify.' });
+        setMsg({ type:'success', text:'Item removed from CROSCROW records. Vendor + customer notice queued (preview, pending template approval). Order tagged "⚠️ Manually Edited" on Shopify.' });
+        loadItemEdits();
       } catch(e) { setMsg({ type:'error', text:e.message }); }
       setItemEditBusy(false);
     };
@@ -1736,23 +1743,37 @@
         });
         setItemEdits(p=>({ ...p, removed_line_item_ids: p.removed_line_item_ids.filter(id=>id!==String(lineItemId)) }));
         setMsg({ type:'success', text:'Item restored.' });
+        loadItemEdits();
       } catch(e) { setMsg({ type:'error', text:e.message }); }
       setItemEditBusy(false);
     };
 
     const addLineItem = async () => {
-      if (!addVariantId.trim()) { setMsg({ type:'error', text:'Enter a variant ID.' }); return; }
+      if (!addVariantId.trim()) { setMsg({ type:'error', text:'Pick a product from search.' }); return; }
       setItemEditBusy(true);
       try {
-        const r = await fetch(`${API}/admin/orders/${order.shopifyId}/item-edits/add`, {
+        const isSwap = !!swapTarget;
+        const url = isSwap
+          ? `${API}/admin/orders/${order.shopifyId}/item-edits/change-variant`
+          : `${API}/admin/orders/${order.shopifyId}/item-edits/add`;
+        const body = isSwap
+          ? { old_line_item_id: String(swapTarget.id), new_variant_id: addVariantId.trim(), qty: parseInt(addQty,10)||1 }
+          : { variant_id: addVariantId.trim(), qty: parseInt(addQty,10)||1, vendor: addVendor.trim() };
+        const r = await fetch(url, {
           method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
-          body: JSON.stringify({ variant_id: addVariantId.trim(), qty: parseInt(addQty,10)||1, vendor: addVendor.trim() }),
+          body: JSON.stringify(body),
         });
         const d = await r.json();
         if (!r.ok) throw new Error(d.error);
-        setItemEdits(p=>({ ...p, added_items: [...p.added_items, d.item] }));
-        setAddItemOpen(false); setAddVariantId(''); setAddQty('1'); setAddVendor(''); setAddSearchQ(''); setAddSearchRes([]); setAddPicked(null);
-        setMsg({ type:'success', text:`Added "${d.item.title}" to CROSCROW records. Order tagged "⚠️ Manually Edited" on Shopify.` });
+        if (isSwap) {
+          setItemEdits(p=>({ ...p, added_items: [...p.added_items, d.item], removed_line_item_ids: [...p.removed_line_item_ids, String(swapTarget.id)] }));
+          setMsg({ type:'success', text:`Size/variant updated to "${d.item.title}${d.item.variant_title?' ('+d.item.variant_title+')':''}". Vendor + customer notice queued (preview, pending template approval). Order tagged "⚠️ Manually Edited" on Shopify.` });
+        } else {
+          setItemEdits(p=>({ ...p, added_items: [...p.added_items, d.item] }));
+          setMsg({ type:'success', text:`Added "${d.item.title}" to CROSCROW records. Vendor + customer notice queued (preview, pending template approval). Order tagged "⚠️ Manually Edited" on Shopify.` });
+        }
+        closeAddItemForm();
+        loadItemEdits();
       } catch(e) { setMsg({ type:'error', text:e.message }); }
       setItemEditBusy(false);
     };
@@ -2199,10 +2220,16 @@
                             ↩ Restore item
                           </button>
                         ) : (
-                          <button onClick={()=>removeLineItem(li)} disabled={itemEditBusy}
-                            style={{fontSize:10,padding:'3px 10px',borderRadius:4,border:'1px solid #ef4444',background:'none',color:'#ef4444',cursor:'pointer'}}>
-                            🗑 Remove item
-                          </button>
+                          <>
+                            <button onClick={()=>removeLineItem(li)} disabled={itemEditBusy}
+                              style={{fontSize:10,padding:'3px 10px',borderRadius:4,border:'1px solid #ef4444',background:'none',color:'#ef4444',cursor:'pointer',marginRight:6}}>
+                              🗑 Remove item
+                            </button>
+                            <button onClick={()=>{ setSwapTarget(li); setAddItemOpen(true); }} disabled={itemEditBusy}
+                              style={{fontSize:10,padding:'3px 10px',borderRadius:4,border:'1px solid var(--border)',background:'var(--bg-card2)',color:'var(--text-muted)',cursor:'pointer'}}>
+                              🔁 Change size/variant
+                            </button>
+                          </>
                         )}
                       </div>
                       {/* Inline price override editor */}
@@ -2277,13 +2304,17 @@
                 {/* Add item */}
                 <div style={{paddingTop:10}}>
                   {!addItemOpen ? (
-                    <button onClick={()=>setAddItemOpen(true)}
+                    <button onClick={()=>{ setSwapTarget(null); setAddItemOpen(true); }}
                       style={{fontSize:11,padding:'6px 12px',borderRadius:4,border:'1px solid var(--border)',background:'var(--bg-card2)',color:'var(--text)',cursor:'pointer'}}>
                       ➕ Add item
                     </button>
                   ) : (
                     <div style={{display:'flex',flexDirection:'column',gap:6,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:10,position:'relative'}}>
-                      <div style={{fontSize:10,color:'var(--text-muted)'}}>Search by product name — pick the exact size/variant from the results.</div>
+                      {swapTarget ? (
+                        <div style={{fontSize:10,color:'var(--text-muted)'}}>Changing size/variant for <b style={{color:'var(--text)'}}>{swapTarget.title}{swapTarget.variant?' ('+swapTarget.variant+')':''}</b> — search and pick the replacement.</div>
+                      ) : (
+                        <div style={{fontSize:10,color:'var(--text-muted)'}}>Search by product name — pick the exact size/variant from the results.</div>
+                      )}
                       <input className="form-input" placeholder="Search products…" value={addSearchQ}
                         onChange={e=>{ setAddPicked(null); setAddVariantId(''); searchAddItems(e.target.value); }}
                         style={{fontSize:11,padding:'6px 8px'}} autoFocus/>
@@ -2327,15 +2358,15 @@
                       )}
 
                       <div style={{display:'flex',gap:6}}>
-                        <input className="form-input" type="number" min="1" placeholder="Qty" value={addQty} onChange={e=>setAddQty(e.target.value)} style={{fontSize:11,padding:'6px 8px',width:70}}/>
-                        <input className="form-input" placeholder="Vendor (optional override)" value={addVendor} onChange={e=>setAddVendor(e.target.value)} style={{fontSize:11,padding:'6px 8px',flex:1}}/>
+                        {!swapTarget && <input className="form-input" type="number" min="1" placeholder="Qty" value={addQty} onChange={e=>setAddQty(e.target.value)} style={{fontSize:11,padding:'6px 8px',width:70}}/>}
+                        {!swapTarget && <input className="form-input" placeholder="Vendor (optional override)" value={addVendor} onChange={e=>setAddVendor(e.target.value)} style={{fontSize:11,padding:'6px 8px',flex:1}}/>}
                       </div>
                       <div style={{display:'flex',gap:6}}>
                         <button onClick={addLineItem} disabled={itemEditBusy || !addVariantId}
                           style={{fontSize:11,padding:'6px 12px',borderRadius:4,border:'none',background:'#22c55e',color:'#000',cursor:'pointer',fontWeight:700,opacity:(!addVariantId||itemEditBusy)?0.5:1}}>
-                          {itemEditBusy?'Adding…':'Add to order'}
+                          {itemEditBusy ? (swapTarget?'Updating…':'Adding…') : (swapTarget?'Confirm size change':'Add to order')}
                         </button>
-                        <button onClick={()=>{setAddItemOpen(false);setAddVariantId('');setAddQty('1');setAddVendor('');setAddSearchQ('');setAddSearchRes([]);setAddPicked(null);}}
+                        <button onClick={closeAddItemForm}
                           style={{fontSize:11,padding:'6px 12px',borderRadius:4,border:'1px solid var(--border)',background:'none',color:'var(--text-muted)',cursor:'pointer'}}>
                           Cancel
                         </button>
@@ -2343,6 +2374,20 @@
                     </div>
                   )}
                 </div>
+
+                {/* Refund / collect summary — display only, no auto refund/charge, no message sent */}
+                {itemEdits.price_diff && itemEdits.price_diff.direction !== 'none' && (
+                  <div style={{marginTop:12,padding:'10px 12px',borderRadius:6,border:'1px solid '+(itemEdits.price_diff.direction==='refund'?'#ef4444':'#f59e0b'),background:itemEdits.price_diff.direction==='refund'?'rgba(239,68,68,0.08)':'rgba(245,158,11,0.08)'}}>
+                    <div style={{fontSize:11,fontWeight:700,color:itemEdits.price_diff.direction==='refund'?'#ef4444':'#f59e0b'}}>
+                      {itemEdits.price_diff.direction==='refund'
+                        ? `↩ Refund ₹${itemEdits.price_diff.amount.toFixed(2)} to customer`
+                        : `💰 Collect ₹${itemEdits.price_diff.amount.toFixed(2)} more from customer`}
+                    </div>
+                    <div style={{fontSize:10,color:'var(--text-muted)',marginTop:2}}>
+                      Original total {fmtCur(itemEdits.price_diff.original_total)} → New total {fmtCur(itemEdits.price_diff.new_total)} (discount re-applied proportionally). This is a display-only calculation — no refund/charge or message is sent automatically.
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

@@ -2275,6 +2275,57 @@ async function applyItemEditsOverlay(allOrders) {
   }
   return allOrders;
 }
+async function getOrderEditContext(shopifyId) {
+  const od = await shopifyREST(`/orders/${shopifyId}.json?fields=id,name,line_items,customer,email,shipping_address,total_price,total_discounts,shipping_lines,financial_status`).catch(() => null);
+  return od?.order || null;
+}
+
+// Same proportional-discount method used for the ODD GRAB forward-shipment
+// CSV: keep the ORIGINAL discount ratio (amount ÷ pre-discount subtotal)
+// and scale it to the new, post-edit subtotal — rather than assuming the
+// discount still applies dollar-for-dollar once items change.
+function calcOrderEditPriceDiff(order, edit) {
+  if (!order) return null;
+  const originalItems = order.line_items || [];
+  const originalSubtotal = originalItems.reduce((s, li) => s + parseFloat(li.price || 0) * (li.quantity || 1), 0);
+  const effectiveItems = mergeEditsIntoShopifyLineItems(originalItems, edit);
+  const effectiveSubtotal = effectiveItems.reduce((s, li) => s + parseFloat(li.price || 0) * (li.quantity || 1), 0);
+  const totalDiscount = parseFloat(order.total_discounts || 0);
+  const discountRatio = originalSubtotal > 0 ? (totalDiscount / originalSubtotal) : 0;
+  const effectiveDiscount = parseFloat((effectiveSubtotal * discountRatio).toFixed(2));
+  const shipping = (order.shipping_lines || []).reduce((s, l) => s + parseFloat(l.price || 0), 0);
+  const newTotal = parseFloat(Math.max(0, effectiveSubtotal - effectiveDiscount + shipping).toFixed(2));
+  const originalTotal = parseFloat(order.total_price || 0);
+  const diff = parseFloat((newTotal - originalTotal).toFixed(2));
+  return {
+    original_total: originalTotal, new_total: newTotal, diff,
+    direction: diff > 0.01 ? 'collect' : diff < -0.01 ? 'refund' : 'none',
+    amount: Math.abs(diff),
+  };
+}
+
+function composeEditNotice(kind, { orderName, itemLabel, newItemLabel }) {
+  if (kind === 'add')           return `Order ${orderName}: a new item has been added — ${itemLabel}.`;
+  if (kind === 'remove_full')   return `Order ${orderName}: this order has been cancelled for you — all your items were removed.`;
+  if (kind === 'remove_partial')return `Order ${orderName}: an item was removed — ${itemLabel}.`;
+  if (kind === 'swap')          return `Order ${orderName}: size/variant updated — ${itemLabel} → ${newItemLabel}.`;
+  return `Order ${orderName}: items updated.`;
+}
+
+// Vendor/customer WA templates for item-edit notices aren't submitted to
+// Meta yet (standing rule: never submit a new template without previewing
+// the exact copy on admin's own WA first). Until that happens, route the
+// notice through the existing approved ops-alert template, to admin only,
+// clearly labelled as a preview of what the real send would say.
+async function previewEditNotice(audienceLabel, phoneHint, text) {
+  await waQueueAndSendAlert({
+    phone10: WA_ADMIN_NO,
+    message: `[PREVIEW → would notify ${audienceLabel}${phoneHint ? ' (' + phoneHint + ')' : ''}]\n${text}`,
+    templateName: WA_TPL.ADMIN_ALERT,
+    categoryLabel: 'Order Item Edit (preview)',
+  }).catch(() => {});
+}
+
 async function tagOrderManuallyEdited(shopifyId) {
   try {
     const token = await getAccessToken();
@@ -6336,6 +6387,15 @@ app.get("/vendor/orders", vendorAuth, async (req, res) => {
     const metaMap = Object.fromEntries(metas.map(m => [m.shopify_id, m]));
     const vStages = await mdb.collection('order_vendor_stage').find({ vendor_name: req.vendor }, { projection: { shopify_id: 1, stage: 1, awb: 1, courier: 1, tracking_url: 1, stage_started_at: 1, penalty_triggered: 1, warning_sent: 1, _id: 0 } }).toArray();
     const vStageMap = Object.fromEntries(vStages.map(r => [r.shopify_id, r]));
+    // Admin item edits that touched THIS vendor's own items — drives the
+    // "✏️ Edited" badge. An order where this vendor's items were all
+    // removed never reaches this point at all (the line_items filter
+    // below naturally excludes it, since fetchAllOrders already stripped
+    // those items out).
+    const itemEditDocs = await mdb.collection('order_item_edits').find({}, { projection: { shopify_id: 1, edit_log: 1, _id: 0 } }).toArray();
+    const vEditedSet = new Set(
+      itemEditDocs.filter(d => (d.edit_log || []).some(e => (e.vendor || '').toLowerCase() === vName)).map(d => d.shopify_id)
+    );
     // Confirmed penalties for this vendor
     // CC inventory for this vendor only
     const vCCInv = await mdb.collection('cc_inventory').find({ vendor_name: req.vendor, quantity: { $gt: 0 } }, { projection: { variant_id: 1, product_title: 1, variant_title: 1, quantity: 1, _id: 0 } }).toArray();
@@ -6416,6 +6476,7 @@ app.get("/vendor/orders", vendorAuth, async (req, res) => {
           date:         (o.created_at ?? "").split("T")[0],
           status:       mapStatus(o.fulfillment_status),
           stage:        deriveVendorStage(o, req.vendor, vStageMap, metaMap),
+          edited:       vEditedSet.has(String(o.id)),
           financial:    o.financial_status ?? "—",
           tags:         o.tags ?? "",
           currency:     o.currency ?? "INR",
@@ -14027,8 +14088,15 @@ app.get("/admin/product-variant-search", requirePermission('orders'), async (req
 
 app.get("/admin/orders/:id/item-edits", requirePermission('orders'), async (req, res) => {
   try {
-    const edit = await mdb.collection('order_item_edits').findOne({ shopify_id: String(req.params.id) }, { projection: { _id: 0 } });
-    res.json({ removed_line_item_ids: edit?.removed_line_item_ids || [], added_items: edit?.added_items || [] });
+    const id = String(req.params.id);
+    const edit = await mdb.collection('order_item_edits').findOne({ shopify_id: id }, { projection: { _id: 0 } });
+    const order = await getOrderEditContext(id);
+    res.json({
+      removed_line_item_ids: edit?.removed_line_item_ids || [],
+      added_items: edit?.added_items || [],
+      edit_log: edit?.edit_log || [],
+      price_diff: calcOrderEditPriceDiff(order, edit),
+    });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -14037,13 +14105,34 @@ app.post("/admin/orders/:id/item-edits/remove", requirePermission('orders'), asy
     const { line_item_id } = req.body || {};
     if (!line_item_id) return res.status(400).json({ error: 'line_item_id required' });
     const id = String(req.params.id);
+    const order = await getOrderEditContext(id);
+    const li = (order?.line_items || []).find(x => String(x.id) === String(line_item_id));
+    const vendor = li?.vendor || '';
+    const itemLabel = li ? `${li.title}${li.variant_title && li.variant_title !== 'Default Title' ? ' (' + li.variant_title + ')' : ''}` : `item #${line_item_id}`;
+    const now = new Date().toISOString();
+
     await mdb.collection('order_item_edits').updateOne(
       { shopify_id: id },
-      { $addToSet: { removed_line_item_ids: String(line_item_id) }, $setOnInsert: { shopify_id: id, added_items: [] }, $set: { updated_at: new Date().toISOString() } },
+      {
+        $addToSet: { removed_line_item_ids: String(line_item_id) },
+        $push: { edit_log: { type: 'remove', vendor, item: itemLabel, at: now } },
+        $setOnInsert: { shopify_id: id, added_items: [] },
+        $set: { updated_at: now },
+      },
       { upsert: true }
     );
     await tagOrderManuallyEdited(id);
-    auditLog("admin", "item_edit_remove", id, { line_item_id });
+    auditLog("admin", "item_edit_remove", id, { line_item_id, vendor });
+
+    if (order && vendor) {
+      const editDoc = await mdb.collection('order_item_edits').findOne({ shopify_id: id }, { projection: { _id: 0 } });
+      const effective = mergeEditsIntoShopifyLineItems(order.line_items, editDoc);
+      const vendorRemaining = effective.filter(x => (x.vendor || '') === vendor).length;
+      const custName = order.customer ? `${order.customer.first_name || ''} ${order.customer.last_name || ''}`.trim() : (order.shipping_address?.name || 'Customer');
+      const kind = vendorRemaining === 0 ? 'remove_full' : 'remove_partial';
+      await previewEditNotice(`VENDOR ${vendor}`, '', composeEditNotice(kind, { orderName: order.name, itemLabel }));
+      await previewEditNotice(`CUSTOMER ${custName}`, order.shipping_address?.phone || '', composeEditNotice('remove_partial', { orderName: order.name, itemLabel }) + ' We will share any refund due separately.');
+    }
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -14068,6 +14157,7 @@ app.post("/admin/orders/:id/item-edits/add", requirePermission('orders'), async 
     const parsedQty = parseInt(qty, 10) || 1;
     if (!variant_id) return res.status(400).json({ error: 'variant_id required' });
     const id = String(req.params.id);
+    const order = await getOrderEditContext(id);
     const vRes = await shopifyREST(`/variants/${variant_id}.json`);
     const v = vRes?.variant;
     if (!v) return res.status(404).json({ error: 'Variant not found on Shopify.' });
@@ -14080,14 +14170,78 @@ app.post("/admin/orders/:id/item-edits/add", requirePermission('orders'), async 
       sku: v.sku || '', qty: parsedQty, price: v.price,
       vendor: vendor || p?.vendor || '',
     };
+    const itemLabel = `${newItem.title}${newItem.variant_title ? ' (' + newItem.variant_title + ')' : ''}`;
+    const now = new Date().toISOString();
     await mdb.collection('order_item_edits').updateOne(
       { shopify_id: id },
-      { $push: { added_items: newItem }, $setOnInsert: { shopify_id: id, removed_line_item_ids: [] }, $set: { updated_at: new Date().toISOString() } },
+      {
+        $push: { added_items: newItem, edit_log: { type: 'add', vendor: newItem.vendor, item: itemLabel, at: now } },
+        $setOnInsert: { shopify_id: id, removed_line_item_ids: [] },
+        $set: { updated_at: now },
+      },
       { upsert: true }
     );
     mdb.collection('order_item_edits').createIndex({ shopify_id: 1 }, { unique: true }).catch(() => {});
     await tagOrderManuallyEdited(id);
     auditLog("admin", "item_edit_add", id, newItem);
+
+    if (order) {
+      const custName = order.customer ? `${order.customer.first_name || ''} ${order.customer.last_name || ''}`.trim() : (order.shipping_address?.name || 'Customer');
+      await previewEditNotice(`VENDOR ${newItem.vendor}`, '', composeEditNotice('add', { orderName: order.name, itemLabel }));
+      await previewEditNotice(`CUSTOMER ${custName}`, order.shipping_address?.phone || '', composeEditNotice('add', { orderName: order.name, itemLabel }) + ' We will share any extra amount to collect separately.');
+    }
+    res.json({ success: true, item: newItem });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// POST /admin/orders/:id/item-edits/change-variant — atomic "size change":
+// remove the old line item + add the new variant as ONE logged action, so
+// vendor/customer get a "size updated" notice instead of two unrelated
+// "item removed" + "item added" notices.
+app.post("/admin/orders/:id/item-edits/change-variant", requirePermission('orders'), async (req, res) => {
+  try {
+    const { old_line_item_id, new_variant_id, qty } = req.body || {};
+    if (!old_line_item_id || !new_variant_id) return res.status(400).json({ error: 'old_line_item_id and new_variant_id required' });
+    const id = String(req.params.id);
+    const order = await getOrderEditContext(id);
+    const oldLi = (order?.line_items || []).find(x => String(x.id) === String(old_line_item_id));
+    const vendor = oldLi?.vendor || '';
+    const oldLabel = oldLi ? `${oldLi.title}${oldLi.variant_title && oldLi.variant_title !== 'Default Title' ? ' (' + oldLi.variant_title + ')' : ''}` : `item #${old_line_item_id}`;
+
+    const vRes = await shopifyREST(`/variants/${new_variant_id}.json`);
+    const v = vRes?.variant;
+    if (!v) return res.status(404).json({ error: 'Variant not found on Shopify.' });
+    const pRes = await shopifyREST(`/products/${v.product_id}.json?fields=id,title,vendor`).catch(() => null);
+    const p = pRes?.product;
+    const newItem = {
+      line_item_id: `local_${id}_${Date.now()}`,
+      product_id: v.product_id, variant_id: v.id,
+      title: p?.title || oldLi?.title || '', variant_title: (v.title && v.title !== 'Default Title') ? v.title : '',
+      sku: v.sku || '', qty: parseInt(qty, 10) || (oldLi?.quantity || 1), price: v.price,
+      vendor: vendor || p?.vendor || '',
+    };
+    const newLabel = `${newItem.title}${newItem.variant_title ? ' (' + newItem.variant_title + ')' : ''}`;
+    const now = new Date().toISOString();
+
+    await mdb.collection('order_item_edits').updateOne(
+      { shopify_id: id },
+      {
+        $addToSet: { removed_line_item_ids: String(old_line_item_id) },
+        $push: { added_items: newItem, edit_log: { type: 'change_variant', vendor, item: oldLabel, newItem: newLabel, at: now } },
+        $setOnInsert: { shopify_id: id, removed_line_item_ids: [] },
+        $set: { updated_at: now },
+      },
+      { upsert: true }
+    );
+    mdb.collection('order_item_edits').createIndex({ shopify_id: 1 }, { unique: true }).catch(() => {});
+    await tagOrderManuallyEdited(id);
+    auditLog("admin", "item_edit_change_variant", id, { old_line_item_id, new_item: newItem, vendor });
+
+    if (order && vendor) {
+      const custName = order.customer ? `${order.customer.first_name || ''} ${order.customer.last_name || ''}`.trim() : (order.shipping_address?.name || 'Customer');
+      await previewEditNotice(`VENDOR ${vendor}`, '', composeEditNotice('swap', { orderName: order.name, itemLabel: oldLabel, newItemLabel: newLabel }));
+      await previewEditNotice(`CUSTOMER ${custName}`, order.shipping_address?.phone || '', composeEditNotice('swap', { orderName: order.name, itemLabel: oldLabel, newItemLabel: newLabel }));
+    }
     res.json({ success: true, item: newItem });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
