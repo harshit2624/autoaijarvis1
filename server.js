@@ -2447,7 +2447,33 @@ async function tagOrderManuallyEdited(shopifyId) {
 // Shopify's default window is ~60 days. Pass created_at_min to go further back.
 // Note: date filters only go on the FIRST request — page_info cursors carry the
 // full query context, so subsequent pages only need limit + page_info.
+//
+// Short in-memory cache: with 3700+ orders in the store, a full "all time"
+// window (vendor search, "All Time" period) takes 20-25s of Shopify pagination
+// alone before any Mongo work — long enough to occasionally hit Render/proxy
+// timeouts and surface to vendors as "no orders" or a crash. Admin + vendor
+// panels frequently request the exact same window within seconds of each
+// other (page load fires both /vendor/orders and /vendor/stats, multiple
+// vendors browsing at once, auto-refresh), so a short TTL collapses those
+// into one real Shopify round-trip instead of paying the cost every time.
+const fetchAllOrdersCache = new Map(); // key -> { at, promise }
+const FETCH_ALL_ORDERS_CACHE_MS = 45_000;
 async function fetchAllOrders(status = "any", createdAtMin = null, createdAtMax = null) {
+  const cacheKey = `${status}|${createdAtMin || ""}|${createdAtMax || ""}`;
+  const cached = fetchAllOrdersCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < FETCH_ALL_ORDERS_CACHE_MS) {
+    try { return await cached.promise; } catch { fetchAllOrdersCache.delete(cacheKey); }
+  }
+  const promise = fetchAllOrdersUncached(status, createdAtMin, createdAtMax);
+  fetchAllOrdersCache.set(cacheKey, { at: Date.now(), promise });
+  try {
+    return await promise;
+  } catch (e) {
+    fetchAllOrdersCache.delete(cacheKey); // don't cache a failed fetch
+    throw e;
+  }
+}
+async function fetchAllOrdersUncached(status, createdAtMin, createdAtMax) {
   const allOrders = [];
 
   // Build first-page query
