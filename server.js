@@ -2458,9 +2458,9 @@ async function tagOrderManuallyEdited(shopifyId) {
 // into one real Shopify round-trip instead of paying the cost every time.
 const fetchAllOrdersCache = new Map(); // key -> { at, promise }
 const FETCH_ALL_ORDERS_CACHE_MS = 45_000;
-async function fetchAllOrders(status = "any", createdAtMin = null, createdAtMax = null) {
+async function fetchAllOrders(status = "any", createdAtMin = null, createdAtMax = null, force = false) {
   const cacheKey = `${status}|${createdAtMin || ""}|${createdAtMax || ""}`;
-  const cached = fetchAllOrdersCache.get(cacheKey);
+  const cached = force ? null : fetchAllOrdersCache.get(cacheKey);
   if (cached && Date.now() - cached.at < FETCH_ALL_ORDERS_CACHE_MS) {
     try { return await cached.promise; } catch { fetchAllOrdersCache.delete(cacheKey); }
   }
@@ -6505,10 +6505,11 @@ app.post("/admin/vendors/:name/impersonate", adminAuth, async (req, res) => {
 // ── GET /vendor/orders ────────────────────────────────────────────────────
 app.get("/vendor/orders", vendorAuth, async (req, res) => {
   try {
-    const { created_at_min, created_at_max } = req.query;
+    const { created_at_min, created_at_max, force } = req.query;
     const allOrders = await fetchAllOrders("any",
       created_at_min || "2000-01-01T00:00:00Z",
-      created_at_max || null
+      created_at_max || null,
+      force === '1' || force === 'true'
     );
     const vName = req.vendor.toLowerCase();
 

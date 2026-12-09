@@ -6669,14 +6669,16 @@
     }, [auth]);
 
     /* fetch data */
-    const fetchData = useCallback(async (p) => {
+    const fetchData = useCallback(async (p, force) => {
       if(!auth) return;
-      const per = p || period;
+      // p arrives as a click SyntheticEvent when called directly from onClick —
+      // only trust it as a period override when it actually looks like one.
+      const per = (p && typeof p === 'object' && ('from' in p || 'to' in p)) ? p : period;
       setLoading(true);
       try {
         const fromISO = per.from ? `${per.from}T00:00:00Z` : '2000-01-01T00:00:00Z';
         const toISO   = per.to   ? `${per.to}T23:59:59Z`   : null;
-        const oParams = `created_at_min=${encodeURIComponent(fromISO)}${toISO?`&created_at_max=${encodeURIComponent(toISO)}`:''}`;
+        const oParams = `created_at_min=${encodeURIComponent(fromISO)}${toISO?`&created_at_max=${encodeURIComponent(toISO)}`:''}${force?'&force=1':''}`;
         const sParams = `from=${encodeURIComponent(per.from||'2000-01-01')}&to=${encodeURIComponent(per.to||isoToday())}`;
         const [oRes, sRes] = await Promise.all([
           fetch(`${API}/vendor/orders?${oParams}`,{headers:{Authorization:`Bearer ${auth.token}`}}),
@@ -6827,7 +6829,7 @@
                 {theme==='minimal' ? '🌙 Dark' : '☀️ Light'}
               </button>
               {lastRef && <span className="topbar-badge"><span className="pulse"/>{lastRef.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})}</span>}
-              <button className="btn btn-ghost" style={{fontSize:10,padding:'5px 10px'}} onClick={fetchData} disabled={loading}>
+              <button className="btn btn-ghost" style={{fontSize:10,padding:'5px 10px'}} onClick={()=>fetchData(null, true)} disabled={loading}>
                 {loading ? <span className="spin">↻</span> : '↻'} {loading?'Loading…':'Refresh'}
               </button>
             </div>
