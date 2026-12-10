@@ -12,6 +12,13 @@
  *   5. Add env vars in Render dashboard (see .env.example)
  */
 
+process.on("uncaughtException", (err) => {
+  console.error("❌ uncaughtException (process kept alive):", err);
+});
+process.on("unhandledRejection", (err) => {
+  console.error("❌ unhandledRejection (process kept alive):", err);
+});
+
 const express    = require("express");
 const cors       = require("cors");
 const crypto     = require("crypto");
