@@ -5929,6 +5929,134 @@
   }
 
   /* ══════════════════════════════════
+     BULK SHIPPING — pending orders, select + download courier CSV
+  ══════════════════════════════════ */
+  function BulkShipping({ token }) {
+    const [orders,   setOrders]   = useState(null); // null = loading
+    const [selected, setSelected] = useState(new Set());
+    const [msg,      setMsg]      = useState(null);
+    const [downloading, setDownloading] = useState(false);
+
+    const load = () => {
+      setOrders(null);
+      fetch(`${API}/vendor/orders/pending-shipment`, { headers: { Authorization: `Bearer ${token}` } })
+        .then(r => r.json())
+        .then(d => setOrders(d.orders || []))
+        .catch(() => { setOrders([]); setMsg({ type:'error', text:'Failed to load pending orders.' }); });
+    };
+    useEffect(load, [token]);
+
+    const toggle = (shopifyId) => {
+      setSelected(prev => {
+        const next = new Set(prev);
+        if (next.has(shopifyId)) next.delete(shopifyId); else next.add(shopifyId);
+        return next;
+      });
+    };
+    const toggleAll = () => {
+      if (!orders) return;
+      setSelected(prev => prev.size === orders.length ? new Set() : new Set(orders.map(o => o.shopifyId)));
+    };
+
+    const downloadCsv = async () => {
+      if (!selected.size) return;
+      setDownloading(true); setMsg(null);
+      try {
+        const r = await fetch(`${API}/vendor/orders/bulk-ship-csv`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ shopify_ids: [...selected] }),
+        });
+        if (!r.ok) { const d = await r.json().catch(()=>({})); throw new Error(d.error || 'Download failed'); }
+        const blob = await r.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = `bulk-ship-${Date.now()}.csv`;
+        document.body.appendChild(a); a.click(); a.remove();
+        URL.revokeObjectURL(url);
+        setMsg({ type:'success', text:`Downloaded ${selected.size} order(s).` });
+      } catch (e) { setMsg({ type:'error', text: e.message }); }
+      setDownloading(false);
+    };
+
+    if (orders === null) return <div className="card" style={{padding:20}}>Loading pending orders…</div>;
+
+    return (
+      <div>
+        <div className="card" style={{padding:'14px 18px',marginBottom:14,display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:10}}>
+          <div>
+            <div style={{fontWeight:700,fontSize:14}}>Bulk Shipping</div>
+            <div style={{fontSize:11,color:'var(--text-muted)',marginTop:2}}>
+              Orders not yet dispatched — select the ones you're shipping now and download a courier bulk-upload sheet.
+              Multi-item orders stay as one shipment (same reference id across their rows).
+            </div>
+          </div>
+          <div style={{display:'flex',gap:8}}>
+            <button className="btn btn-ghost btn-sm" onClick={load}>↻ Refresh</button>
+            <button className="btn btn-sm" disabled={!selected.size || downloading} onClick={downloadCsv}>
+              {downloading ? 'Preparing…' : `⬇ Download CSV (${selected.size})`}
+            </button>
+          </div>
+        </div>
+
+        {msg && <div className={`alert alert-${msg.type}`} style={{marginBottom:12}}>{msg.type==='success'?'✓':'⚠'} {msg.text}</div>}
+
+        {!orders.length ? (
+          <div className="card" style={{padding:30,textAlign:'center',color:'var(--text-muted)'}}>No pending orders to ship 🎉</div>
+        ) : (
+          <div className="card" style={{overflowX:'auto'}}>
+            <table style={{width:'100%',borderCollapse:'collapse',fontSize:12}}>
+              <thead>
+                <tr style={{borderBottom:'1px solid var(--border)'}}>
+                  <th style={{padding:'10px 12px',textAlign:'left'}}>
+                    <input type="checkbox" checked={orders.length>0 && selected.size===orders.length} onChange={toggleAll}/>
+                  </th>
+                  <th style={{padding:'10px 12px',textAlign:'left'}}>Order</th>
+                  <th style={{padding:'10px 12px',textAlign:'left'}}>Item</th>
+                  <th style={{padding:'10px 12px',textAlign:'left'}}>Size</th>
+                  <th style={{padding:'10px 12px',textAlign:'left'}}>Customer</th>
+                  <th style={{padding:'10px 12px',textAlign:'left'}}>City</th>
+                  <th style={{padding:'10px 12px',textAlign:'left'}}>Payment</th>
+                  <th style={{padding:'10px 12px',textAlign:'right'}}>Remaining COD</th>
+                </tr>
+              </thead>
+              <tbody>
+                {orders.map(o => (
+                  <tr key={o.shopifyId} style={{borderBottom:'1px solid var(--border)',cursor:'pointer'}} onClick={()=>toggle(o.shopifyId)}>
+                    <td style={{padding:'10px 12px'}} onClick={e=>e.stopPropagation()}>
+                      <input type="checkbox" checked={selected.has(o.shopifyId)} onChange={()=>toggle(o.shopifyId)}/>
+                    </td>
+                    <td style={{padding:'10px 12px',fontWeight:600}}>{o.id}</td>
+                    <td style={{padding:'10px 12px'}}>
+                      {o.items.map((it,i)=>(
+                        <div key={i} style={{display:'flex',alignItems:'center',gap:8,marginBottom:i<o.items.length-1?6:0}}>
+                          {it.image
+                            ? <img src={it.image} style={{width:32,height:32,objectFit:'cover',borderRadius:4,border:'1px solid var(--border)'}}/>
+                            : <div style={{width:32,height:32,borderRadius:4,background:'var(--bg-card2)',border:'1px solid var(--border)'}}/>}
+                          <span>{it.title}{it.quantity>1?` ×${it.quantity}`:''}</span>
+                        </div>
+                      ))}
+                    </td>
+                    <td style={{padding:'10px 12px'}}>
+                      {o.items.map((it,i)=>(<div key={i} style={{marginBottom:i<o.items.length-1?6:0}}>{it.variant || '—'}</div>))}
+                    </td>
+                    <td style={{padding:'10px 12px'}}>{o.customer}</td>
+                    <td style={{padding:'10px 12px'}}>{o.shippingAddress?.city || '—'}</td>
+                    <td style={{padding:'10px 12px',textTransform:'capitalize'}}>{o.paymentType}</td>
+                    <td style={{padding:'10px 12px',textAlign:'right',fontWeight:600,color:o.paymentType==='prepaid'?'var(--text-muted)':'var(--teal)'}}>
+                      {o.paymentType==='prepaid' ? '—' : fmtCur(o.remainingCOD)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  /* ══════════════════════════════════
      MAIN APP
   ══════════════════════════════════ */
   /* ══════════════════════════════════
@@ -6751,6 +6879,7 @@
       { id:'products',    icon:'⬡', label:'My Products',  section:'main' },
       { id:'brandpage',   icon:'🎨', label:'Branding',     section:'main', badge: brandingIncomplete, pill:'FREE' },
       { id:'shipping',    icon:'🚚', label:'Shipping',     section:'main' },
+      { id:'bulkship',    icon:'📑', label:'Bulk Shipping', section:'main' },
       { id:'reports',     icon:'📊', label:'Reports',      section:'finance' },
       { id:'settlements', icon:'₹', label:'Settlements',  section:'finance' },
       { id:'wallet',      icon:'◉', label:'Wallet',       section:'finance' },
@@ -6765,7 +6894,7 @@
     const sections = [...new Set(navItems.map(n=>n.section))];
     const sectionLabels = { main:'Store', finance:'Finance' };
 
-    const pageTitle = { dashboard:'Dashboard', orders:'My Orders', products:'My Products', brandpage:'Branding', shipping:'Shipping Partners', reports:'Reports', settlements:'Settlements', wallet:'Wallet', returns:'Returns', profile:'My Profile', agreement:'Agreement', theme:'Theme' };
+    const pageTitle = { dashboard:'Dashboard', orders:'My Orders', products:'My Products', brandpage:'Branding', shipping:'Shipping Partners', bulkship:'Bulk Shipping', reports:'Reports', settlements:'Settlements', wallet:'Wallet', returns:'Returns', profile:'My Profile', agreement:'Agreement', theme:'Theme' };
     const closeSidebar = () => setSidebarOpen(false);
 
     // Bottom nav shows most important 5 items
@@ -6857,6 +6986,7 @@
           {view==='products'    && <Products          token={auth.token} vendorName={auth.vendorName} onGoToShopifySync={()=>setView('shopifysync')}/>}
           {view==='brandpage'   && <VendorBranding    token={auth.token} vendorName={auth.vendorName} onStatusChange={complete=>setBrandingIncomplete(complete===null?null:!complete)}/>}
           {view==='shipping'    && <ShippingPartners  token={auth.token}/>}
+          {view==='bulkship'    && <BulkShipping      token={auth.token}/>}
           {view==='reports'     && <Reports           token={auth.token}/>}
           {view==='settlements' && <Settlements       token={auth.token} stats={stats}/>}
           {view==='wallet'      && <Wallet            token={auth.token}/>}

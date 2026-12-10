@@ -6588,6 +6588,57 @@ app.post("/admin/vendors/:name/impersonate", adminAuth, async (req, res) => {
   res.json({ token });
 });
 
+// Shared by /vendor/orders, /vendor/stats and the bulk-ship CSV endpoint —
+// one formula for "what this vendor gets paid and collects on this order",
+// factored out so the three can't silently drift apart (the CSV COD-amount
+// bug in forward-bulk-order-ODDGRAB.csv was exactly this: a second,
+// hand-written copy of this math that forgot to add shippingCharge).
+function computeVendorOrderFinance(o, vName, meta) {
+  const myItems = (o.line_items || []).filter(li => (li.vendor || "").toLowerCase() === vName);
+  const myRevenue = myItems.reduce((s, li) => s + parseFloat(li.price || 0) * (li.quantity || 1), 0);
+  const myDiscount = myItems.reduce((s, li) => s + (li.discount_allocations || []).reduce((a, d) => a + parseFloat(d.amount || 0), 0), 0);
+  const myRevenueAfterDiscount = parseFloat(Math.max(0, myRevenue - myDiscount).toFixed(2));
+  const payType = meta.payment_type || (o.financial_status === "paid" ? "prepaid" : "cod");
+  const ordVendors = new Set((o.line_items || []).map(li => li.vendor).filter(Boolean));
+  const vendorCount = ordVendors.size || 1;
+  const orderShipping = (o.shipping_lines || []).reduce((s, l) => s + parseFloat(l.price || 0), 0);
+  const shippingCharge = payType !== "prepaid" ? parseFloat((orderShipping / vendorCount).toFixed(2)) : 0;
+  const advancePaid = parseFloat(((meta.advance_paid || 0) / vendorCount).toFixed(2));
+  const remainingCOD = payType === "prepaid" ? 0 : parseFloat(Math.max(0, myRevenueAfterDiscount + shippingCharge - advancePaid).toFixed(2));
+  return { myItems, myRevenue, myDiscount, myRevenueAfterDiscount, payType, shippingCharge, advancePaid, remainingCOD };
+}
+
+// Product image lookup, cached briefly — line_items from Shopify's Orders
+// API never include an image, only product_id, so pending-shipment rows
+// need a side lookup. Vendors have small catalogs, so one batched
+// /products.json?ids=... call per cache miss is cheap.
+const vendorProductImageCache = new Map(); // product_id -> { url, at }
+const PRODUCT_IMAGE_CACHE_MS = 10 * 60 * 1000;
+async function getProductImagesMap(productIds) {
+  const ids = [...new Set(productIds.filter(Boolean).map(String))];
+  const now = Date.now();
+  const missing = ids.filter(id => {
+    const c = vendorProductImageCache.get(id);
+    return !c || now - c.at > PRODUCT_IMAGE_CACHE_MS;
+  });
+  if (missing.length) {
+    for (let i = 0; i < missing.length; i += 50) {
+      const batch = missing.slice(i, i + 50);
+      try {
+        const data = await shopifyREST(`/products.json?ids=${batch.join(',')}&fields=id,image`);
+        for (const p of (data.products || [])) {
+          vendorProductImageCache.set(String(p.id), { url: p.image?.src || null, at: now });
+        }
+        // Mark any id Shopify didn't return (deleted product) so we don't refetch it every call
+        for (const id of batch) if (!vendorProductImageCache.has(id)) vendorProductImageCache.set(id, { url: null, at: now });
+      } catch (e) { console.error('getProductImagesMap batch failed:', e.message); }
+    }
+  }
+  const out = {};
+  for (const id of ids) out[id] = vendorProductImageCache.get(id)?.url || null;
+  return out;
+}
+
 // ── GET /vendor/orders ────────────────────────────────────────────────────
 app.get("/vendor/orders", vendorAuth, async (req, res) => {
   try {
@@ -6776,6 +6827,137 @@ app.get("/vendor/orders", vendorAuth, async (req, res) => {
     res.json({ orders, total: orders.length });
   } catch (err) {
     console.error("❌ /vendor/orders:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── GET /vendor/orders/pending-shipment — feeds the Bulk Shipping sidebar ──
+// Only orders this vendor hasn't dispatched yet (no AWB on file), scoped to
+// the last 90 days — a pending-shipment list is never going to reach back
+// further than that, so this stays on the fast live-Shopify path.
+app.get("/vendor/orders/pending-shipment", vendorAuth, async (req, res) => {
+  try {
+    const vName = req.vendor.toLowerCase();
+    const since = new Date(Date.now() - 90 * 24 * 3600 * 1000).toISOString();
+    const allOrders = await fetchOrdersWindow(since, null);
+
+    const metas = await mdb.collection('order_meta').find({}, { projection: { _id: 0 } }).toArray();
+    const metaMap = Object.fromEntries(metas.map(m => [m.shopify_id, m]));
+    const vStages = await mdb.collection('order_vendor_stage').find({ vendor_name: req.vendor }, { projection: { shopify_id: 1, awb: 1, _id: 0 } }).toArray();
+    const vStageMap = Object.fromEntries(vStages.map(r => [r.shopify_id, r]));
+
+    const candidates = allOrders.filter(o => {
+      if (!(o.line_items || []).some(li => (li.vendor || "").toLowerCase() === vName)) return false;
+      if ((metaMap[String(o.id)]?.hidden_from_vendors || []).includes(req.vendor)) return false;
+      if (vStageMap[String(o.id)]?.awb) return false; // already has an AWB on file — not pending
+      const myItems = (o.line_items || []).filter(li => (li.vendor || "").toLowerCase() === vName);
+      // Already fulfilled on Shopify itself for every one of this vendor's items
+      return myItems.some(li => li.fulfillment_status !== 'fulfilled');
+    });
+
+    const allProductIds = candidates.flatMap(o =>
+      (o.line_items || []).filter(li => (li.vendor || "").toLowerCase() === vName).map(li => li.product_id)
+    );
+    const imageMap = await getProductImagesMap(allProductIds);
+
+    const orders = candidates.map(o => {
+      const meta = metaMap[String(o.id)] || {};
+      const fin = computeVendorOrderFinance(o, vName, meta);
+      const addr = o.shipping_address || o.billing_address;
+      return {
+        id: o.name,
+        shopifyId: String(o.id),
+        refId: (o.name || '').replace(/^#/, ''),
+        customer: o.customer ? `${o.customer.first_name ?? ""} ${o.customer.last_name ?? ""}`.trim() : "Guest",
+        date: (o.created_at ?? "").split("T")[0],
+        paymentType: fin.payType,
+        remainingCOD: fin.remainingCOD,
+        items: fin.myItems.filter(li => li.fulfillment_status !== 'fulfilled').map(li => ({
+          id: li.id,
+          title: li.title,
+          variant: li.variant_title || "",
+          sku: li.sku || "",
+          quantity: li.quantity,
+          price: parseFloat(li.price || 0),
+          image: imageMap[String(li.product_id)] || null,
+        })),
+        shippingAddress: addr ? {
+          name: addr.name || "", phone: addr.phone || "",
+          line1: addr.address1 || "", line2: addr.address2 || "",
+          city: addr.city || "", state: addr.province || "",
+          zip: addr.zip || "", country: addr.country || "",
+        } : null,
+      };
+    }).filter(o => o.items.length > 0);
+
+    res.json({ orders, total: orders.length });
+  } catch (err) {
+    console.error("❌ /vendor/orders/pending-shipment:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── POST /vendor/orders/bulk-ship-csv — Delhivery/Shiprocket bulk-upload CSV ──
+// One Reference Id per ORDER, not per item — a 2-item order produces 2 rows
+// sharing the same Reference Id, which couriers merge into a single
+// shipment/AWB. Generating 2 different reference ids for one order (the
+// earlier manual mistake) creates 2 separate shipments for what should ship
+// as one parcel.
+app.post("/vendor/orders/bulk-ship-csv", vendorAuth, async (req, res) => {
+  try {
+    const shopifyIds = Array.isArray(req.body?.shopify_ids) ? req.body.shopify_ids.map(String) : [];
+    if (!shopifyIds.length) return res.status(400).json({ error: "shopify_ids required" });
+    const vName = req.vendor.toLowerCase();
+
+    const metas = await mdb.collection('order_meta').find({ shopify_id: { $in: shopifyIds } }, { projection: { _id: 0 } }).toArray();
+    const metaMap = Object.fromEntries(metas.map(m => [m.shopify_id, m]));
+
+    const header = ['*Reference Id','Order Date as dd/mm/yyyy (Default Today Date)','company Name','*Payment Method(COD/Prepaid)','*Customer Name','Email','*Customer Mobile','Customer Alternate Mobile','*Shipping Address Line 1','Shipping Address Line 2','*Shipping Address Postcode','Billing Address Line 1','Billing Address Line 2','Billing Name','Billing Email','Billing Phone Number','Billing Alt Phone Number','Billing Address Postcode','*Product Name','Sku Number','*Product Quantity','*Unit Price per item','Hsn Code','Discount','Product category','*Length (cm)','*Breadth (cm)','*Height (cm)','*Weight Of Shipment(kg)','Gst E-way Bill number(if total amount 50000 > ','Gst Number','Added by User Email','Cod Amount(required if payment type is cod)','Pickup Location Id (get from panel warehouse list section)'];
+    const csvField = (v) => {
+      if (v == null) return '';
+      const s = String(v);
+      return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    const rows = [header];
+
+    for (const shopifyId of shopifyIds) {
+      const { order: o } = await shopifyREST(`/orders/${shopifyId}.json`).catch(() => ({ order: null }));
+      if (!o) continue;
+      const meta = metaMap[shopifyId] || {};
+      const fin = computeVendorOrderFinance(o, vName, meta);
+      if (!fin.myItems.length) continue;
+      const addr = o.shipping_address || o.billing_address;
+      const refId = (o.name || '').replace(/^#/, '');
+      const dateStr = (() => {
+        const d = new Date(o.created_at || Date.now());
+        return `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`;
+      })();
+      const totalQty = fin.myItems.reduce((s, li) => s + (li.quantity || 1), 0);
+      const weight = (0.7 * totalQty).toFixed(2);
+
+      for (const li of fin.myItems) {
+        const itemRevenue = parseFloat(li.price || 0) * (li.quantity || 1);
+        const itemDiscount = (li.discount_allocations || []).reduce((a, d) => a + parseFloat(d.amount || 0), 0);
+        rows.push([
+          refId, dateStr, '', fin.payType === 'prepaid' ? 'Prepaid' : 'COD',
+          addr?.name || '', o.email || '', (addr?.phone || o.phone || '').replace(/\D/g,'').slice(-10), '',
+          addr?.address1 || '', addr?.address2 || '', addr?.zip || '',
+          '', '', '', '', '', '', '',
+          li.title || '', li.sku || '', li.quantity || 1, parseFloat(li.price || 0).toFixed(2),
+          '', itemDiscount > 0 ? itemDiscount.toFixed(2) : '', '',
+          30, 27, 5, weight,
+          '', '', '',
+          fin.payType === 'prepaid' ? '' : fin.remainingCOD.toFixed(2), '',
+        ]);
+      }
+    }
+
+    const csv = rows.map(r => r.map(csvField).join(',')).join('\r\n') + '\r\n';
+    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Disposition', `attachment; filename="bulk-ship-${Date.now()}.csv"`);
+    res.send(csv);
+  } catch (err) {
+    console.error("❌ /vendor/orders/bulk-ship-csv:", err.message);
     res.status(500).json({ error: err.message });
   }
 });
