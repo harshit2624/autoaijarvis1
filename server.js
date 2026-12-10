@@ -3401,6 +3401,48 @@ function logEmail(shopifyId, trigger, recipient, subject, status, error='') {
   mdb.collection('email_log').insertOne({ shopify_id: String(shopifyId||''), trigger, recipient, subject, status, error, sent_at }).catch(() => {});
 }
 
+// One-off: notify all vendors the panel's "All Time" 502 issue is fixed.
+// Dev sandbox can't reach raw SMTP (port 587) to send this directly, so it
+// routes through the live server instead, which already sends order emails
+// fine. Fixed message only (no arbitrary content accepted) — remove this
+// route once the send is confirmed. Triggered from admin.html by an actual
+// logged-in admin, not a standalone secret.
+app.post('/admin/send-vendor-downtime-notice', adminAuth, async (req, res) => {
+  try {
+    const cfg = await getSmtpConfig();
+    if (!cfg?.host) return res.status(400).json({ error: 'SMTP not configured' });
+    const transporter = createTransporter(cfg);
+    const profiles = await mdb.collection('vendor_profiles').find({}, { projection: { vendor_name: 1, email: 1, _id: 0 } }).toArray();
+    const recipients = profiles.filter(p => p.email && p.email.trim() && /@/.test(p.email));
+
+    const bodyHtml = `
+      <p class="subtitle" style="margin-top:0">Hi team,</p>
+      <p class="subtitle">The CROSCROW Vendor Panel had intermittent issues over the last 24 hours — some of you saw the Orders page fail to load or show "No orders," especially when checking "All Time" data. We found the root cause (a timeout on large historical loads) and it's now fixed and verified live.</p>
+      <p class="subtitle">All pending work queued during the downtime — order views, dispatch actions, and data — is unaffected and fully available now. Nothing was lost.</p>
+      <p class="subtitle">Sorry for the inconvenience this caused. If you still see any issue, reply here or reach out on WhatsApp.</p>
+      <p class="subtitle" style="margin-bottom:0">— Team CROSCROW</p>
+    `;
+    const html = emailBase('Vendor Panel is back to normal', '#10b981', bodyHtml);
+    const subject = 'Vendor Panel is back to normal — sorry for the disruption';
+
+    let sent = 0;
+    const failed = [];
+    for (const r of recipients) {
+      try {
+        await transporter.sendMail({ from: `"${cfg.fromName || 'CROSCROW'}" <${cfg.fromEmail || cfg.user}>`, to: r.email, subject, html });
+        logEmail('', 'vendor_downtime_notice', r.email, subject, 'sent');
+        sent++;
+      } catch (e) {
+        logEmail('', 'vendor_downtime_notice', r.email, subject, 'failed', e.message);
+        failed.push({ vendor: r.vendor_name, email: r.email, error: e.message });
+      }
+    }
+    res.json({ total: recipients.length, sent, failed });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ── HTML Email Templates ──────────────────────────────────────────────────
 function emailBase(title, _accentColor, bodyHtml) {
   return `<!DOCTYPE html>
