@@ -456,11 +456,28 @@ function orderStubFromMeta(meta) {
     currency: meta.currency || 'INR',
     created_at: meta.shopify_created_at || null,
     tags: meta.tags || '',
-    line_items: (meta.items || []).map(i => ({
-      id: i.line_item_id, product_id: i.product_id, variant_id: i.variant_id,
-      title: i.title, variant_title: i.variant_title, sku: i.sku,
-      quantity: i.qty, price: i.price, vendor: i.vendor || '',
-    })),
+    // Shopify itself allocates an order-level discount (FLAT200, %-off codes)
+    // proportionally across line items by price share — mirroring that here
+    // lets vendor per-item discount math work from this stub without ever
+    // needing the real discount_allocations Shopify only gives on a live fetch.
+    line_items: (() => {
+      const items = meta.items || [];
+      const itemsSubtotal = items.reduce((s, i) => s + parseFloat(i.price || 0) * (i.qty || 1), 0);
+      return items.map(i => {
+        const rev = parseFloat(i.price || 0) * (i.qty || 1);
+        const discShare = itemsSubtotal > 0 ? (meta.total_discounts || 0) * (rev / itemsSubtotal) : 0;
+        return {
+          id: i.line_item_id, product_id: i.product_id, variant_id: i.variant_id,
+          title: i.title, variant_title: i.variant_title, sku: i.sku,
+          quantity: i.qty, price: i.price, vendor: i.vendor || '',
+          fulfillment_status: meta.fulfillment_status || null,
+          discount_allocations: discShare > 0 ? [{ amount: discShare.toFixed(2) }] : [],
+        };
+      });
+    })(),
+    // Not stored per-shipping-line in order_meta — collapse to one synthetic
+    // line so callers that do (o.shipping_lines||[]).reduce(...) still work.
+    shipping_lines: meta.shipping_charge ? [{ price: String(meta.shipping_charge) }] : [],
     fulfillments: (meta.fulfillments || []).map(f => ({
       tracking_number: f.tracking_number,
       tracking_url: f.tracking_url,
@@ -2472,6 +2489,33 @@ async function fetchAllOrders(status = "any", createdAtMin = null, createdAtMax 
     fetchAllOrdersCache.delete(cacheKey); // don't cache a failed fetch
     throw e;
   }
+}
+// Wide-window order fetch, DB-first. A live Shopify pull of the full order
+// history (3700+ orders, 15 pages) takes ~20-25s — long enough to hit a
+// 502 from Render's proxy, which is what vendors actually saw picking
+// "All Time" (confirmed live: /vendor/orders and /vendor/stats both 502'd).
+// /admin/orders already serves entirely from the order_meta snapshot kept
+// current by snapshotOrder() on every webhook — mirroring that here for any
+// window wider than WIDE_WINDOW_DAYS avoids the slow path instead of just
+// caching it. Narrow windows (the default 30-day view) still go live, since
+// that's fast (~4s) and DB freshness lags by however stale the last webhook
+// snapshot is.
+const WIDE_WINDOW_DAYS = 60;
+async function fetchOrdersWindow(createdAtMin, createdAtMax, force = false) {
+  const minMs = createdAtMin ? new Date(createdAtMin).getTime() : 0;
+  const maxMs = createdAtMax ? new Date(createdAtMax).getTime() : Date.now();
+  const widthDays = (maxMs - minMs) / 86400000;
+  if (widthDays <= WIDE_WINDOW_DAYS) {
+    return fetchAllOrders("any", createdAtMin, createdAtMax, force);
+  }
+  const query = {};
+  if (createdAtMin || createdAtMax) {
+    query.shopify_created_at = {};
+    if (createdAtMin) query.shopify_created_at.$gte = createdAtMin;
+    if (createdAtMax) query.shopify_created_at.$lte = createdAtMax;
+  }
+  const metaDocs = await mdb.collection('order_meta').find(query, { projection: { _id: 0 } }).toArray();
+  return metaDocs.map(orderStubFromMeta);
 }
 async function fetchAllOrdersUncached(status, createdAtMin, createdAtMax) {
   const allOrders = [];
@@ -6506,7 +6550,7 @@ app.post("/admin/vendors/:name/impersonate", adminAuth, async (req, res) => {
 app.get("/vendor/orders", vendorAuth, async (req, res) => {
   try {
     const { created_at_min, created_at_max, force } = req.query;
-    const allOrders = await fetchAllOrders("any",
+    const allOrders = await fetchOrdersWindow(
       created_at_min || "2000-01-01T00:00:00Z",
       created_at_max || null,
       force === '1' || force === 'true'
@@ -6842,7 +6886,7 @@ app.get("/vendor/stats", vendorAuth, async (req, res) => {
   try {
     const fromDate = req.query.from ? istDayStart(req.query.from).toISOString() : "2000-01-01T00:00:00Z";
     const toDate   = req.query.to   ? istDayEnd(req.query.to).toISOString()     : null;
-    const allOrders = await fetchAllOrders("any", fromDate, toDate);
+    const allOrders = await fetchOrdersWindow(fromDate, toDate);
     const vName = req.vendor.toLowerCase();
     const mine  = allOrders.filter(o => (o.line_items || []).some(li => (li.vendor || "").toLowerCase() === vName));
 
