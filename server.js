@@ -37624,35 +37624,59 @@ async function adminStuckOrdersReport() {
 // amount — exactly "how much is actually outstanding right now".
 async function adminSettlementSummaryReport() {
   if (!mdb) return 'Database unavailable.';
-  const { vendors, totals } = await computeDeliveredSummary({});
+  const { vendors } = await computeDeliveredSummary({});
   const active = vendors.filter(v => !v.excluded && Math.abs(v.pendingSettlement) >= 1);
   const excludedCount = vendors.filter(v => v.excluded).length;
 
   if (!active.length) {
-    return `✅ All settled up — nothing pending across ${vendors.length} vendor(s).${excludedCount ? `\n(${excludedCount} vendor(s) excluded from this view.)` : ''}`;
+    return `✅ All settled up — nothing pending across ${vendors.length} vendor(s).${excludedCount ? `\n(${excludedCount} excluded from this view.)` : ''}`;
   }
 
-  active.sort((a, b) => Math.abs(b.pendingSettlement) - Math.abs(a.pendingSettlement));
-
-  const fmtAmt = (n) => (n >= 0 ? '+' : '') + Math.round(n).toLocaleString('en-IN');
+  const rs = (n) => '₹' + Math.round(Math.abs(n)).toLocaleString('en-IN');
   const fmtAge = (iso) => {
     if (!iso) return '';
     const days = Math.round((Date.now() - new Date(iso).getTime()) / 86400000);
-    if (days < 30) return `${days}d`;
-    const months = Math.floor(days / 30);
-    return `${months}mo`;
+    if (days < 1) return 'today';
+    if (days < 30) return `${days}d ago`;
+    return `${Math.floor(days / 30)}mo ago`;
   };
 
-  const lines = [`*Settlement pending — ${active.length} vendor(s)*\n`];
-  for (const v of active) {
-    const sign = v.pendingSettlement >= 0 ? 'owes you' : 'you owe';
-    const age = v.oldestUninvoiced ? ` (pending since ~${fmtAge(v.oldestUninvoiced)})` : '';
-    lines.push(`${v.vendor}: ${fmtAmt(v.pendingSettlement)} — ${sign}${age}`);
+  const owesYou = active.filter(v => v.pendingSettlement > 0).sort((a, b) => b.pendingSettlement - a.pendingSettlement);
+  const youOwe  = active.filter(v => v.pendingSettlement < 0).sort((a, b) => a.pendingSettlement - b.pendingSettlement);
+  const collectTotal = owesYou.reduce((s, v) => s + v.pendingSettlement, 0);
+  const payTotal      = Math.abs(youOwe.reduce((s, v) => s + v.pendingSettlement, 0));
+  const net = collectTotal - payTotal;
+
+  const lines = [];
+  lines.push(`📊 *SETTLEMENT SUMMARY*`);
+  lines.push(``);
+  lines.push(`Collect from vendors: *${rs(collectTotal)}*`);
+  lines.push(`Pay to vendors: *${rs(payTotal)}*`);
+  lines.push(`Net position: *${net >= 0 ? '+' : '-'}${rs(net)}* ${net >= 0 ? '(in your favor)' : '(you owe overall)'}`);
+
+  if (owesYou.length) {
+    lines.push(``);
+    lines.push(`🔴 *OWES YOU* (${owesYou.length})`);
+    for (const v of owesYou) {
+      const age = v.oldestUninvoiced ? `, since ${fmtAge(v.oldestUninvoiced)}` : '';
+      lines.push(`${v.vendor} — *${rs(v.pendingSettlement)}*${age}`);
+    }
   }
-  lines.push(`\nNet position: ${fmtAmt(totals.pendingSettlement)}`);
-  lines.push(`Collect from vendors: ₹${Math.round(totals.gross - totals.totalSettled >= 0 ? active.filter(v=>v.pendingSettlement>0).reduce((s,v)=>s+v.pendingSettlement,0) : 0).toLocaleString('en-IN')}`);
-  lines.push(`Pay to vendors: ₹${Math.round(Math.abs(active.filter(v=>v.pendingSettlement<0).reduce((s,v)=>s+v.pendingSettlement,0))).toLocaleString('en-IN')}`);
-  if (excludedCount) lines.push(`\n(${excludedCount} vendor(s) excluded from this report.)`);
+
+  if (youOwe.length) {
+    lines.push(``);
+    lines.push(`🟢 *YOU OWE* (${youOwe.length})`);
+    for (const v of youOwe) {
+      const age = v.oldestUninvoiced ? `, since ${fmtAge(v.oldestUninvoiced)}` : '';
+      lines.push(`${v.vendor} — *${rs(v.pendingSettlement)}*${age}`);
+    }
+  }
+
+  if (excludedCount) {
+    lines.push(``);
+    lines.push(`(${excludedCount} vendor${excludedCount > 1 ? 's' : ''} excluded from this report)`);
+  }
+
   return lines.join('\n');
 }
 
