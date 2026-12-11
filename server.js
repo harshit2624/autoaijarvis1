@@ -10624,9 +10624,16 @@ async function computeDeliveredSummary({ from, to, refresh } = {}) {
 
     // Aggregate settled amounts per vendor from paid invoices
     const settledMapRaw = {};
+    // Real (not estimated) sum of already-generated-but-unpaid invoices per
+    // vendor, straight from the settlements collection — this is the exact
+    // "invoiced, waiting on payment" slice of pendingSettlement. What's left
+    // over (pendingSettlement - this) is commission from delivered orders
+    // that were never invoiced at all — a real backlog, not a rounding error.
+    const pendingInvoicedMapRaw = {};
     const settlByIdMap = {}; // { settlId: { vendor_name, invoice_no, status } }
     allSettlDocs.forEach(s => {
       if (s.status === 'paid') settledMapRaw[s.vendor_name] = (settledMapRaw[s.vendor_name] || 0) + (s.net_payable || 0);
+      if (s.status === 'pending') pendingInvoicedMapRaw[s.vendor_name] = (pendingInvoicedMapRaw[s.vendor_name] || 0) + (s.net_payable || 0);
       settlByIdMap[s.id] = { vendor_name: s.vendor_name, invoice_no: s.invoice_no, status: s.status };
     });
     // Build per-vendor, per-order invoice lookup from settlement_orders
@@ -10768,13 +10775,15 @@ async function computeDeliveredSummary({ from, to, refresh } = {}) {
       const netPayable = parseFloat((rawNetPayable + invoicedPenalty).toFixed(2));
       const totalSettled = parseFloat((settledMap[name] || 0).toFixed(2));
       const pendingSettlement = parseFloat((netPayable - totalSettled).toFixed(2));
+      const invoicedUnpaid = parseFloat((pendingInvoicedMapRaw[name] || 0).toFixed(2));
+      const notYetInvoiced = parseFloat((pendingSettlement - invoicedUnpaid).toFixed(2));
       const prepaidCollected = parseFloat(d.prepaidCollected.toFixed(2));
       const codCommission = parseFloat(d.codCommission.toFixed(2));
       const pendingPenalty = parseFloat((pendingPenaltyMap[name] || 0).toFixed(2));
       const ordersList = Object.values(d.orderDetails || {}).sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt));
       const oldestUninvoiced = ordersList.filter(o => !o.invoiceNo).map(o => o.createdAt).sort()[0] || null;
       const excluded = !!vProfileMap[name]?.settlement_excluded;
-      return { vendor: name, totalOrders: d.orders.size, gross, prepaidDiscount, commissionableSale, commissionPct: commPct, commission, gst, advance, shipping, netPayable, totalSettled, pendingSettlement, prepaidCollected, codCommission, pendingPenalty, invoicedPenalty, ordersList, oldestUninvoiced, excluded };
+      return { vendor: name, totalOrders: d.orders.size, gross, prepaidDiscount, commissionableSale, commissionPct: commPct, commission, gst, advance, shipping, netPayable, totalSettled, pendingSettlement, invoicedUnpaid, notYetInvoiced, prepaidCollected, codCommission, pendingPenalty, invoicedPenalty, ordersList, oldestUninvoiced, excluded };
     }).sort((a, b) => b.gross - a.gross);
 
     // Overall totals — excluded vendors are still listed above (so you can still see/act
@@ -10792,11 +10801,13 @@ async function computeDeliveredSummary({ from, to, refresh } = {}) {
       acc.netPayable += v.netPayable;
       acc.totalSettled += v.totalSettled;
       acc.pendingSettlement += v.pendingSettlement;
+      acc.invoicedUnpaid += v.invoicedUnpaid;
+      acc.notYetInvoiced += v.notYetInvoiced;
       acc.pendingPenalty += v.pendingPenalty;
       acc.prepaidCollected += v.prepaidCollected;
       acc.codCommission += v.codCommission;
       return acc;
-    }, { totalOrders: 0, gross: 0, prepaidDiscount: 0, commissionableSale: 0, commission: 0, gst: 0, advance: 0, shipping: 0, netPayable: 0, totalSettled: 0, pendingSettlement: 0, prepaidCollected: 0, codCommission: 0, pendingPenalty: 0 });
+    }, { totalOrders: 0, gross: 0, prepaidDiscount: 0, commissionableSale: 0, commission: 0, gst: 0, advance: 0, shipping: 0, netPayable: 0, totalSettled: 0, pendingSettlement: 0, invoicedUnpaid: 0, notYetInvoiced: 0, prepaidCollected: 0, codCommission: 0, pendingPenalty: 0 });
 
     Object.keys(totals).forEach(k => { if (typeof totals[k] === 'number') totals[k] = parseFloat(totals[k].toFixed(2)); });
 
@@ -37687,12 +37698,22 @@ async function adminSettlementSummaryReport() {
   lines.push(`Pay to vendors: *${rs(payTotal)}*`);
   lines.push(`Net position: *${net >= 0 ? '+' : '-'}${rs(net)}* ${net >= 0 ? '(in your favor)' : '(you owe overall)'}`);
 
+  // Split note: how much of this is an invoice already sitting unpaid vs.
+  // commission from delivered orders that were never invoiced at all (a real
+  // backlog, often the bigger and more actionable chunk of the number).
+  const splitNote = (v) => {
+    const parts = [];
+    if (Math.abs(v.invoicedUnpaid) >= 1) parts.push(`₹${Math.round(Math.abs(v.invoicedUnpaid)).toLocaleString('en-IN')} invoiced`);
+    if (Math.abs(v.notYetInvoiced) >= 1) parts.push(`₹${Math.round(Math.abs(v.notYetInvoiced)).toLocaleString('en-IN')} not yet invoiced`);
+    return parts.length ? ` (${parts.join(', ')})` : '';
+  };
+
   if (owesYou.length) {
     lines.push(``);
     lines.push(`🔴 *OWES YOU* (${owesYou.length})`);
     for (const v of owesYou) {
-      const age = v.oldestUninvoiced ? `, since ${fmtAge(v.oldestUninvoiced)}` : '';
-      lines.push(`${v.vendor} — *${rs(v.pendingSettlement)}*${age}`);
+      const age = v.oldestUninvoiced ? `, oldest since ${fmtAge(v.oldestUninvoiced)}` : '';
+      lines.push(`${v.vendor} — *${rs(v.pendingSettlement)}*${splitNote(v)}${age}`);
     }
   }
 
@@ -37700,8 +37721,8 @@ async function adminSettlementSummaryReport() {
     lines.push(``);
     lines.push(`🟢 *YOU OWE* (${youOwe.length})`);
     for (const v of youOwe) {
-      const age = v.oldestUninvoiced ? `, since ${fmtAge(v.oldestUninvoiced)}` : '';
-      lines.push(`${v.vendor} — *${rs(v.pendingSettlement)}*${age}`);
+      const age = v.oldestUninvoiced ? `, oldest since ${fmtAge(v.oldestUninvoiced)}` : '';
+      lines.push(`${v.vendor} — *${rs(v.pendingSettlement)}*${splitNote(v)}${age}`);
     }
   }
 

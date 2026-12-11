@@ -9520,13 +9520,8 @@
               const sum = (k) => excl.reduce((s,v)=>s+(v[k]||0),0);
               const gross = sum('gross'), commission = sum('commission'), gst = sum('gst');
               const totalSettled = sum('totalSettled'), pending = sum('pendingSettlement');
+              const invoicedUnpaid = sum('invoicedUnpaid'), notYetInvoiced = sum('notYetInvoiced');
               const orders = excl.reduce((s,v)=>s+(v.totalOrders||0),0);
-              let invoicedPaid = 0, invoicedPending = 0, notInvoiced = 0;
-              excl.forEach(v => (v.ordersList||[]).forEach(o => {
-                if (o.invoiceStatus==='paid') invoicedPaid += o.revenue||0;
-                else if (o.invoiceNo) invoicedPending += o.revenue||0;
-                else notInvoiced += o.revenue||0;
-              }));
               return (
                 <div className="card" style={{marginBottom:12,padding:16,border:'1px dashed var(--border-hi)'}}>
                   <div style={{fontSize:12,fontWeight:700,color:'var(--text-muted)',marginBottom:10,display:'flex',alignItems:'center',gap:6}}>
@@ -9538,10 +9533,9 @@
                       {label:'Gross Sales',           value:fmt(gross),           color:'indigo'},
                       {label:'Commission Earned',     value:fmt(commission),      color:'orange'},
                       {label:'GST on Commission',     value:fmt(gst),             color:'orange'},
-                      {label:'Invoiced & Paid',       value:fmt(invoicedPaid),    color:'green'},
-                      {label:'Invoiced, Not Paid',    value:fmt(invoicedPending), color:'yellow'},
-                      {label:'Not Yet Invoiced',      value:fmt(notInvoiced),     color:'red'},
-                      {label:'Total Settled',         value:fmt(totalSettled),   color:'green'},
+                      {label:'Total Settled (Paid)',  value:fmt(totalSettled),    color:'green'},
+                      {label:'Invoiced, Unpaid',      value:fmt(invoicedUnpaid),  color:'yellow'},
+                      {label:'Not Yet Invoiced',      value:fmt(notYetInvoiced),  color:'red'},
                       {label:'Pending (net)',         value:fmt(pending),        color: pending<0?'green':'red'},
                     ].map(c=>(
                       <div key={c.label} style={{padding:'8px 10px',background:'var(--bg)',borderRadius:6}}>
@@ -9657,6 +9651,12 @@
                                <span style={{color:isPend?'var(--green)':'var(--red)',fontWeight:600}}>
                                  {isPend?'↑ ':'↓ '}₹{Math.abs(v.pendingSettlement).toFixed(2)}
                                </span>
+                               {Math.abs(v.pendingSettlement)>=1 && (
+                                 <div style={{fontSize:9,color:'var(--text-muted)',marginTop:2,lineHeight:1.4}}>
+                                   {Math.abs(v.invoicedUnpaid)>=1 && <div>Invoiced, unpaid: ₹{v.invoicedUnpaid.toFixed(2)}</div>}
+                                   {Math.abs(v.notYetInvoiced)>=1 && <div style={{color:v.notYetInvoiced>0?'var(--orange)':'inherit'}}>Not yet invoiced: ₹{v.notYetInvoiced.toFixed(2)}</div>}
+                                 </div>
+                               )}
                              </td>
                              <td onClick={e=>e.stopPropagation()}>
                                <button className="btn btn-ghost btn-sm" style={{fontSize:10,padding:'3px 8px'}}
