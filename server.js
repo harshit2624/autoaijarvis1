@@ -10589,7 +10589,7 @@ app.get("/admin/delivered-summary", adminAuth, async (req, res) => {
     }
     // Filter by order creation date — period represents when orders were placed
     const [allOrders, metas, vProfiles, vConfigs, allProductRules] = await Promise.all([
-      fetchAllOrders("any", from ? istDayStart(from).toISOString() : "2020-01-01T00:00:00Z", to ? istDayEnd(to).toISOString() : null),
+      fetchOrdersWindow(from ? istDayStart(from).toISOString() : "2020-01-01T00:00:00Z", to ? istDayEnd(to).toISOString() : null, !!refresh),
       mdb.collection('order_meta').find({}, { projection: { _id: 0 } }).toArray(),
       mdb.collection('vendor_profiles').find({}, { projection: { _id: 0 } }).toArray(),
       VC.all(),
@@ -12138,7 +12138,7 @@ app.put("/admin/settlements/:id/mark-paid", adminAuth, async (req, res) => {
 // ── Tag Mapping endpoints ─────────────────────────────────────────────────
 app.get("/admin/order-tags", requirePermission('orders'), async (req, res) => {
   try {
-    const allOrders = await fetchAllOrders("any", "2020-01-01T00:00:00Z");
+    const allOrders = await fetchOrdersWindow("2020-01-01T00:00:00Z", null);
     const tagSet = new Set();
     allOrders.forEach(o => {
       if (o.tags) o.tags.split(",").map(t => t.trim()).filter(Boolean).forEach(t => tagSet.add(t));
@@ -12278,7 +12278,7 @@ app.post("/admin/repair-vendor-stages", adminAuth, async (req, res) => {
 
 app.post("/admin/tag-mappings/sync", adminAuth, async (req, res) => {
   try {
-    const allOrders = await fetchAllOrders("any", "2020-01-01T00:00:00Z");
+    const allOrders = await fetchOrdersWindow("2020-01-01T00:00:00Z", null);
     let updated = 0;
     const beforeArr = await mdb.collection('order_meta').find({}, { projection: { shopify_id: 1, stage: 1, payment_type: 1, advance_paid: 1, _id: 0 } }).toArray();
     const beforeMap = Object.fromEntries(beforeArr.map(r => [r.shopify_id, r]));
@@ -12882,7 +12882,7 @@ app.get("/vendor/wallet", vendorAuth, async (req, res) => {
 app.get("/vendor/delivered-summary", vendorAuth, async (req, res) => {
   try {
     const vName = req.vendor.toLowerCase();
-    const allOrders = await fetchAllOrders("any", "2020-01-01T00:00:00Z");
+    const allOrders = await fetchOrdersWindow("2020-01-01T00:00:00Z", null, !!req.query.refresh);
     const metasArr = await mdb.collection('order_meta').find({}, { projection: { _id: 0 } }).toArray();
     const metaMap = Object.fromEntries(metasArr.map(m => [m.shopify_id, m]));
     const vProfile = await mdb.collection('vendor_profiles').findOne({ vendor_name: req.vendor }, { projection: { _id: 0 } });
