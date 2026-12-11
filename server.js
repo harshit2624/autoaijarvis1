@@ -38594,13 +38594,16 @@ async function startBaileysBot() {
         waConnected = false;
         waStarting = false;
         waSocket = null;
+        // Always drop this socket's listeners before reconnecting — on any disconnect,
+        // not just logged-out/405 — so a fresh makeWASocket() doesn't leave the old
+        // socket's listeners (and its closure over mdb/buffers) dangling in memory.
+        // That leak was a slow RSS climb across ordinary network-blip reconnects,
+        // on top of the 512MB-ceiling OOM crashes fixed separately this session.
+        try { sock.ev.removeAllListeners(); } catch (_) {}
         // Keep heartbeat running — don't release lock on disconnect so other instances stay backed off
         // Cancel any pending reconnect before scheduling a new one
         if (waReconnectTimer) { clearTimeout(waReconnectTimer); waReconnectTimer = null; }
         if (loggedOut || sessionReplaced) {
-          // Kill all listeners on this socket so saveCreds can NEVER rewrite stale
-          // creds back to DB during the wait period (that was causing the 405 loop)
-          try { sock.ev.removeAllListeners(); } catch (_) {}
           // Clear all auth so Baileys generates fresh credentials and shows a new QR
           if (mdb) {
             await mdb.collection('whatsapp_auth').deleteMany({}).catch(() => {});
