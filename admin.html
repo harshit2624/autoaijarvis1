@@ -9463,8 +9463,9 @@
 
             {/* ── Financial Command Center ── */}
             {(()=>{
-              const collectFromVendors = (summary?.vendors||[]).filter(v=>v.pendingSettlement>0).reduce((s,v)=>s+v.pendingSettlement,0);
-              const payToVendors       = (summary?.vendors||[]).filter(v=>v.pendingSettlement<0).reduce((s,v)=>s+Math.abs(v.pendingSettlement),0);
+              const activeVendors      = (summary?.vendors||[]).filter(v=>!v.excluded);
+              const collectFromVendors = activeVendors.filter(v=>v.pendingSettlement>0).reduce((s,v)=>s+v.pendingSettlement,0);
+              const payToVendors       = activeVendors.filter(v=>v.pendingSettlement<0).reduce((s,v)=>s+Math.abs(v.pendingSettlement),0);
               const netPos             = collectFromVendors - payToVendors;
               return (
                 <div style={{marginBottom:20}}>
@@ -9474,14 +9475,14 @@
                       <div style={{fontSize:9,color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:1.2,marginBottom:6}}>Collect from Vendors</div>
                       <div style={{fontSize:24,fontWeight:800,color:'#ef4444',fontVariantNumeric:'tabular-nums'}}>{sumLoading?'…':`₹${collectFromVendors.toFixed(2)}`}</div>
                       <div style={{fontSize:10,color:'var(--text-muted)',marginTop:4}}>
-                        {sumLoading?'…':`${(summary?.vendors||[]).filter(v=>v.pendingSettlement>0).length} vendors owe you`}
+                        {sumLoading?'…':`${activeVendors.filter(v=>v.pendingSettlement>0).length} vendors owe you`}
                       </div>
                     </div>
                     <div className="card" style={{padding:'16px 18px',borderLeft:'3px solid var(--green)',background:'rgba(16,185,129,0.04)'}}>
                       <div style={{fontSize:9,color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:1.2,marginBottom:6}}>Pay to Vendors</div>
                       <div style={{fontSize:24,fontWeight:800,color:'var(--green)',fontVariantNumeric:'tabular-nums'}}>{sumLoading?'…':`₹${payToVendors.toFixed(2)}`}</div>
                       <div style={{fontSize:10,color:'var(--text-muted)',marginTop:4}}>
-                        {sumLoading?'…':`${(summary?.vendors||[]).filter(v=>v.pendingSettlement<0).length} vendors waiting for payment`}
+                        {sumLoading?'…':`${activeVendors.filter(v=>v.pendingSettlement<0).length} vendors waiting for payment`}
                       </div>
                     </div>
                     <div className="card" style={{padding:'16px 18px',borderLeft:`3px solid ${netPos>=0?'#ef4444':'var(--green)'}`,background:netPos>=0?'rgba(239,68,68,0.04)':'rgba(16,185,129,0.04)'}}>
