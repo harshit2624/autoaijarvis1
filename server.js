@@ -34664,6 +34664,31 @@ async function handleAdminWACommand(fromDigits, text) {
   const jid = `91${fromDigits}@s.whatsapp.net`;
   const reply = (msg) => waProxySock.sendMessage(jid, { text: msg }).catch(e => console.error('Admin WA reply failed:', e.message));
 
+  // Fixed shortcuts — short-circuit before the LLM intent parser below, which
+  // only knows order actions (exchange/return/store credit/etc) and has no
+  // concept of these. Keep this list in sync with any new "!command" added
+  // to the (retired, Baileys-only) handler elsewhere — this Cloud API path
+  // is the one that actually receives the admin's real WhatsApp messages.
+  const trimmedCmd = text.trim();
+  if (/^!settlement(s)?$|^!pending(\s+settlement)?$/i.test(trimmedCmd)) {
+    await reply('🔍 Pulling settlement numbers...');
+    try {
+      const report = await adminSettlementSummaryReport();
+      await reply(report);
+    } catch (e) {
+      await reply(`❌ Couldn't pull settlement summary: ${e.message}`);
+    }
+    return;
+  }
+  if (/^!stuck$/i.test(trimmedCmd)) {
+    try {
+      await reply(await adminStuckOrdersReport());
+    } catch (e) {
+      await reply(`❌ Couldn't pull stuck orders: ${e.message}`);
+    }
+    return;
+  }
+
   // A pending item-selection prompt takes priority over re-parsing — a bare
   // "2", "2 to L", "1,3" or "all" reply resolves against it directly rather
   // than going back through the LLM (faster, and avoids re-interpreting a
