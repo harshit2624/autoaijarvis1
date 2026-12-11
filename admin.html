@@ -9215,6 +9215,16 @@
         .then(r=>r.json()).then(d=>setSummary(d)).catch(()=>{}).finally(()=>setSumLoading(false));
     };
 
+    const toggleVendorSettlementExclude = async (vendorName, excluded) => {
+      try {
+        await fetch(`${API}/admin/vendors/${encodeURIComponent(vendorName)}/settlement-exclude`, {
+          method: 'POST', headers: {'Content-Type':'application/json', Authorization:`Bearer ${token}`},
+          body: JSON.stringify({ excluded }),
+        });
+        loadSummary(sumPeriod, true);
+      } catch(_) {}
+    };
+
     const loadInvoices = () => {
       setInvLoading(true);
       Promise.all([
@@ -9456,9 +9466,10 @@
                 <span className="card-title">Per-Vendor Breakdown</span>
                 <div style={{display:'flex',gap:6,alignItems:'center',flexWrap:'wrap'}}>
                   {[
-                    {key:'all',    label:'All',         color:'var(--text-muted)', bg:'transparent'},
-                    {key:'owe_me', label:'🔴 Owe Me',   color:'#ef4444',           bg:'rgba(239,68,68,0.1)'},
-                    {key:'i_owe',  label:'🟢 I Owe',    color:'var(--green)',       bg:'rgba(16,185,129,0.1)'},
+                    {key:'all',      label:'All',          color:'var(--text-muted)', bg:'transparent'},
+                    {key:'owe_me',   label:'🔴 Owe Me',    color:'#ef4444',           bg:'rgba(239,68,68,0.1)'},
+                    {key:'i_owe',    label:'🟢 I Owe',     color:'var(--green)',       bg:'rgba(16,185,129,0.1)'},
+                    {key:'excluded', label:'⊘ Excluded',   color:'var(--text-muted)', bg:'rgba(120,120,120,0.12)'},
                   ].map(f=>(
                     <button key={f.key} onClick={()=>setVendorSettleFilter(f.key)}
                       style={{fontSize:11,padding:'3px 10px',borderRadius:5,border:`1px solid ${vendorSettleFilter===f.key?f.color:'var(--border)'}`,cursor:'pointer',fontWeight:vendorSettleFilter===f.key?700:400,
@@ -9478,27 +9489,30 @@
                     <th>Commissionable</th><th>Comm%</th><th>Commission</th><th>GST</th>
                     <th>Advance</th><th>Prepaid (CC)</th><th>COD Comm (CC)</th>
                     <th style={{color:'#ef4444'}}>Penalties</th>
-                    <th>Net Payable</th><th>Settled</th><th>Pending</th>
+                    <th>Net Payable</th><th>Settled</th><th>Pending</th><th>Settlement</th>
                   </tr></thead>
                   <tbody>
                     {(()=>{
                       if (sumLoading) return Array.from({length:5}).map((_,i)=><SkelRow key={i} cols={12}/>);
-                      if (!summary?.vendors?.length) return <tr><td colSpan={15}><div className="empty"><div className="empty-icon">📦</div><div className="empty-title">No delivered orders found</div><div className="empty-sub">Orders marked as Delivered will appear here automatically.</div></div></td></tr>;
+                      if (!summary?.vendors?.length) return <tr><td colSpan={16}><div className="empty"><div className="empty-icon">📦</div><div className="empty-title">No delivered orders found</div><div className="empty-sub">Orders marked as Delivered will appear here automatically.</div></div></td></tr>;
                       const filtered = summary.vendors.filter(v =>
-                        vendorSettleFilter==='owe_me' ? v.pendingSettlement > 0 :
-                        vendorSettleFilter==='i_owe'  ? v.pendingSettlement < 0 : true
+                        vendorSettleFilter==='owe_me'   ? (!v.excluded && v.pendingSettlement > 0) :
+                        vendorSettleFilter==='i_owe'    ? (!v.excluded && v.pendingSettlement < 0) :
+                        vendorSettleFilter==='excluded' ? v.excluded :
+                        !v.excluded
                       );
-                      if (!filtered.length) return <tr><td colSpan={15}><div className="empty"><div className="empty-icon">{vendorSettleFilter==='owe_me'?'🔴':'🟢'}</div><div className="empty-title">No vendors in this category</div></div></td></tr>;
+                      if (!filtered.length) return <tr><td colSpan={16}><div className="empty"><div className="empty-icon">{vendorSettleFilter==='owe_me'?'🔴':vendorSettleFilter==='excluded'?'⊘':'🟢'}</div><div className="empty-title">No vendors in this category</div></div></td></tr>;
                       return filtered.map(v=>{
                        const isPayout = v.netPayable < 0;
                        const isPend   = v.pendingSettlement < 0;
                        const isExp    = expandedV === v.vendor;
                        return (
                          <React.Fragment key={v.vendor}>
-                           <tr style={{cursor:'pointer'}} onClick={()=>setExpandedV(isExp?null:v.vendor)}>
+                           <tr style={{cursor:'pointer', opacity:v.excluded?0.5:1}} onClick={()=>setExpandedV(isExp?null:v.vendor)}>
                              <td style={{fontWeight:600}}>
                                <span style={{marginRight:6,fontSize:10,color:'var(--text-muted)'}}>{isExp?'▼':'▶'}</span>
                                {v.vendor}
+                               {v.excluded && <span style={{marginLeft:6,fontSize:9,padding:'1px 6px',borderRadius:4,background:'rgba(120,120,120,0.2)',color:'var(--text-muted)'}}>EXCLUDED</span>}
                              </td>
                              <td>{v.totalOrders}</td>
                              <td>₹{v.gross.toFixed(2)}</td>
@@ -9522,6 +9536,13 @@
                                <span style={{color:isPend?'var(--green)':'var(--red)',fontWeight:600}}>
                                  {isPend?'↑ ':'↓ '}₹{Math.abs(v.pendingSettlement).toFixed(2)}
                                </span>
+                             </td>
+                             <td onClick={e=>e.stopPropagation()}>
+                               <button className="btn btn-ghost btn-sm" style={{fontSize:10,padding:'3px 8px'}}
+                                 onClick={()=>toggleVendorSettlementExclude(v.vendor, !v.excluded)}
+                                 title={v.excluded?'Include this vendor back in overall settlement totals':'Exclude this vendor from overall settlement totals (their own numbers/invoices are untouched)'}>
+                                 {v.excluded?'✓ Include':'⊘ Exclude'}
+                               </button>
                              </td>
                            </tr>
                            {isExp && (()=>{
@@ -9548,7 +9569,7 @@
                              const isPayout = v.netPayable < 0;
                              return (
                              <tr>
-                               <td colSpan={15} style={{padding:0,background:'var(--bg)',borderTop:'2px solid var(--indigo)'}}>
+                               <td colSpan={16} style={{padding:0,background:'var(--bg)',borderTop:'2px solid var(--indigo)'}}>
                                  <div style={{padding:'18px 20px 20px'}}>
 
                                    {/* ── Vendor name header ── */}

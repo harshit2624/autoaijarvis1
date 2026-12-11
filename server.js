@@ -10577,15 +10577,14 @@ app.post("/admin/settlements/generate", adminAuth, async (req, res) => {
   }
 });
 
-// ── GET /admin/delivered-summary ─────────────────────────────────────────
+// ── computeDeliveredSummary ── shared core used by /admin/delivered-summary
+// AND the WA !settlement report, so the two numbers can never drift apart ──
 const _delivSummaryCache = {}; // { key: { data, ts } }
-app.get("/admin/delivered-summary", adminAuth, async (req, res) => {
-  try {
-    const { from, to, refresh } = req.query;
+async function computeDeliveredSummary({ from, to, refresh } = {}) {
     const cacheKey = `${from||''}__${to||''}`;
     const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
     if (!refresh && _delivSummaryCache[cacheKey] && (Date.now() - _delivSummaryCache[cacheKey].ts) < CACHE_TTL) {
-      return res.json(_delivSummaryCache[cacheKey].data);
+      return _delivSummaryCache[cacheKey].data;
     }
     // Filter by order creation date — period represents when orders were placed
     const [allOrders, metas, vProfiles, vConfigs, allProductRules] = await Promise.all([
@@ -10773,11 +10772,15 @@ app.get("/admin/delivered-summary", adminAuth, async (req, res) => {
       const codCommission = parseFloat(d.codCommission.toFixed(2));
       const pendingPenalty = parseFloat((pendingPenaltyMap[name] || 0).toFixed(2));
       const ordersList = Object.values(d.orderDetails || {}).sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt));
-      return { vendor: name, totalOrders: d.orders.size, gross, prepaidDiscount, commissionableSale, commissionPct: commPct, commission, gst, advance, shipping, netPayable, totalSettled, pendingSettlement, prepaidCollected, codCommission, pendingPenalty, invoicedPenalty, ordersList };
+      const oldestUninvoiced = ordersList.filter(o => !o.invoiceNo).map(o => o.createdAt).sort()[0] || null;
+      const excluded = !!vProfileMap[name]?.settlement_excluded;
+      return { vendor: name, totalOrders: d.orders.size, gross, prepaidDiscount, commissionableSale, commissionPct: commPct, commission, gst, advance, shipping, netPayable, totalSettled, pendingSettlement, prepaidCollected, codCommission, pendingPenalty, invoicedPenalty, ordersList, oldestUninvoiced, excluded };
     }).sort((a, b) => b.gross - a.gross);
 
-    // Overall totals
-    const totals = vendors.reduce((acc, v) => {
+    // Overall totals — excluded vendors are still listed above (so you can still see/act
+    // on their numbers and invoice them individually) but never count toward the
+    // aggregate cards, so one problem vendor can't throw off the whole dashboard.
+    const totals = vendors.filter(v => !v.excluded).reduce((acc, v) => {
       acc.totalOrders += v.totalOrders;
       acc.gross += v.gross;
       acc.prepaidDiscount += v.prepaidDiscount;
@@ -10799,9 +10802,37 @@ app.get("/admin/delivered-summary", adminAuth, async (req, res) => {
 
     const result = { vendors, totals };
     _delivSummaryCache[cacheKey] = { data: result, ts: Date.now() };
+    return result;
+}
+
+app.get("/admin/delivered-summary", adminAuth, async (req, res) => {
+  try {
+    const { from, to, refresh } = req.query;
+    const result = await computeDeliveredSummary({ from, to, refresh: !!refresh });
     res.json(result);
   } catch (err) {
     console.error("❌ /admin/delivered-summary:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── POST /admin/vendors/:name/settlement-exclude ── exclude/include a vendor
+// from the overall settlement totals + the WA !settlement report, without
+// touching their own individual numbers or invoices. Use this for a vendor
+// you've parked (disputed, inactive, winding down) so they don't skew the
+// platform-wide collect/pay/net cards while everyone else still auto-tracks.
+app.post("/admin/vendors/:name/settlement-exclude", adminAuth, async (req, res) => {
+  try {
+    const vendorName = decodeURIComponent(req.params.name);
+    const excluded = !!req.body?.excluded;
+    await mdb.collection('vendor_profiles').updateOne(
+      { vendor_name: vendorName },
+      { $set: { settlement_excluded: excluded, settlement_excluded_at: new Date().toISOString() } }
+    );
+    for (const k of Object.keys(_delivSummaryCache)) delete _delivSummaryCache[k];
+    auditLog("admin", "settlement_exclude_toggle", vendorName, { excluded });
+    res.json({ success: true, vendor: vendorName, excluded });
+  } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
@@ -37561,6 +37592,45 @@ async function adminStuckOrdersReport() {
   return lines.join('\n');
 }
 
+// Settlement pending summary — same computeDeliveredSummary() core the
+// Settlements panel uses, so this can never show a different number than
+// the dashboard. pendingSettlement is netPayable - totalSettled(PAID only),
+// so it's accurate whether or not an invoice was ever generated for that
+// amount — exactly "how much is actually outstanding right now".
+async function adminSettlementSummaryReport() {
+  if (!mdb) return 'Database unavailable.';
+  const { vendors, totals } = await computeDeliveredSummary({});
+  const active = vendors.filter(v => !v.excluded && Math.abs(v.pendingSettlement) >= 1);
+  const excludedCount = vendors.filter(v => v.excluded).length;
+
+  if (!active.length) {
+    return `✅ All settled up — nothing pending across ${vendors.length} vendor(s).${excludedCount ? `\n(${excludedCount} vendor(s) excluded from this view.)` : ''}`;
+  }
+
+  active.sort((a, b) => Math.abs(b.pendingSettlement) - Math.abs(a.pendingSettlement));
+
+  const fmtAmt = (n) => (n >= 0 ? '+' : '') + Math.round(n).toLocaleString('en-IN');
+  const fmtAge = (iso) => {
+    if (!iso) return '';
+    const days = Math.round((Date.now() - new Date(iso).getTime()) / 86400000);
+    if (days < 30) return `${days}d`;
+    const months = Math.floor(days / 30);
+    return `${months}mo`;
+  };
+
+  const lines = [`*Settlement pending — ${active.length} vendor(s)*\n`];
+  for (const v of active) {
+    const sign = v.pendingSettlement >= 0 ? 'owes you' : 'you owe';
+    const age = v.oldestUninvoiced ? ` (pending since ~${fmtAge(v.oldestUninvoiced)})` : '';
+    lines.push(`${v.vendor}: ${fmtAmt(v.pendingSettlement)} — ${sign}${age}`);
+  }
+  lines.push(`\nNet position: ${fmtAmt(totals.pendingSettlement)}`);
+  lines.push(`Collect from vendors: ₹${Math.round(totals.gross - totals.totalSettled >= 0 ? active.filter(v=>v.pendingSettlement>0).reduce((s,v)=>s+v.pendingSettlement,0) : 0).toLocaleString('en-IN')}`);
+  lines.push(`Pay to vendors: ₹${Math.round(Math.abs(active.filter(v=>v.pendingSettlement<0).reduce((s,v)=>s+v.pendingSettlement,0))).toLocaleString('en-IN')}`);
+  if (excludedCount) lines.push(`\n(${excludedCount} vendor(s) excluded from this report.)`);
+  return lines.join('\n');
+}
+
 // Reusable: orders stuck in confirmed/processing/packed for 4+ days, deduped
 // the same way the old standalone dispatch-alert cron did (one alert-log
 // entry per order/vendor per ~20h so re-running the digest doesn't spam).
@@ -37719,6 +37789,15 @@ async function waHandleAdminQuery(sock, sender, text) {
     if (/^!stuck$/i.test(trimmed)) {
       await sock.sendMessage(sender, { text: '🔍 Fetching stuck orders...' });
       const report = await adminStuckOrdersReport();
+      await sock.sendMessage(sender, { text: report });
+      return;
+    }
+
+    // !settlement — vendor-wise pending settlement summary, accurate whether
+    // or not an invoice has been generated for that amount yet
+    if (/^!settlement(s)?$|^!pending(\s+settlement)?$/i.test(trimmed)) {
+      await sock.sendMessage(sender, { text: '🔍 Pulling settlement numbers...' });
+      const report = await adminSettlementSummaryReport();
       await sock.sendMessage(sender, { text: report });
       return;
     }
