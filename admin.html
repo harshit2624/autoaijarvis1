@@ -9174,6 +9174,8 @@
     const [uninvVendorFilter, setUninvVendorFilter] = useState(''); // '' = all vendors
     const [bulkBacklogRunning, setBulkBacklogRunning] = useState(false);
     const [vendorSettleFilter, setVendorSettleFilter] = useState('all'); // 'all'|'owe_me'|'i_owe'
+    const [selectedVendors, setSelectedVendors] = useState(() => new Set());
+    const [bulkVendorActionRunning, setBulkVendorActionRunning] = useState(false);
     // ── Tab 2: Settlement Invoices ─────────────────────────────────────────
     const [settlements, setSettlements] = useState([]);
     const [invLoading,  setInvLoading]  = useState(true);
@@ -9223,6 +9225,43 @@
         });
         loadSummary(sumPeriod, true);
       } catch(_) {}
+    };
+
+    const toggleVendorSelect = (vendorName) => {
+      setSelectedVendors(prev => { const next = new Set(prev); next.has(vendorName) ? next.delete(vendorName) : next.add(vendorName); return next; });
+    };
+    const toggleSelectAllVendors = (vendorNames) => {
+      setSelectedVendors(prev => {
+        const allSelected = vendorNames.length > 0 && vendorNames.every(v => prev.has(v));
+        return allSelected ? new Set() : new Set(vendorNames);
+      });
+    };
+
+    const bulkExcludeSelected = async (excluded) => {
+      setBulkVendorActionRunning(true);
+      try {
+        await Promise.all([...selectedVendors].map(v =>
+          fetch(`${API}/admin/vendors/${encodeURIComponent(v)}/settlement-exclude`, {
+            method: 'POST', headers: {'Content-Type':'application/json', Authorization:`Bearer ${token}`},
+            body: JSON.stringify({ excluded }),
+          })
+        ));
+        setSelectedVendors(new Set());
+        loadSummary(sumPeriod, true);
+      } finally { setBulkVendorActionRunning(false); }
+    };
+
+    const bulkGenerateInvoicesSelected = async () => {
+      setBulkVendorActionRunning(true);
+      try {
+        for (const vName of selectedVendors) {
+          const v = (summary?.vendors||[]).find(x=>x.vendor===vName);
+          const uninvoiced = (v?.ordersList||[]).filter(o=>!o.invoiceNo);
+          if (uninvoiced.length) await generateBacklog(vName, uninvoiced);
+        }
+        setSelectedVendors(new Set());
+        loadInvoices(); loadSummary(sumPeriod, true);
+      } finally { setBulkVendorActionRunning(false); }
     };
 
     const loadInvoices = () => {
@@ -9494,9 +9533,33 @@
                   <button className="btn btn-ghost btn-sm" onClick={()=>loadSummary(sumPeriod,true)} style={{fontSize:11,color:'var(--orange)'}}>⟳ Live</button>
                 </div>
               </div>
+              {selectedVendors.size>0 && (
+                <div style={{display:'flex',alignItems:'center',gap:8,padding:'8px 16px',background:'rgba(99,102,241,0.08)',borderBottom:'1px solid var(--border)',flexWrap:'wrap'}}>
+                  <span style={{fontSize:12,fontWeight:700,color:'var(--indigo)'}}>{selectedVendors.size} vendor{selectedVendors.size>1?'s':''} selected</span>
+                  <button className="btn btn-sm" style={{fontSize:11}} disabled={bulkVendorActionRunning} onClick={bulkGenerateInvoicesSelected}>
+                    {bulkVendorActionRunning?<><span className="spin">↻</span> Working…</>:'⚡ Generate Invoices'}
+                  </button>
+                  <button className="btn btn-ghost btn-sm" style={{fontSize:11}} disabled={bulkVendorActionRunning} onClick={()=>bulkExcludeSelected(true)}>⊘ Exclude</button>
+                  <button className="btn btn-ghost btn-sm" style={{fontSize:11}} disabled={bulkVendorActionRunning} onClick={()=>bulkExcludeSelected(false)}>✓ Include</button>
+                  <button className="btn btn-ghost btn-sm" style={{fontSize:11,marginLeft:'auto'}} onClick={()=>setSelectedVendors(new Set())}>Clear selection</button>
+                </div>
+              )}
               <div className="tbl-wrap">
                 <table>
                   <thead><tr>
+                    <th style={{width:28}}>
+                      {(()=>{
+                        const names = (summary?.vendors||[]).filter(v =>
+                          vendorSettleFilter==='owe_me'   ? (!v.excluded && v.pendingSettlement > 0) :
+                          vendorSettleFilter==='i_owe'    ? (!v.excluded && v.pendingSettlement < 0) :
+                          vendorSettleFilter==='excluded' ? v.excluded :
+                          !v.excluded
+                        ).map(v=>v.vendor);
+                        if (!names.length) return null;
+                        const allSelected = names.every(n=>selectedVendors.has(n));
+                        return <input type="checkbox" checked={allSelected} onChange={()=>toggleSelectAllVendors(names)}/>;
+                      })()}
+                    </th>
                     <th>Vendor</th><th>Orders</th><th>Gross Sales</th><th>Prepaid Disc</th>
                     <th>Commissionable</th><th>Comm%</th><th>Commission</th><th>GST</th>
                     <th>Advance</th><th>Prepaid (CC)</th><th>COD Comm (CC)</th>
@@ -9506,14 +9569,14 @@
                   <tbody>
                     {(()=>{
                       if (sumLoading) return Array.from({length:5}).map((_,i)=><SkelRow key={i} cols={12}/>);
-                      if (!summary?.vendors?.length) return <tr><td colSpan={16}><div className="empty"><div className="empty-icon">📦</div><div className="empty-title">No delivered orders found</div><div className="empty-sub">Orders marked as Delivered will appear here automatically.</div></div></td></tr>;
+                      if (!summary?.vendors?.length) return <tr><td colSpan={17}><div className="empty"><div className="empty-icon">📦</div><div className="empty-title">No delivered orders found</div><div className="empty-sub">Orders marked as Delivered will appear here automatically.</div></div></td></tr>;
                       const filtered = summary.vendors.filter(v =>
                         vendorSettleFilter==='owe_me'   ? (!v.excluded && v.pendingSettlement > 0) :
                         vendorSettleFilter==='i_owe'    ? (!v.excluded && v.pendingSettlement < 0) :
                         vendorSettleFilter==='excluded' ? v.excluded :
                         !v.excluded
                       );
-                      if (!filtered.length) return <tr><td colSpan={16}><div className="empty"><div className="empty-icon">{vendorSettleFilter==='owe_me'?'🔴':vendorSettleFilter==='excluded'?'⊘':'🟢'}</div><div className="empty-title">No vendors in this category</div></div></td></tr>;
+                      if (!filtered.length) return <tr><td colSpan={17}><div className="empty"><div className="empty-icon">{vendorSettleFilter==='owe_me'?'🔴':vendorSettleFilter==='excluded'?'⊘':'🟢'}</div><div className="empty-title">No vendors in this category</div></div></td></tr>;
                       return filtered.map(v=>{
                        const isPayout = v.netPayable < 0;
                        const isPend   = v.pendingSettlement < 0;
@@ -9521,6 +9584,9 @@
                        return (
                          <React.Fragment key={v.vendor}>
                            <tr style={{cursor:'pointer', opacity:v.excluded?0.5:1}} onClick={()=>setExpandedV(isExp?null:v.vendor)}>
+                             <td onClick={e=>e.stopPropagation()}>
+                               <input type="checkbox" checked={selectedVendors.has(v.vendor)} onChange={()=>toggleVendorSelect(v.vendor)}/>
+                             </td>
                              <td style={{fontWeight:600}}>
                                <span style={{marginRight:6,fontSize:10,color:'var(--text-muted)'}}>{isExp?'▼':'▶'}</span>
                                {v.vendor}
@@ -9581,7 +9647,7 @@
                              const isPayout = v.netPayable < 0;
                              return (
                              <tr>
-                               <td colSpan={16} style={{padding:0,background:'var(--bg)',borderTop:'2px solid var(--indigo)'}}>
+                               <td colSpan={17} style={{padding:0,background:'var(--bg)',borderTop:'2px solid var(--indigo)'}}>
                                  <div style={{padding:'18px 20px 20px'}}>
 
                                    {/* ── Vendor name header ── */}
@@ -10250,8 +10316,10 @@
           const curMonth = now.getMonth(); // 0-indexed
           const monthLabel = now.toLocaleString('default',{month:'long',year:'numeric'});
 
-          // Derive uninvoiced orders from summary (already loaded)
-          const vendorRows = (summary?.vendors||[]).map(v => {
+          // Derive uninvoiced orders from summary (already loaded) — excluded
+          // vendors are left out here too, same as the overall totals, so a
+          // parked vendor's backlog doesn't show up as urgent noise either.
+          const vendorRows = (summary?.vendors||[]).filter(v => !v.excluded).map(v => {
             const uninvoiced = (v.ordersList||[]).filter(o => !o.invoiceNo);
             if (!uninvoiced.length) return null;
             const thisMonth = uninvoiced.filter(o => {
@@ -10269,7 +10337,7 @@
           }).filter(Boolean).sort((a,b)=>b.daysOldest-a.daysOldest)
             .filter(r => !uninvVendorFilter || r.vendor===uninvVendorFilter);
 
-          const allVendorNames = (summary?.vendors||[]).map(v=>v.vendor).sort();
+          const allVendorNames = (summary?.vendors||[]).filter(v=>!v.excluded).map(v=>v.vendor).sort();
 
           const generateAllBacklog = async () => {
             const targets = vendorRows.filter(r => r.uninvoiced.length>0 && backlogStatus[r.vendor]?.state!=='done');
