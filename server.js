@@ -12166,6 +12166,39 @@ app.put("/admin/settlements/:id/mark-paid", adminAuth, async (req, res) => {
   res.json({ success: true });
 });
 
+// ── PUT /admin/settlements/:id/force-undo-paid ── revert a paid invoice back
+// to editable ("pending") — gated behind a fixed code so this can't happen by
+// a misclick. Also reverses the wallet_tx that mark-paid created, so the
+// vendor's wallet balance doesn't silently keep the paid-out amount while the
+// invoice itself goes back to unpaid.
+app.put("/admin/settlements/:id/force-undo-paid", adminAuth, async (req, res) => {
+  const sid = parseInt(req.params.id);
+  if (String(req.body?.code || '') !== '6050') {
+    return res.status(403).json({ error: 'Wrong code.' });
+  }
+  const s = await mdb.collection('settlements').findOne({ id: sid }, { projection: { _id: 0 } });
+  if (!s) return res.status(404).json({ error: "Not found." });
+  if (s.status !== 'paid') return res.status(400).json({ error: `Invoice is "${s.status}", not paid — nothing to undo.` });
+
+  await mdb.collection('settlements').updateOne(
+    { id: sid },
+    { $set: { status: 'pending' }, $unset: { paid_at: "" } }
+  );
+  // Reverse the wallet_tx this invoice's mark-paid created (if any), rather than
+  // deleting it outright — keeps a clean audit trail of the undo itself.
+  await mdb.collection('wallet_tx').insertOne({
+    id: await nextId('wallet_tx'),
+    vendor_name: s.vendor_name,
+    type: s.net_payable > 0 ? "credit" : "debit", // opposite of what mark-paid posted
+    amount: Math.abs(s.net_payable),
+    description: `Reversal — undo paid status on ${s.invoice_no}`,
+    ref_id: String(sid),
+    created_at: new Date().toISOString(),
+  });
+  auditLog("admin", "settlement_force_undo_paid", req.params.id, { vendor: s.vendor_name, amount: s.net_payable });
+  res.json({ success: true });
+});
+
 // ── Tag Mapping endpoints ─────────────────────────────────────────────────
 app.get("/admin/order-tags", requirePermission('orders'), async (req, res) => {
   try {

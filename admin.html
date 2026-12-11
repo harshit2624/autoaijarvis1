@@ -9298,6 +9298,18 @@
       loadInvoices(); loadSummary();
     };
 
+    const forceUndoPaid = async id => {
+      const code = window.prompt('Enter code to force-undo this paid invoice back to editable:');
+      if (code === null) return;
+      const r = await fetch(`${API}/admin/settlements/${id}/force-undo-paid`,{
+        method:'PUT', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
+        body: JSON.stringify({ code }),
+      });
+      const d = await r.json();
+      if (!r.ok) { alert(d.error || 'Could not undo.'); return; }
+      loadInvoices(); loadSummary();
+    };
+
     const deleteSett = async id => {
       await fetch(`${API}/admin/settlements/${id}`,{method:'DELETE',headers:{Authorization:`Bearer ${token}`}});
       setConfirmDel(null); loadInvoices(); loadSummary();
@@ -10079,6 +10091,7 @@
                                 <button className="btn btn-green btn-sm" onClick={()=>markPaid(s.id)}>✓ Paid</button>
                                 <button className="btn btn-danger btn-sm" onClick={()=>setConfirmDel(s.id)}>✕</button>
                               </>}
+                              {s.status==='paid' && <button className="btn btn-ghost btn-sm" style={{color:'var(--orange)'}} title="Force-undo paid status — requires code" onClick={()=>forceUndoPaid(s.id)}>↺ Undo Paid</button>}
                             </div>
                           </td>
                         </tr>
