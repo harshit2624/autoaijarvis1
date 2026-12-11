@@ -9,7 +9,7 @@ services:
     name: jarvis-shopify
     env: node
     region: oregon           # Change to: oregon | frankfurt | singapore | ohio
-    plan: free               # free | starter ($7/mo, no sleep)
+    plan: standard            # free | starter ($7/mo, 512MB) | standard ($25/mo, 2GB) — bumped after repeated OOM-kill 502s on starter
     buildCommand: npm install
     startCommand: node server.js
     healthCheckPath: /health
