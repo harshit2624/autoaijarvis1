@@ -2582,12 +2582,17 @@ function logWebhook(topic, payload) {
 
 app.get("/admin/ping", adminAuth, (_, res) => res.json({ ok: true }));
 
-app.get("/health", (_, res) => res.json({
-  status: "ok",
-  shop:   `${SHOP}.myshopify.com`,
-  uptime: process.uptime(),
-  time:   new Date().toISOString(),
-}));
+app.get("/health", (_, res) => {
+  const mem = process.memoryUsage();
+  const mb = (n) => Math.round(n / 1024 / 1024);
+  res.json({
+    status: "ok",
+    shop:   `${SHOP}.myshopify.com`,
+    uptime: process.uptime(),
+    time:   new Date().toISOString(),
+    memoryMB: { rss: mb(mem.rss), heapUsed: mb(mem.heapUsed), heapTotal: mb(mem.heapTotal), external: mb(mem.external) },
+  });
+});
 
 // ── Antortiq theme licence switch (Trendz Gifts) ────────────────────────────
 // Controls the trial/lock state of https://trendzgifts.com/new-theme/ .
