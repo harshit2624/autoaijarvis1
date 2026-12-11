@@ -9512,6 +9512,48 @@
               );
             })()}
 
+            {/* Excluded-vendors summary — only shown while that filter is active, scoped
+                to just the parked vendors (these never roll into the cards above). */}
+            {vendorSettleFilter==='excluded' && (()=>{
+              const excl = (summary?.vendors||[]).filter(v=>v.excluded);
+              if (!excl.length) return null;
+              const sum = (k) => excl.reduce((s,v)=>s+(v[k]||0),0);
+              const gross = sum('gross'), commission = sum('commission'), gst = sum('gst');
+              const totalSettled = sum('totalSettled'), pending = sum('pendingSettlement');
+              const orders = excl.reduce((s,v)=>s+(v.totalOrders||0),0);
+              let invoicedPaid = 0, invoicedPending = 0, notInvoiced = 0;
+              excl.forEach(v => (v.ordersList||[]).forEach(o => {
+                if (o.invoiceStatus==='paid') invoicedPaid += o.revenue||0;
+                else if (o.invoiceNo) invoicedPending += o.revenue||0;
+                else notInvoiced += o.revenue||0;
+              }));
+              return (
+                <div className="card" style={{marginBottom:12,padding:16,border:'1px dashed var(--border-hi)'}}>
+                  <div style={{fontSize:12,fontWeight:700,color:'var(--text-muted)',marginBottom:10,display:'flex',alignItems:'center',gap:6}}>
+                    ⊘ EXCLUDED VENDORS SUMMARY — {excl.length} vendor{excl.length>1?'s':''}, {orders} order{orders!==1?'s':''}
+                    <span style={{fontWeight:400,fontSize:10}}>(kept out of every total above)</span>
+                  </div>
+                  <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:10}}>
+                    {[
+                      {label:'Gross Sales',           value:fmt(gross),           color:'indigo'},
+                      {label:'Commission Earned',     value:fmt(commission),      color:'orange'},
+                      {label:'GST on Commission',     value:fmt(gst),             color:'orange'},
+                      {label:'Invoiced & Paid',       value:fmt(invoicedPaid),    color:'green'},
+                      {label:'Invoiced, Not Paid',    value:fmt(invoicedPending), color:'yellow'},
+                      {label:'Not Yet Invoiced',      value:fmt(notInvoiced),     color:'red'},
+                      {label:'Total Settled',         value:fmt(totalSettled),   color:'green'},
+                      {label:'Pending (net)',         value:fmt(pending),        color: pending<0?'green':'red'},
+                    ].map(c=>(
+                      <div key={c.label} style={{padding:'8px 10px',background:'var(--bg)',borderRadius:6}}>
+                        <div style={{fontSize:9,color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:1,marginBottom:4}}>{c.label}</div>
+                        <div style={{fontSize:14,fontWeight:700,color:`var(--${c.color})`,fontVariantNumeric:'tabular-nums'}}>{c.value}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Per-vendor table */}
             <div className="card">
               <div className="card-header">
