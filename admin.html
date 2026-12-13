@@ -17036,16 +17036,27 @@
     const [manualSaving, setManualSaving] = useState(false);
     // mobile: hide list when chat is open
     const [mobileShowDetail, setMobileShowDetail] = useState(false);
+    // WA-style inbox filters: status pill (all/unread/read/resolved) + category pill
+    const [statusFilter,   setStatusFilter]   = useState('all');
+    const [categoryFilter, setCategoryFilter] = useState('all');
+    const [assignDraft,    setAssignDraft]    = useState('');
+    const [actionPanel,    setActionPanel]    = useState(null); // 'credit' | 'unlock' | 'waive' | null
+    const [actionBusy,     setActionBusy]     = useState(false);
+    const [actionMsg,      setActionMsg]      = useState('');
+    const [creditAmount,   setCreditAmount]   = useState('');
+    const [creditReason,   setCreditReason]   = useState('');
+    const [showCanned,     setShowCanned]     = useState(false);
+    const lastMsgTsRef = React.useRef(null);
 
     useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
 
-    const loadChats = (src) => {
-      setLoading(true);
+    const loadChats = (src, { silent = false } = {}) => {
+      if (!silent) setLoading(true);
       const qs = (src || source) !== 'all' ? `?source=${src || source}` : '';
       fetch(`${API}/admin/support/chats${qs}`, { headers: { Authorization: 'Bearer '+token } })
-        .then(r => r.json()).then(d => setChats(d.chats || [])).catch(()=>{}).finally(() => setLoading(false));
+        .then(r => r.json()).then(d => setChats(d.chats || [])).catch(()=>{}).finally(() => { if (!silent) setLoading(false); });
     };
-    useEffect(() => { loadChats(); const t = setInterval(() => loadChats(), 15000); return () => clearInterval(t); }, [source]);
+    useEffect(() => { loadChats(); const t = setInterval(() => loadChats(null, { silent: true }), 8000); return () => clearInterval(t); }, [source]);
 
     const switchSource = (s) => { setSource(s); setSelectedId(null); loadChats(s); };
 
@@ -17087,15 +17098,91 @@
       loadInsights();
     };
 
-    const loadMessages = (chatId) => {
-      setMsgLoading(true);
-      fetch(`${API}/admin/support/chats/${chatId}/messages`, { headers: { Authorization: 'Bearer '+token } })
-        .then(r => r.json()).then(d => setMessages(d.messages || [])).catch(()=>{}).finally(() => setMsgLoading(false));
+    // Initial full load shows a spinner; every poll after that is incremental
+    // (only messages newer than the last one we have) and appends silently —
+    // that's what makes the thread feel instant instead of WA-with-a-spinner.
+    const loadMessages = (chatId, { initial = false } = {}) => {
+      if (initial) { setMsgLoading(true); setMessages([]); lastMsgTsRef.current = null; }
+      const qs = !initial && lastMsgTsRef.current ? `?after=${encodeURIComponent(lastMsgTsRef.current)}` : '';
+      fetch(`${API}/admin/support/chats/${chatId}/messages${qs}`, { headers: { Authorization: 'Bearer '+token } })
+        .then(r => r.json()).then(d => {
+          const incoming = d.messages || [];
+          if (!incoming.length) return;
+          if (initial) setMessages(incoming);
+          else setMessages(prev => [...prev.filter(m => !m._pending), ...incoming]);
+          lastMsgTsRef.current = incoming[incoming.length - 1].created_at;
+        }).catch(()=>{}).finally(() => { if (initial) setMsgLoading(false); });
     };
-    useEffect(() => { if (selectedId) loadMessages(selectedId); }, [selectedId]);
+    useEffect(() => {
+      if (!selectedId) return;
+      loadMessages(selectedId, { initial: true });
+      fetch(`${API}/admin/support/chats/${selectedId}/read`, { method:'POST', headers: { Authorization: 'Bearer '+token } }).catch(()=>{});
+      setChats(prev => prev.map(c => c._id === selectedId ? { ...c, unread: false } : c));
+      const t = setInterval(() => loadMessages(selectedId), 4000);
+      return () => clearInterval(t);
+    }, [selectedId]);
 
-    const selectChat = (id) => { setSelectedId(id); setMobileShowDetail(true); };
+    const selectChat = (id) => { setSelectedId(id); setMobileShowDetail(true); setActionPanel(null); setActionMsg(''); };
     const selected = chats.find(c => c._id === selectedId);
+    useEffect(() => { setAssignDraft(selected?.assigned_to || ''); }, [selectedId]);
+
+    const CATEGORY_KEYS = ['dispatch_delay','return_exchange','refund','cancellation','general'];
+    const CATEGORY_META = {
+      dispatch_delay:  { label: '⏳ Delay',       color: '#f59e0b' },
+      return_exchange: { label: '🔄 Exchange',    color: '#a855f7' },
+      refund:          { label: '💰 Refund',      color: '#22c55e' },
+      cancellation:    { label: '❌ Cancellation',color: '#ef4444' },
+      general:         { label: '💬 General',     color: '#64748b' },
+    };
+
+    const setCategory = async (category) => {
+      if (!selected) return;
+      await fetch(`${API}/admin/support/chats/${selected._id}/category`, {
+        method:'POST', headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
+        body: JSON.stringify({ category }),
+      });
+      setChats(prev => prev.map(c => c._id === selected._id ? { ...c, category, manual_category: category } : c));
+    };
+
+    const saveAssign = async () => {
+      if (!selected) return;
+      await fetch(`${API}/admin/support/chats/${selected._id}/assign`, {
+        method:'POST', headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
+        body: JSON.stringify({ assigned_to: assignDraft.trim() }),
+      });
+      setChats(prev => prev.map(c => c._id === selected._id ? { ...c, assigned_to: assignDraft.trim() || null } : c));
+    };
+
+    const CANNED_REPLIES = [
+      "Hey! Thanks for reaching out — looking into this right now, give me a moment 🙏",
+      "Sorry for the delay on this order! Your vendor has confirmed dispatch is happening shortly — tracking will be shared as soon as it's picked up.",
+      "Got it — I've started the exchange/return process for you. You'll get a confirmation on WhatsApp shortly with the next steps.",
+      "Your refund has been processed — it should reflect in 5-7 business days depending on your bank.",
+      "This order has been cancelled as requested. If any amount was paid, the refund will be initiated right away.",
+      "Could you share your order number so I can pull this up and help faster?",
+      "Apologies for the trouble! Resolved this on our end — let us know if anything else comes up 🙏",
+    ];
+    const insertCanned = (text) => { setReplyText(text); setShowCanned(false); };
+
+    const runOrderAction = async (kind) => {
+      if (!selected?.shopify_order_id) { setActionMsg('❌ No linked order on this chat.'); return; }
+      setActionBusy(true); setActionMsg('');
+      try {
+        let url, body;
+        if (kind === 'unlock') { url = `${API}/admin/orders/${selected.shopify_order_id}/return-override`; body = { force_unlock: true }; }
+        else if (kind === 'waive') { url = `${API}/admin/orders/${selected.shopify_order_id}/return-override`; body = { fee_waived: true }; }
+        else if (kind === 'credit') { url = `${API}/admin/orders/${selected.shopify_order_id}/issue-store-credit`; body = { amount: creditAmount ? parseFloat(creditAmount) : undefined, reason: creditReason }; }
+        const method = kind === 'credit' ? 'POST' : 'PUT';
+        const r = await fetch(url, { method, headers:{'Content-Type':'application/json',Authorization:'Bearer '+token}, body: JSON.stringify(body) });
+        const d = await r.json();
+        if (d.error) setActionMsg('❌ ' + d.error);
+        else {
+          setActionMsg(kind === 'unlock' ? '✅ Return/exchange unlocked for this order.' : kind === 'waive' ? '✅ ₹199 fee waived for this order.' : '✅ Store credit issued.');
+          setActionPanel(null); setCreditAmount(''); setCreditReason('');
+        }
+      } catch (e) { setActionMsg('❌ ' + e.message); }
+      setActionBusy(false);
+    };
 
     const toggleResolve = async () => {
       if (!selected) return;
@@ -17117,13 +17204,17 @@
 
     const sendReply = async () => {
       if (!replyText.trim() || !selected) return;
+      const text = replyText.trim();
+      setReplyText(''); // clear immediately — feels instant, like WA
       setSending(true);
+      // Optimistic bubble — replaced/confirmed by the next poll tick, never
+      // blocks on the network round-trip the way a full reload would.
+      setMessages(prev => [...prev, { sender:'admin', sender_name:'CROSCROW Support', text, created_at: new Date().toISOString(), _pending: true }]);
       try {
         await fetch(`${API}/admin/support/chats/${selected._id}/reply`, {
           method:'POST', headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
-          body: JSON.stringify({ text: replyText.trim() }),
+          body: JSON.stringify({ text }),
         });
-        setReplyText('');
         loadMessages(selected._id);
       } catch(e) {}
       setSending(false);
@@ -17150,7 +17241,14 @@
       return <span style={{fontSize:9,fontWeight:700,padding:'2px 7px',borderRadius:99,background:c.bg,color:c.color,letterSpacing:0.3}}>{tag}</span>;
     };
 
-    const filtered = chats.filter(c => tab === 'pending' ? !c.resolved : c.resolved);
+    const filtered = chats.filter(c => {
+      const statusOk = statusFilter === 'resolved' ? c.resolved
+        : statusFilter === 'unread' ? (!c.resolved && c.unread)
+        : statusFilter === 'read' ? (!c.resolved && !c.unread)
+        : !c.resolved; // 'all'
+      const catOk = categoryFilter === 'all' || c.category === categoryFilter;
+      return statusOk && catOk;
+    }).sort((a,b) => new Date(b.last_message?.created_at || b.updated_at || 0) - new Date(a.last_message?.created_at || a.updated_at || 0));
     const SourceBadge = ({ src }) => src === 'whatsapp'
       ? <span style={{fontSize:9,fontWeight:700,padding:'2px 6px',borderRadius:99,background:'rgba(37,211,102,0.12)',color:'#25d366',letterSpacing:0.3}}>📱 WA</span>
       : <span style={{fontSize:9,fontWeight:700,padding:'2px 6px',borderRadius:99,background:'rgba(99,102,241,0.10)',color:'#6366f1',letterSpacing:0.3}}>💬 Web</span>;
@@ -17597,56 +17695,85 @@
             flexDirection:'column',
             background:'var(--bg-card)', borderRight:'1px solid var(--border)', overflow:'hidden',
           }} className="chat-list-col">
-            {/* Source filter */}
-            <div style={{display:'flex',borderBottom:'1px solid var(--border)',background:'var(--bg)',flexShrink:0}}>
-              {[['all','All'],['web','💬 Web'],['whatsapp','📱 WA']].map(([s,label]) => (
-                <button key={s} onClick={()=>switchSource(s)} style={{
-                  flex:1, padding:'10px 0', fontSize:12, fontWeight:700,
-                  background: source===s ? 'rgba(99,102,241,0.1)' : 'transparent',
-                  color: source===s ? 'var(--indigo)' : 'var(--text-muted)',
-                  border:'none', borderBottom: source===s ? '2px solid var(--indigo)' : '2px solid transparent',
-                  cursor:'pointer', fontFamily:'var(--font-family)',
-                }}>{label}</button>
+            {/* Status pills — All / Unread / Read / Resolved, WA-style */}
+            <div style={{display:'flex',gap:6,padding:'10px 12px 6px',flexShrink:0,overflowX:'auto',WebkitOverflowScrolling:'touch',scrollbarWidth:'none'}}>
+              {[['all','All'],['unread','Unread'],['read','Read'],['resolved','Resolved']].map(([s,label]) => {
+                const count = s==='all' ? chats.filter(c=>!c.resolved).length
+                  : s==='unread' ? chats.filter(c=>!c.resolved && c.unread).length
+                  : s==='read' ? chats.filter(c=>!c.resolved && !c.unread).length
+                  : chats.filter(c=>c.resolved).length;
+                return (
+                  <button key={s} onClick={()=>{ setStatusFilter(s); setTab(s==='resolved'?'resolved':'pending'); }} style={{
+                    padding:'6px 13px', borderRadius:99, fontSize:12, fontWeight:700, whiteSpace:'nowrap',
+                    background: statusFilter===s ? 'var(--indigo)' : 'var(--bg)',
+                    color: statusFilter===s ? '#fff' : 'var(--text-muted)',
+                    border:'1px solid '+(statusFilter===s?'var(--indigo)':'var(--border)'),
+                    cursor:'pointer', fontFamily:'var(--font-family)', flexShrink:0,
+                  }}>{label} <span style={{opacity:0.75}}>{count}</span></button>
+                );
+              })}
+            </div>
+            {/* Category pills — auto-detected or manually set */}
+            <div style={{display:'flex',gap:6,padding:'4px 12px 10px',flexShrink:0,overflowX:'auto',WebkitOverflowScrolling:'touch',scrollbarWidth:'none',borderBottom:'1px solid var(--border)'}}>
+              <button onClick={()=>setCategoryFilter('all')} style={{
+                padding:'5px 11px', borderRadius:99, fontSize:11, fontWeight:700, whiteSpace:'nowrap', flexShrink:0,
+                background: categoryFilter==='all' ? 'rgba(99,102,241,0.12)' : 'transparent',
+                color: categoryFilter==='all' ? 'var(--indigo)' : 'var(--text-muted)',
+                border:'1px solid '+(categoryFilter==='all'?'var(--indigo)':'var(--border)'), cursor:'pointer', fontFamily:'var(--font-family)',
+              }}>All types</button>
+              {CATEGORY_KEYS.map(k => (
+                <button key={k} onClick={()=>setCategoryFilter(k)} style={{
+                  padding:'5px 11px', borderRadius:99, fontSize:11, fontWeight:700, whiteSpace:'nowrap', flexShrink:0,
+                  background: categoryFilter===k ? CATEGORY_META[k].color+'22' : 'transparent',
+                  color: categoryFilter===k ? CATEGORY_META[k].color : 'var(--text-muted)',
+                  border:'1px solid '+(categoryFilter===k?CATEGORY_META[k].color:'var(--border)'), cursor:'pointer', fontFamily:'var(--font-family)',
+                }}>{CATEGORY_META[k].label}</button>
               ))}
             </div>
-            {/* Pending / Resolved */}
-            <div style={{display:'flex',borderBottom:'1px solid var(--border)',flexShrink:0}}>
-              {['pending','resolved'].map(t => (
-                <button key={t} onClick={()=>setTab(t)} style={{
-                  flex:1, padding:'11px 0', fontSize:12, fontWeight:700, textTransform:'capitalize',
-                  background: tab===t ? 'rgba(99,102,241,0.08)' : 'transparent',
-                  color: tab===t ? 'var(--indigo)' : 'var(--text-muted)',
-                  border:'none', cursor:'pointer', fontFamily:'var(--font-family)',
-                }}>{t} {tab===t && <span style={{fontSize:10,background:'var(--indigo)',color:'#fff',borderRadius:99,padding:'1px 6px',marginLeft:4}}>{filtered.length}</span>}</button>
+            {/* Source toggle — compact, secondary */}
+            <div style={{display:'flex',gap:4,padding:'6px 12px',flexShrink:0}}>
+              {[['all','All'],['web','💬 Web'],['whatsapp','📱 WA']].map(([s,label]) => (
+                <button key={s} onClick={()=>switchSource(s)} style={{
+                  padding:'3px 9px', borderRadius:6, fontSize:10, fontWeight:600,
+                  background: source===s ? 'var(--bg)' : 'transparent',
+                  color: source===s ? 'var(--text)' : 'var(--text-muted)',
+                  border:'1px solid var(--border)', cursor:'pointer', fontFamily:'var(--font-family)',
+                }}>{label}</button>
               ))}
             </div>
             <div style={{flex:1,overflowY:'auto',WebkitOverflowScrolling:'touch'}}>
               {loading && <div style={{padding:20,fontSize:12,color:'var(--text-muted)',textAlign:'center'}}>Loading…</div>}
-              {!loading && filtered.length===0 && <div style={{padding:24,fontSize:12,color:'var(--text-muted)',textAlign:'center'}}>No {tab} chats.</div>}
-              {filtered.map(c => (
+              {!loading && filtered.length===0 && <div style={{padding:24,fontSize:12,color:'var(--text-muted)',textAlign:'center'}}>No chats here.</div>}
+              {filtered.map(c => {
+                const initialsSrc = c.order_name || c.customer_phone || c.customer_email || '?';
+                const initials = initialsSrc.replace(/^#/,'').slice(0,2).toUpperCase();
+                const cat = CATEGORY_META[c.category] || CATEGORY_META.general;
+                return (
                 <div key={c._id} onClick={()=>selectChat(c._id)} style={{
-                  padding:'14px 16px', borderBottom:'1px solid var(--border)', cursor:'pointer',
+                  display:'flex', gap:10, padding:'12px 16px', borderBottom:'1px solid var(--border)', cursor:'pointer',
                   background: selectedId===c._id ? 'rgba(99,102,241,0.08)' : 'transparent',
                   borderLeft: selectedId===c._id ? '3px solid var(--indigo)' : '3px solid transparent',
                 }}>
-                  <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:4,gap:6}}>
-                    <span style={{fontSize:14,fontWeight:700,color:'var(--text)',flex:1,minWidth:0,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{c.order_name || c.customer_phone || c.customer_email || 'New chat'}</span>
-                    <div style={{display:'flex',alignItems:'center',gap:4,flexShrink:0}}>
+                  <div style={{width:38,height:38,borderRadius:'50%',background:cat.color+'22',color:cat.color,display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:13,flexShrink:0}}>{initials}</div>
+                  <div style={{flex:1,minWidth:0}}>
+                    <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:3,gap:6}}>
+                      <span style={{fontSize:14,fontWeight:c.unread?800:600,color:'var(--text)',flex:1,minWidth:0,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{c.order_name || c.customer_phone || c.customer_email || 'New chat'}</span>
+                      <span style={{fontSize:10,color: c.unread?'var(--indigo)':'var(--text-muted)',fontWeight:c.unread?700:400,whiteSpace:'nowrap'}}>{elapsed(c.last_message?.created_at || c.created_at)}</span>
+                    </div>
+                    {c.last_message && <div style={{fontSize:12,color: c.unread?'var(--text)':'var(--text-muted)',fontWeight:c.unread?600:400,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',marginBottom:5}}>
+                      {c.last_message.sender!=='customer' ? '↩ ' : ''}{c.last_message.text}
+                    </div>}
+                    <div style={{display:'flex',gap:5,flexWrap:'wrap',alignItems:'center'}}>
+                      <span style={{fontSize:9,fontWeight:700,padding:'2px 7px',borderRadius:99,background:cat.color+'18',color:cat.color}}>{cat.label}</span>
                       <SourceBadge src={c.source} />
-                      <span style={{fontSize:10,color:'var(--text-muted)',whiteSpace:'nowrap'}}>{elapsed(c.last_message?.created_at || c.created_at)}</span>
+                      {c.assigned_to && <span style={{fontSize:9,fontWeight:700,padding:'2px 7px',borderRadius:99,background:'rgba(100,116,139,0.12)',color:'#64748b'}}>👤 {c.assigned_to}</span>}
+                      {c.needs_human && <span style={{fontSize:9,background:'rgba(239,68,68,0.12)',color:'#ef4444',borderRadius:4,padding:'1px 5px',fontWeight:700}}>🔴 Needs help</span>}
+                      {c.hidden_from_vendors && <span style={{fontSize:9,color:'#ef4444',fontWeight:700}}>🚫</span>}
                     </div>
                   </div>
-                  {c.last_message && <div style={{fontSize:12,color:'var(--text-muted)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',marginBottom:5}}>
-                    {c.last_message.sender!=='customer' ? '↩ ' : ''}{c.last_message.text}
-                  </div>}
-                  <div style={{display:'flex',gap:5,flexWrap:'wrap',alignItems:'center'}}>
-                    {c.customer_phone && <span style={{fontSize:10,color:'#60a5fa'}}>📱 {c.customer_phone}</span>}
-                    {(c.tags||[]).map(t => <TagPill key={t} tag={t}/>)}
-                    {c.needs_human && <span style={{fontSize:9,background:'rgba(239,68,68,0.12)',color:'#ef4444',borderRadius:4,padding:'1px 5px',fontWeight:700}}>🔴 Needs help</span>}
-                    {c.hidden_from_vendors && <span style={{fontSize:9,color:'#ef4444',fontWeight:700}}>🚫</span>}
-                  </div>
+                  {c.unread && <div style={{width:9,height:9,borderRadius:'50%',background:'var(--indigo)',flexShrink:0,marginTop:4}} />}
                 </div>
-              ))}
+              );})}
             </div>
           </div>
 
@@ -17690,18 +17817,52 @@
                       </div>
                     </div>
                   </div>
+                  {/* Category + assign row */}
+                  <div style={{display:'flex',gap:6,flexWrap:'wrap',alignItems:'center',marginBottom:8}}>
+                    {CATEGORY_KEYS.map(k => (
+                      <button key={k} onClick={()=>setCategory(k)} style={{
+                        padding:'4px 10px', borderRadius:99, fontSize:10, fontWeight:700, cursor:'pointer', fontFamily:'var(--font-family)',
+                        background: selected.category===k ? CATEGORY_META[k].color+'22' : 'transparent',
+                        color: selected.category===k ? CATEGORY_META[k].color : 'var(--text-muted)',
+                        border:'1px solid '+(selected.category===k?CATEGORY_META[k].color:'var(--border)'),
+                      }}>{CATEGORY_META[k].label}</button>
+                    ))}
+                    <input placeholder="Assign to intern…" value={assignDraft} onChange={e=>setAssignDraft(e.target.value)}
+                      onBlur={saveAssign} onKeyDown={e=>e.key==='Enter'&&saveAssign()}
+                      style={{marginLeft:'auto',fontSize:11,padding:'4px 10px',borderRadius:99,border:'1px solid var(--border)',background:'var(--bg)',color:'var(--text)',width:140}}/>
+                  </div>
                   {/* Action buttons */}
                   <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-                    <button className="btn btn-ghost btn-sm" onClick={toggleHide} style={{flex:'1 1 auto',minWidth:120,padding:'8px 12px',fontSize:12}}>{selected.hidden_from_vendors ? '👁 Unhide' : '🚫 Hide from vendor'}</button>
-                    <button className={`btn btn-sm ${selected.resolved?'btn-ghost':'btn-indigo'}`} onClick={toggleResolve} style={{flex:'1 1 auto',minWidth:120,padding:'8px 12px',fontSize:12}}>{selected.resolved ? '↺ Reopen' : '✓ Resolved'}</button>
+                    <button className="btn btn-ghost btn-sm" onClick={toggleHide} style={{flex:'1 1 auto',minWidth:110,padding:'8px 10px',fontSize:12}}>{selected.hidden_from_vendors ? '👁 Unhide' : '🚫 Hide'}</button>
+                    <button className={`btn btn-sm ${selected.resolved?'btn-ghost':'btn-indigo'}`} onClick={toggleResolve} style={{flex:'1 1 auto',minWidth:110,padding:'8px 10px',fontSize:12}}>{selected.resolved ? '↺ Reopen' : '✓ Resolved'}</button>
+                    <button className="btn btn-ghost btn-sm" onClick={()=>setActionPanel(actionPanel==='unlock'?null:'unlock')} style={{flex:'1 1 auto',minWidth:110,padding:'8px 10px',fontSize:12}}>🔓 Unlock R&E</button>
+                    <button className="btn btn-ghost btn-sm" onClick={()=>setActionPanel(actionPanel==='waive'?null:'waive')} style={{flex:'1 1 auto',minWidth:110,padding:'8px 10px',fontSize:12}}>🏷 Waive Fee</button>
+                    <button className="btn btn-ghost btn-sm" onClick={()=>setActionPanel(actionPanel==='credit'?null:'credit')} style={{flex:'1 1 auto',minWidth:110,padding:'8px 10px',fontSize:12}}>💰 Store Credit</button>
                   </div>
+                  {actionPanel && (
+                    <div style={{marginTop:8,padding:10,background:'var(--bg)',border:'1px solid var(--border)',borderRadius:8}}>
+                      {actionPanel === 'credit' && (
+                        <div style={{display:'flex',gap:6,flexWrap:'wrap',marginBottom:8}}>
+                          <input placeholder="Amount (₹, optional)" value={creditAmount} onChange={e=>setCreditAmount(e.target.value)} className="form-input" style={{flex:'1 1 130px',fontSize:12}}/>
+                          <input placeholder="Reason" value={creditReason} onChange={e=>setCreditReason(e.target.value)} className="form-input" style={{flex:'2 1 160px',fontSize:12}}/>
+                        </div>
+                      )}
+                      <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:8}}>
+                        {actionPanel === 'unlock' && 'Unlocks return/exchange on this order — no code required for the customer.'}
+                        {actionPanel === 'waive' && 'Waives the ₹199 return/exchange fee for this order.'}
+                        {actionPanel === 'credit' && 'Issues store credit for this order (defaults to full order value if no amount given).'}
+                      </div>
+                      <button className="btn btn-indigo btn-sm" disabled={actionBusy} onClick={()=>runOrderAction(actionPanel)} style={{fontSize:12,padding:'7px 14px'}}>{actionBusy?'Working…':'Confirm'}</button>
+                    </div>
+                  )}
+                  {actionMsg && <div style={{marginTop:6,fontSize:12,color: actionMsg.startsWith('✅')?'#22c55e':'#ef4444'}}>{actionMsg}</div>}
                 </div>
 
                 {/* Messages */}
                 <div style={{flex:1,overflowY:'auto',WebkitOverflowScrolling:'touch',padding:'12px 14px',display:'flex',flexDirection:'column',gap:8}}>
                   {msgLoading && <div style={{fontSize:12,color:'var(--text-muted)',textAlign:'center',padding:20}}>Loading…</div>}
                   {messages.map((m,i) => (
-                    <div key={i} style={{display:'flex',flexDirection:'column',alignItems: m.sender==='customer' ? 'flex-end' : 'flex-start', maxWidth:'82%', alignSelf: m.sender==='customer'?'flex-end':'flex-start'}}>
+                    <div key={i} style={{display:'flex',flexDirection:'column',alignItems: m.sender==='customer' ? 'flex-end' : 'flex-start', maxWidth:'82%', alignSelf: m.sender==='customer'?'flex-end':'flex-start', opacity: m._pending?0.6:1}}>
                       {m.sender!=='customer' && <div style={{fontSize:9,fontWeight:700,color:SEV[m.sender]||'#64748b',marginBottom:3,textTransform:'uppercase',paddingLeft:2}}>{m.sender_name || m.sender}</div>}
                       <div style={{
                         background: m.sender==='customer' ? 'var(--indigo)' : 'var(--bg)',
@@ -17710,13 +17871,22 @@
                         borderRadius: m.sender==='customer' ? '16px 16px 4px 16px' : '16px 16px 16px 4px',
                         padding:'10px 14px', fontSize:13, lineHeight:1.55, whiteSpace:'pre-wrap', wordBreak:'break-word',
                       }}>{m.text}</div>
-                      <div style={{fontSize:10,color:'var(--text-muted)',marginTop:3,paddingLeft:4}}>{m.created_at ? new Date(m.created_at).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}) : ''}</div>
+                      <div style={{fontSize:10,color:'var(--text-muted)',marginTop:3,paddingLeft:4}}>{m._pending ? 'sending…' : (m.created_at ? new Date(m.created_at).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}) : '')}</div>
                     </div>
                   ))}
                 </div>
 
+                {/* Canned replies */}
+                {showCanned && (
+                  <div style={{padding:'8px 12px',borderTop:'1px solid var(--border)',background:'var(--bg)',flexShrink:0,maxHeight:160,overflowY:'auto'}}>
+                    {CANNED_REPLIES.map((t,i) => (
+                      <div key={i} onClick={()=>insertCanned(t)} style={{padding:'7px 10px',fontSize:12,color:'var(--text)',borderRadius:6,cursor:'pointer',marginBottom:4,background:'var(--bg-card)',border:'1px solid var(--border)'}}>{t}</div>
+                    ))}
+                  </div>
+                )}
                 {/* Reply bar */}
                 <div style={{display:'flex',gap:8,padding:'10px 12px',borderTop:'1px solid var(--border)',background:'var(--bg-card)',flexShrink:0}}>
+                  <button onClick={()=>setShowCanned(v=>!v)} title="Quick replies" style={{flexShrink:0,width:40,height:40,borderRadius:'50%',border:'1px solid var(--border)',background: showCanned?'rgba(99,102,241,0.12)':'var(--bg)',color:'var(--indigo)',cursor:'pointer',fontSize:16}}>⚡</button>
                   <input className="form-input" placeholder="Reply as CROSCROW…" value={replyText}
                     onChange={e=>setReplyText(e.target.value)} onKeyDown={e=>e.key==='Enter'&&sendReply()}
                     style={{flex:1,fontSize:14,padding:'10px 14px',borderRadius:22}}/>

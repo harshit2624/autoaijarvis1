@@ -14871,6 +14871,21 @@ app.get("/admin/orders/:id/return-override", requirePermission('orders'), async 
   res.json({ override: doc || null });
 });
 
+// Issue store credit for an order from any admin surface (support inbox quick
+// action, same underlying flow the WA admin command uses) — defaults to the
+// whole order's line items when none are given, same as the WA path.
+app.post("/admin/orders/:id/issue-store-credit", requirePermission('orders'), async (req, res) => {
+  try {
+    const { amount, reason, lineItemIds } = req.body || {};
+    const { orders } = await shopifyREST(`/orders.json?ids=${req.params.id}&limit=1&status=any`);
+    const order = orders?.[0];
+    if (!order) return res.status(404).json({ error: 'Order not found.' });
+    const result = await adminIssueStoreCreditForOrder(order, reason || 'Store credit issued via support inbox', lineItemIds, amount);
+    auditLog(req.staffUsername || 'admin', 'store_credit_issued', req.params.id, { amount, reason });
+    res.json({ success: true, result });
+  } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
 // Vendor: get + post notes
 app.get("/vendor/orders/:id/notes", vendorAuth, async (req, res) => {
   const notes = await ON.allFor(req.params.id);
@@ -31101,7 +31116,16 @@ async function scEnrichChatsWithDispatchInfo(chats) {
       dispatched: !!s.dispatched_at,
     }));
     const last = lastMsgByChat[String(c._id)];
-    return { ...c, dispatch_info, last_message: last ? { text: last.text, sender: last.sender, created_at: last.created_at } : null };
+    const category = scTicketCategory(c);
+    // Unread = last message came from the customer and admin hasn't opened
+    // this chat since (or never has). A reply from admin/assistant/vendor
+    // always counts as "seen" since someone on our side was just in there.
+    const unread = !!(last && last.sender === 'customer' &&
+      (!c.admin_read_at || new Date(last.created_at).getTime() > new Date(c.admin_read_at).getTime()));
+    return {
+      ...c, dispatch_info, category, unread,
+      last_message: last ? { text: last.text, sender: last.sender, created_at: last.created_at } : null,
+    };
   });
 }
 
@@ -32432,7 +32456,7 @@ app.post('/admin/vendor-jids/manual', adminAuth, async (req, res) => {
 });
 
 app.get('/admin/support/chats/:id/messages', adminAuth, async (req, res) => {
-  const messages = await SC.messages(req.params.id);
+  const messages = await SC.messages(req.params.id, req.query.after || null);
   res.json({ messages });
 });
 app.post('/admin/support/chats/:id/hide', adminAuth, async (req, res) => {
@@ -32476,6 +32500,31 @@ app.post('/admin/support/chats/:id/reply', adminAuth, async (req, res) => {
   }
 
   res.json({ message: msg });
+});
+
+// Mark a chat as read (clears its unread badge in the inbox). Called when an
+// agent opens the thread, not on every poll — so admin_read_at only moves
+// forward when someone actually looks.
+app.post('/admin/support/chats/:id/read', adminAuth, async (req, res) => {
+  await SC.update(req.params.id, { admin_read_at: new Date().toISOString() });
+  res.json({ success: true });
+});
+
+// Assign a chat to an intern/agent by name — free-text, no staff accounts
+// exist yet, so this is just a label the inbox can filter/display by.
+app.post('/admin/support/chats/:id/assign', adminAuth, async (req, res) => {
+  const { assigned_to } = req.body || {};
+  await SC.update(req.params.id, { assigned_to: (assigned_to || '').trim() || null });
+  res.json({ success: true });
+});
+
+// Manually override the auto-detected category (delay/exchange/refund/
+// cancellation/general) shown as pills in the support inbox.
+app.post('/admin/support/chats/:id/category', adminAuth, async (req, res) => {
+  const { category } = req.body || {};
+  if (category && !TICKET_CATEGORY_LABELS[category]) return res.status(400).json({ error: 'Unknown category.' });
+  await SC.update(req.params.id, { manual_category: category || null });
+  res.json({ success: true });
 });
 
 // ── Support tickets API ───────────────────────────────────────────────────
@@ -38082,7 +38131,10 @@ async function waDelayReason(shopifyOrderId) {
 // sendCustomerMsg: true = send the handoff line to customer (only on first escalation or explicit request)
 // ── Detect issue category from chat tags for ticket classification ────────
 function scTicketCategory(chat) {
+  // Manual override from the support inbox UI always wins over auto-detection.
+  if (chat.manual_category && TICKET_CATEGORY_LABELS[chat.manual_category]) return chat.manual_category;
   const tags = (chat.tags || []).map(t => t.toLowerCase());
+  if (tags.some(t => t.includes('cancel'))) return 'cancellation';
   if (tags.some(t => t.includes('exchange') || t.includes('return'))) return 'return_exchange';
   if (tags.some(t => t.includes('refund'))) return 'refund';
   if (tags.some(t => t.includes('delay') || t.includes('dispatch'))) return 'dispatch_delay';
@@ -38093,6 +38145,7 @@ const TICKET_CATEGORY_LABELS = {
   dispatch_delay:  '⏳ Dispatch delay',
   return_exchange: '🔄 Return / Exchange',
   refund:          '💰 Refund',
+  cancellation:    '❌ Cancellation',
   general:         '💬 General query',
 };
 
