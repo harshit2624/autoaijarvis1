@@ -38418,11 +38418,11 @@ setInterval(ticketSLACron, 30 * 60 * 1000); // every 30 min
 // Observed failure mode: the WA pipeline stops processing messages entirely
 // (no crash, no error logged, /health stays "ok") while inbound messages
 // keep arriving and piling up unread — confirmed to have gone a full day
-// silent once, fixed only by a manual redeploy. This checks for that
-// specific signature — fresh inbound traffic with no corresponding activity
-// — and tries to self-heal instead of waiting for someone to notice.
-let waWatchdogStuckSince = null;
-let waWatchdogLastAlertAt = 0;
+// silent once, fixed only by a manual redeploy. This just detects that and
+// emails once per stuck episode — no reconnect attempts and no WA alert,
+// since if the bot's stuck, a WA send to admin is exactly as likely to be
+// stuck too. A human decides whether/when to redeploy.
+let waWatchdogAlertedForEpisode = false;
 async function waWatchdogCron() {
   if (!mdb) return;
   try {
@@ -38442,43 +38442,20 @@ async function waWatchdogCron() {
       { upsert: true }
     );
 
-    if (!isStuck) { waWatchdogStuckSince = null; return; }
+    if (!isStuck) { waWatchdogAlertedForEpisode = false; return; }
+    if (waWatchdogAlertedForEpisode) return; // one email per stuck episode, not every 5 min
+    waWatchdogAlertedForEpisode = true;
 
-    if (!waWatchdogStuckSince) waWatchdogStuckSince = Date.now();
-    const stuckForMs = Date.now() - waWatchdogStuckSince;
-
-    if (Date.now() - waWatchdogLastAlertAt > 20 * 60 * 1000) {
-      waWatchdogLastAlertAt = Date.now();
-      const whenStr = new Date(waLastActivityAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'short', timeStyle: 'short' });
-      const alertMsg = `🚨 *WA BOT STUCK*\n\nNo messages processed in 15+ min while ${recentInbound} customer message(s) arrived.\nLast successful activity: ${whenStr}\n\nAttempting automatic recovery now.`;
-      waAdminAlert(alertMsg).catch(() => {});
-      try {
-        const cfg = await getSmtpConfig();
-        const adminEmail = cfg?.adminEmail || 'harshitvj24@gmail.com';
-        await sendEmail({
-          to: adminEmail,
-          subject: '🚨 CROSCROW WhatsApp bot is stuck',
-          html: `<p>The WhatsApp bot stopped processing messages.</p><p>No activity in 15+ minutes while ${recentInbound} customer message(s) arrived.</p><p>Last successful activity: ${whenStr}</p><p>An automatic recovery attempt is in progress.</p>`,
-        });
-      } catch (e) { console.error('WA watchdog email failed:', e.message); }
-    }
-
-    if (stuckForMs < 20 * 60 * 1000) {
-      // Soft recovery — tear down and rebuild just the WA socket first,
-      // since that's cheap and fixes the common "zombie socket" case.
-      try {
-        if (waBot2Socket) { try { waBot2Socket.ev.removeAllListeners(); } catch (_) {} }
-        waBot2Socket = null; waBot2Connected = false; waBot2Starting = false; waSocket = null; waConnected = false;
-        startWA2().catch(() => {});
-        console.log('🔄 WA watchdog: soft reconnect triggered');
-      } catch (e) { console.error('WA watchdog soft reconnect failed:', e.message); }
-    } else {
-      // Still stuck 20+ min after the soft reconnect — force a full
-      // process restart. Render brings up a fresh instance automatically;
-      // this is blunt but it's the one thing confirmed to actually fix it.
-      console.error('🚨 WA watchdog: still stuck after soft reconnect — forcing process restart');
-      setTimeout(() => process.exit(1), 2000);
-    }
+    const whenStr = new Date(waLastActivityAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'short', timeStyle: 'short' });
+    try {
+      const cfg = await getSmtpConfig();
+      const adminEmail = cfg?.adminEmail || 'harshitvj24@gmail.com';
+      await sendEmail({
+        to: adminEmail,
+        subject: '🚨 CROSCROW WhatsApp bot is stuck',
+        html: `<p>The WhatsApp bot stopped processing messages.</p><p>No activity in 15+ minutes while ${recentInbound} customer message(s) arrived.</p><p>Last successful activity: ${whenStr}</p><p>It needs a manual redeploy/restart to recover.</p>`,
+      });
+    } catch (e) { console.error('WA watchdog email failed:', e.message); }
   } catch (e) { console.error('waWatchdogCron error:', e.message); }
 }
 setInterval(waWatchdogCron, 5 * 60 * 1000);
