@@ -1786,6 +1786,42 @@ function requirePermission(perm) {
   };
 }
 
+// Same as requirePermission but passes if the staff account has ANY of the
+// given permissions — e.g. a support-only quick action that an 'orders'
+// staffer OR a 'supportchats' staffer should both be able to use.
+function requireAnyPermission(perms) {
+  return async function (req, res, next) {
+    const token = (req.headers.authorization || "").replace("Bearer ", "").trim();
+    if (!token) return res.status(401).json({ error: "Unauthorized" });
+    try {
+      const adminSession = await mdb.collection('admin_sessions').findOne({ token });
+      if (adminSession) {
+        if (Date.now() > adminSession.expiresAt) {
+          await mdb.collection('admin_sessions').deleteOne({ token });
+          return res.status(401).json({ error: "Session expired" });
+        }
+        await mdb.collection('admin_sessions').updateOne({ token }, { $set: { expiresAt: Date.now() + 24 * 60 * 60 * 1000 } });
+        return next();
+      }
+      const staffSession = await mdb.collection('staff_sessions').findOne({ token });
+      if (staffSession) {
+        if (Date.now() > staffSession.expiresAt) {
+          await mdb.collection('staff_sessions').deleteOne({ token });
+          return res.status(401).json({ error: "Session expired" });
+        }
+        const staff = await mdb.collection('staff_accounts').findOne({ username: staffSession.username });
+        if (!staff || !perms.some(p => (staff.permissions || []).includes(p))) {
+          return res.status(403).json({ error: "You don't have access to this." });
+        }
+        await mdb.collection('staff_sessions').updateOne({ token }, { $set: { expiresAt: Date.now() + 24 * 60 * 60 * 1000 } });
+        req.staffUsername = staff.username;
+        return next();
+      }
+      return res.status(401).json({ error: "Unauthorized" });
+    } catch (e) { res.status(500).json({ error: 'Auth error' }); }
+  };
+}
+
 app.post('/staff/login', staffLoginHandler);
 app.post('/staff/logout', async (req, res) => {
   const token = (req.headers.authorization || "").replace("Bearer ", "").trim();
@@ -14857,7 +14893,7 @@ async function applyReturnOverride({ shopify_order_id, force_unlock, fee_waived,
   return doc;
 }
 
-app.put("/admin/orders/:id/return-override", requirePermission('orders'), async (req, res) => {
+app.put("/admin/orders/:id/return-override", requireAnyPermission(['orders','supportchats']), async (req, res) => {
   try {
     const { force_unlock, fee_waived, note } = req.body || {};
     const doc = await applyReturnOverride({ shopify_order_id: req.params.id, force_unlock, fee_waived, note, set_by: req.staffUsername || 'admin' });
@@ -14874,7 +14910,7 @@ app.get("/admin/orders/:id/return-override", requirePermission('orders'), async 
 // Issue store credit for an order from any admin surface (support inbox quick
 // action, same underlying flow the WA admin command uses) — defaults to the
 // whole order's line items when none are given, same as the WA path.
-app.post("/admin/orders/:id/issue-store-credit", requirePermission('orders'), async (req, res) => {
+app.post("/admin/orders/:id/issue-store-credit", requireAnyPermission(['orders','supportchats']), async (req, res) => {
   try {
     const { amount, reason, lineItemIds } = req.body || {};
     const { orders } = await shopifyREST(`/orders.json?ids=${req.params.id}&limit=1&status=any`);
@@ -32266,14 +32302,14 @@ setTimeout(() => {
   setInterval(runSupportInsightAnalysis, 6 * 3600000);
 }, 30000); // wait 30s after boot
 
-app.get('/admin/support/chats', adminAuth, async (req, res) => {
+app.get('/admin/support/chats', requirePermission('supportchats'), async (req, res) => {
   const filter = {};
   if (req.query.source === 'whatsapp') filter.source = 'whatsapp';
   else if (req.query.source === 'web') filter.source = { $in: ['web', null] };
   const chats = await mdb.collection('support_chats').find(filter).sort({ updated_at: -1 }).limit(200).toArray();
   res.json({ chats: await scEnrichChatsWithDispatchInfo(chats) });
 });
-app.get('/admin/support/chats/by-order/:shopifyOrderId', adminAuth, async (req, res) => {
+app.get('/admin/support/chats/by-order/:shopifyOrderId', requirePermission('supportchats'), async (req, res) => {
   try {
     const chats = await mdb.collection('support_chats')
       .find({ shopify_order_id: String(req.params.shopifyOrderId) })
@@ -32455,31 +32491,33 @@ app.post('/admin/vendor-jids/manual', adminAuth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.get('/admin/support/chats/:id/messages', adminAuth, async (req, res) => {
+app.get('/admin/support/chats/:id/messages', requirePermission('supportchats'), async (req, res) => {
   const messages = await SC.messages(req.params.id, req.query.after || null);
   res.json({ messages });
 });
-app.post('/admin/support/chats/:id/hide', adminAuth, async (req, res) => {
+app.post('/admin/support/chats/:id/hide', requirePermission('supportchats'), async (req, res) => {
   const { hidden } = req.body || {};
   await SC.update(req.params.id, { hidden_from_vendors: !!hidden });
   res.json({ success: true });
 });
-app.post('/admin/support/chats/:id/resolve', adminAuth, async (req, res) => {
+app.post('/admin/support/chats/:id/resolve', requirePermission('supportchats'), async (req, res) => {
   const { resolved } = req.body || {};
+  const actor = req.staffUsername || 'admin';
   await SC.update(req.params.id, resolved
-    ? { resolved: true, resolved_at: new Date().toISOString(), resolved_by: 'admin' }
+    ? { resolved: true, resolved_at: new Date().toISOString(), resolved_by: actor }
     : { resolved: false, resolved_at: null, resolved_by: null });
   res.json({ success: true });
 });
-app.post('/admin/support/chats/:id/reply', adminAuth, async (req, res) => {
+app.post('/admin/support/chats/:id/reply', requirePermission('supportchats'), async (req, res) => {
   const { text } = req.body || {};
   if (!text?.trim()) return res.status(400).json({ error: 'text required' });
   const chat = await SC.get(req.params.id);
   if (!chat) return res.status(404).json({ error: 'Chat not found' });
-  const msg = await SC.addMessage(chat._id, { sender:'admin', sender_name:'CROSCROW Support', text: text.trim() });
+  const actor = req.staffUsername || 'admin';
+  const msg = await SC.addMessage(chat._id, { sender:'admin', sender_name:'CROSCROW Support', text: text.trim(), meta: { replied_by: actor } });
 
   // Close any open ticket for this chat
-  await closeSupportTicket(chat._id, 'admin').catch(() => {});
+  await closeSupportTicket(chat._id, actor).catch(() => {});
 
   // Pause bot for 1h from last admin reply — resets on every admin message so
   // the bot stays silent as long as admin is actively handling the chat.
@@ -32505,14 +32543,15 @@ app.post('/admin/support/chats/:id/reply', adminAuth, async (req, res) => {
 // Mark a chat as read (clears its unread badge in the inbox). Called when an
 // agent opens the thread, not on every poll — so admin_read_at only moves
 // forward when someone actually looks.
-app.post('/admin/support/chats/:id/read', adminAuth, async (req, res) => {
+app.post('/admin/support/chats/:id/read', requirePermission('supportchats'), async (req, res) => {
   await SC.update(req.params.id, { admin_read_at: new Date().toISOString() });
   res.json({ success: true });
 });
 
-// Assign a chat to an intern/agent by name — free-text, no staff accounts
-// exist yet, so this is just a label the inbox can filter/display by.
-app.post('/admin/support/chats/:id/assign', adminAuth, async (req, res) => {
+// Assign a chat to an intern/agent — now a real staff username (not just a
+// free-text label), since staff accounts with the 'supportchats' permission
+// exist. Still stored as a plain string so nothing else needs to change.
+app.post('/admin/support/chats/:id/assign', requirePermission('supportchats'), async (req, res) => {
   const { assigned_to } = req.body || {};
   await SC.update(req.params.id, { assigned_to: (assigned_to || '').trim() || null });
   res.json({ success: true });
@@ -32520,7 +32559,7 @@ app.post('/admin/support/chats/:id/assign', adminAuth, async (req, res) => {
 
 // Manually override the auto-detected category (delay/exchange/refund/
 // cancellation/general) shown as pills in the support inbox.
-app.post('/admin/support/chats/:id/category', adminAuth, async (req, res) => {
+app.post('/admin/support/chats/:id/category', requirePermission('supportchats'), async (req, res) => {
   const { category } = req.body || {};
   if (category && !TICKET_CATEGORY_LABELS[category]) return res.status(400).json({ error: 'Unknown category.' });
   await SC.update(req.params.id, { manual_category: category || null });
@@ -32528,12 +32567,74 @@ app.post('/admin/support/chats/:id/category', adminAuth, async (req, res) => {
 });
 
 // ── Support tickets API ───────────────────────────────────────────────────
-app.get('/admin/support/tickets', adminAuth, async (req, res) => {
+app.get('/admin/support/tickets', requirePermission('supportchats'), async (req, res) => {
   try {
     const status = req.query.status; // 'open','in_progress','overdue','closed' or omit for all active
     const query = status ? { status } : { status: { $in: ['open','in_progress','overdue'] } };
     const tickets = await mdb.collection('support_tickets').find(query).sort({ created_at: -1 }).limit(100).toArray();
     res.json({ tickets });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Per-staff resolve-rate dashboard — how many chats/tickets each support
+// agent has actually closed, and how fast, so admin can compare interns
+// when running several at once instead of guessing from the chat list.
+app.get('/admin/support/staff-performance', requirePermission('supportchats'), async (req, res) => {
+  try {
+    const days = parseInt(req.query.days || '30');
+    const cutoff = new Date(Date.now() - days * 24 * 3600000).toISOString();
+
+    const resolvedChats = await mdb.collection('support_chats').find(
+      { resolved: true, resolved_at: { $gte: cutoff } },
+      { projection: { resolved_by: 1, resolved_at: 1, created_at: 1, _id: 0 } }
+    ).toArray();
+    const closedTickets = await mdb.collection('support_tickets').find(
+      { status: 'closed', closed_at: { $gte: cutoff } },
+      { projection: { closed_by: 1, closed_at: 1, created_at: 1, _id: 0 } }
+    ).toArray();
+    const openAssigned = await mdb.collection('support_chats').countDocuments({ resolved: { $ne: true }, assigned_to: { $exists: true, $ne: null } });
+
+    const byStaff = {};
+    const bump = (name) => (byStaff[name] ||= { name, chats_resolved: 0, tickets_closed: 0, total_resolution_ms: 0, resolution_count: 0, open_assigned: 0 });
+
+    for (const c of resolvedChats) {
+      const name = c.resolved_by || 'admin';
+      const s = bump(name);
+      s.chats_resolved++;
+      if (c.created_at && c.resolved_at) {
+        s.total_resolution_ms += new Date(c.resolved_at) - new Date(c.created_at);
+        s.resolution_count++;
+      }
+    }
+    for (const t of closedTickets) {
+      const name = t.closed_by || 'admin';
+      const s = bump(name);
+      s.tickets_closed++;
+      if (t.created_at && t.closed_at) {
+        s.total_resolution_ms += new Date(t.closed_at) - new Date(t.created_at);
+        s.resolution_count++;
+      }
+    }
+    // Open/assigned-but-not-yet-resolved count, per current assignee
+    const openChats = await mdb.collection('support_chats').find(
+      { resolved: { $ne: true }, assigned_to: { $exists: true, $ne: null } },
+      { projection: { assigned_to: 1, _id: 0 } }
+    ).toArray();
+    for (const c of openChats) {
+      const s = bump(c.assigned_to);
+      s.open_assigned++;
+    }
+
+    const staff = Object.values(byStaff).map(s => ({
+      name: s.name,
+      chats_resolved: s.chats_resolved,
+      tickets_closed: s.tickets_closed,
+      total_handled: s.chats_resolved + s.tickets_closed,
+      open_assigned: s.open_assigned,
+      avg_resolution_hours: s.resolution_count ? Math.round((s.total_resolution_ms / s.resolution_count / 3600000) * 10) / 10 : null,
+    })).sort((a, b) => b.total_handled - a.total_handled);
+
+    res.json({ days, staff });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -32546,12 +32647,12 @@ app.delete('/admin/support/tickets/all', adminAuth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post('/admin/support/tickets/:id/close', adminAuth, async (req, res) => {
+app.post('/admin/support/tickets/:id/close', requirePermission('supportchats'), async (req, res) => {
   try {
     const { ObjectId } = require('mongodb');
     await mdb.collection('support_tickets').updateOne(
       { _id: new ObjectId(req.params.id) },
-      { $set: { status: 'closed', closed_at: new Date().toISOString(), closed_by: 'admin', updated_at: new Date().toISOString() } }
+      { $set: { status: 'closed', closed_at: new Date().toISOString(), closed_by: req.staffUsername || 'admin', updated_at: new Date().toISOString() } }
     );
     res.json({ success: true });
   } catch (e) { res.status(500).json({ error: e.message }); }

@@ -17336,6 +17336,63 @@
       );
     };
 
+    const StaffPerformancePanel = ({ token }) => {
+      const [staff, setStaff] = React.useState(null);
+      const [days, setDays] = React.useState(30);
+
+      const load = () => {
+        fetch(`/admin/support/staff-performance?days=${days}`, { headers:{ Authorization:'Bearer '+token } })
+          .then(r=>r.json()).then(d=>setStaff(d.staff||[])).catch(()=>setStaff([]));
+      };
+      React.useEffect(load, [days]);
+
+      return (
+        <div style={{padding:'14px 16px',overflowY:'auto',WebkitOverflowScrolling:'touch',flex:1}}>
+          <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:14,flexWrap:'wrap',gap:8}}>
+            <div>
+              <div style={{fontWeight:700,fontSize:15}}>Support Team Performance</div>
+              <div style={{fontSize:11,color:'var(--text-muted)',marginTop:2}}>Resolve rate per intern/agent — add staff logins under Settings → Staff with the "Support Chats" permission.</div>
+            </div>
+            <div style={{display:'flex',gap:6}}>
+              {[7,30,90].map(d => (
+                <button key={d} onClick={()=>setDays(d)} style={{padding:'7px 14px',borderRadius:8,border:'1px solid var(--border)',background:days===d?'var(--indigo)':'var(--bg-card)',color:days===d?'#fff':'var(--text)',cursor:'pointer',fontSize:12,fontWeight:600}}>{d}d</button>
+              ))}
+              <button onClick={load} style={{padding:'7px 12px',borderRadius:8,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--text)',cursor:'pointer',fontSize:12}}>↻</button>
+            </div>
+          </div>
+
+          {staff === null && <div style={{color:'var(--text-muted)',fontSize:13,padding:'32px 0',textAlign:'center'}}>Loading…</div>}
+          {staff?.length === 0 && <div style={{color:'var(--text-muted)',fontSize:13,padding:'40px 0',textAlign:'center'}}>No resolved chats or closed tickets in this window yet.</div>}
+
+          {staff?.length > 0 && (
+            <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,overflow:'hidden'}}>
+              <table style={{width:'100%',borderCollapse:'collapse',fontSize:13}}>
+                <thead>
+                  <tr style={{borderBottom:'2px solid var(--border)',background:'var(--bg)'}}>
+                    {['Agent','Chats resolved','Tickets closed','Total handled','Avg resolution','Still open'].map(h=>(
+                      <th key={h} style={{padding:'10px 14px',textAlign:'left',fontSize:11,fontWeight:700,color:'var(--text-muted)',letterSpacing:0.5}}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {staff.map((s,i)=>(
+                    <tr key={s.name} style={{borderBottom:'1px solid var(--border)',background: i===0?'rgba(34,197,94,0.04)':'transparent'}}>
+                      <td style={{padding:'10px 14px',fontWeight:700,color:'var(--text)'}}>{i===0 && s.total_handled>0 ? '🏆 ' : ''}{s.name}</td>
+                      <td style={{padding:'10px 14px',color:'var(--text)'}}>{s.chats_resolved}</td>
+                      <td style={{padding:'10px 14px',color:'var(--text)'}}>{s.tickets_closed}</td>
+                      <td style={{padding:'10px 14px',fontWeight:700,color:'var(--indigo)'}}>{s.total_handled}</td>
+                      <td style={{padding:'10px 14px',color:'var(--text-muted)'}}>{s.avg_resolution_hours!=null ? `${s.avg_resolution_hours}h` : '—'}</td>
+                      <td style={{padding:'10px 14px',color: s.open_assigned>0 ? '#f59e0b' : 'var(--text-muted)',fontWeight:s.open_assigned>0?700:400}}>{s.open_assigned}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      );
+    };
+
     const OrderTicketsPanel = ({ token }) => {
       const [tickets, setTickets] = React.useState(null);
       const [filter, setFilter] = React.useState('open');
@@ -17489,7 +17546,7 @@
       <div style={{display:'flex',flexDirection:'column',height:'calc(100vh - 130px)',overflow:'hidden'}}>
         {/* Top tab bar — scrollable on mobile */}
         <div style={{display:'flex',borderBottom:'1px solid var(--border)',background:'var(--bg-card)',flexShrink:0,overflowX:'auto',WebkitOverflowScrolling:'touch',scrollbarWidth:'none'}}>
-          {[['chats','💬 Chats'],['tickets','🎫 Tickets'],['ordertickets','📋 Order Tickets'],['vendors','🏪 Vendor WA'],['jidsetup','🔗 JID'],['insights','🔍 Insights']].map(([id,label])=>(
+          {[['chats','💬 Chats'],['tickets','🎫 Tickets'],['ordertickets','📋 Order Tickets'],['performance','📈 Performance'],['vendors','🏪 Vendor WA'],['jidsetup','🔗 JID'],['insights','🔍 Insights']].map(([id,label])=>(
             <button key={id} onClick={()=>setMainTab(id)} style={{
               padding:'13px 16px',fontSize:13,fontWeight:700,border:'none',cursor:'pointer',fontFamily:'var(--font-family)',
               whiteSpace:'nowrap',flexShrink:0,
@@ -17616,6 +17673,8 @@
             </div>
           );
         })()}
+
+        {mainTab === 'performance' && <StaffPerformancePanel token={token} />}
 
         {mainTab === 'vendors' && (
           <div style={{display:'flex',flex:1,minHeight:0,overflow:'hidden'}}>
