@@ -31143,6 +31143,16 @@ async function scEnrichChatsWithDispatchInfo(chats) {
   ]).toArray() : [];
   const lastMsgByChat = Object.fromEntries(lastMessages.map(m => [m._id, m]));
 
+  // Pull every customer message per chat (not just the last one) so keyword
+  // category detection isn't fooled by a thread that's since moved on to
+  // small talk — e.g. "where's my order" followed by "ok thanks" should
+  // still read as a delay query, not fall back to General.
+  const custTextsAgg = chatIds.length ? await mdb.collection('support_messages').aggregate([
+    { $match: { chat_id: { $in: chatIds }, sender: 'customer' } },
+    { $group: { _id: '$chat_id', texts: { $push: '$text' } } },
+  ]).toArray() : [];
+  const custTextByChat = Object.fromEntries(custTextsAgg.map(m => [m._id, (m.texts || []).join(' \n ')]));
+
   return chats.map(c => {
     const vs = byOrder[c.shopify_order_id] || [];
     const dispatch_info = vs.map(s => ({
@@ -31152,7 +31162,7 @@ async function scEnrichChatsWithDispatchInfo(chats) {
       dispatched: !!s.dispatched_at,
     }));
     const last = lastMsgByChat[String(c._id)];
-    const category = scTicketCategory(c);
+    const category = scTicketCategory(c, custTextByChat[String(c._id)]);
     // Unread = last message came from the customer and admin hasn't opened
     // this chat since (or never has). A reply from admin/assistant/vendor
     // always counts as "seen" since someone on our side was just in there.
@@ -32528,16 +32538,21 @@ app.post('/admin/support/chats/:id/reply', requirePermission('supportchats'), as
   );
 
 
-  // Ping customer on WA so they know team replied
+  // Actually deliver the reply to the customer on WhatsApp — this used to
+  // send a generic "Team replied above, check the message" notice instead
+  // of the real text (a leftover from when support chat was web-widget-only
+  // and "the message" meant the widget). For a WA-sourced chat the customer
+  // has no other surface to read it on, so the real reply text IS the
+  // message that needs to go out via Cloud API.
+  let waDelivered = false;
   if (chat.whatsapp_sender) {
     const custJid = chat.whatsapp_sender;
-    const _Fn = '```';
-    const notif = `${_Fn}\n▪ C R O S C R O W ▪\nSUPPORT UPDATE\n────────────────\nSTATE  Team replied above. Check the message.\n\nHOURS  2 PM – 8 PM\nLINE   6375668971\n────────────────\nREPLY IF YOU NEED MORE HELP\n${_Fn}`;
-    await waProxySock.sendMessage(custJid, { text: notif }).catch(() => {});
-    await SC.addMessage(chat._id, { sender: 'assistant', text: notif });
+    const result = await waProxySock.sendMessage(custJid, { text: text.trim() }).catch(() => ({ sent: false }));
+    waDelivered = !!result?.sent;
+    if (!waDelivered) console.error(`❌ Support reply not delivered to WA for chat ${chat._id}:`, result?.reason);
   }
 
-  res.json({ message: msg });
+  res.json({ message: msg, wa_delivered: waDelivered });
 });
 
 // Mark a chat as read (clears its unread badge in the inbox). Called when an
@@ -35039,6 +35054,23 @@ app.post('/webhooks/whatsapp-cloud', async (req, res) => {
         { upsert: true }
       );
       console.log(`📥 WA Cloud inbound: ${phone} → "${text.slice(0,60)}"`);
+
+      // Backfill the customer's real WhatsApp display name onto their support
+      // chat(s) as soon as we see it — Cloud API sends this on every inbound
+      // message, but it was only ever being saved to wa_cloud_chats, so the
+      // support inbox had no name to show and fell back to a bare phone
+      // number even when one was available.
+      if (name && phone.length === 10) {
+        const _backfillName = () => mdb.collection('support_chats').updateMany(
+          { whatsapp_sender: `91${phone}@s.whatsapp.net`, customer_name: { $in: [null, ''] } },
+          { $set: { customer_name: name } }
+        ).catch(() => {});
+        _backfillName();
+        // A brand-new chat doc doesn't exist yet at this point (it's created
+        // inside the shared handler below, not awaited here) — retry once
+        // it's had time to land instead of missing first-ever messages.
+        setTimeout(_backfillName, 2500);
+      }
 
       // Admin's own number gets routed to the command bot (generate exchange/
       // return, issue store credit, in plain English) instead of the
@@ -38231,7 +38263,25 @@ async function waDelayReason(shopifyOrderId) {
 // ── Escalate to human + pause bot ────────────────────────────────────────
 // sendCustomerMsg: true = send the handoff line to customer (only on first escalation or explicit request)
 // ── Detect issue category from chat tags for ticket classification ────────
-function scTicketCategory(chat) {
+// Keyword fallback for when tags never got set (the common case for WA-cloud
+// chats, which only earn a tag if a specific bot flow set one — most threads
+// never touch that code path and would otherwise all land in "General" even
+// when the customer clearly asked about a delay/exchange/refund/cancellation).
+// Checked in priority order since a message can match more than one loosely
+// (e.g. "cancel my exchange" should read as cancellation, not exchange).
+const SC_CATEGORY_KEYWORDS = [
+  ['cancellation',    /\bcancel(led|ling|lation)?\b|don'?t want (it|this)( anymore)?|stop (my|the) order/i],
+  ['refund',          /\brefund|money back|return (my |the )?(money|amount|payment)|charged (twice|wrongly)/i],
+  ['return_exchange', /\bexchange|wrong size|different size|size issue|return (it|this|the item|request)|swap\b/i],
+  ['dispatch_delay',  /\bdelay|late|not (yet |been )?(dispatch|shipped|ship)|when will.*(ship|dispatch|arrive|get|deliver)|still (not|hasn'?t) (received|arrived|dispatched)|stuck|where is my order|tracking/i],
+];
+function scCategoryFromText(text) {
+  if (!text) return null;
+  for (const [cat, re] of SC_CATEGORY_KEYWORDS) if (re.test(text)) return cat;
+  return null;
+}
+
+function scTicketCategory(chat, textBlob) {
   // Manual override from the support inbox UI always wins over auto-detection.
   if (chat.manual_category && TICKET_CATEGORY_LABELS[chat.manual_category]) return chat.manual_category;
   const tags = (chat.tags || []).map(t => t.toLowerCase());
@@ -38239,7 +38289,7 @@ function scTicketCategory(chat) {
   if (tags.some(t => t.includes('exchange') || t.includes('return'))) return 'return_exchange';
   if (tags.some(t => t.includes('refund'))) return 'refund';
   if (tags.some(t => t.includes('delay') || t.includes('dispatch'))) return 'dispatch_delay';
-  return 'general';
+  return scCategoryFromText(textBlob) || 'general';
 }
 
 const TICKET_CATEGORY_LABELS = {
@@ -38256,10 +38306,10 @@ async function createSupportTicket(chat, contextNote) {
   // Only one open ticket per chat
   const existing = await mdb.collection('support_tickets').findOne({ chat_id: String(chat._id), status: { $in: ['open','in_progress','overdue'] } });
   if (existing) return existing;
-  const category = scTicketCategory(chat);
   const allMsgs = await SC.messages(chat._id).catch(() => []);
   const custMsgs = allMsgs.filter(m => m.sender === 'customer').slice(-5);
   const lastCust = custMsgs.map(m => (m.text || '').slice(0, 200)).join(' | ');
+  const category = scTicketCategory(chat, custMsgs.map(m => m.text).join(' \n '));
   const now = new Date().toISOString();
   const slaDeadline = new Date(Date.now() + 8 * 3600000).toISOString(); // 8h SLA
   const r = await mdb.collection('support_tickets').insertOne({

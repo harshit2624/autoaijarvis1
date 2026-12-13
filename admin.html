@@ -17052,6 +17052,8 @@
     const [creditAmount,   setCreditAmount]   = useState('');
     const [creditReason,   setCreditReason]   = useState('');
     const [showCanned,     setShowCanned]     = useState(false);
+    const [waWarn,         setWaWarn]         = useState('');
+    const [ticketsDrawer,  setTicketsDrawer]  = useState(null); // null | 'tickets' | 'ordertickets'
     const lastMsgTsRef = React.useRef(null);
 
     useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
@@ -17131,6 +17133,20 @@
     const selectChat = (id) => { setSelectedId(id); setMobileShowDetail(true); setActionPanel(null); setActionMsg(''); };
     const selected = chats.find(c => c._id === selectedId);
     useEffect(() => { setAssignDraft(selected?.assigned_to || ''); }, [selectedId]);
+
+    // WhatsApp's own palette — used only inside this chat UI so it reads as
+    // "this is WhatsApp" at a glance instead of just another dashboard panel.
+    const WA = {
+      panelBg:   '#0b141a', // chat canvas
+      headerBg:  '#202c33', // list header / chat header
+      rowHover:  '#2a3942',
+      outgoing:  '#005c4b', // our/admin bubble (right side, like real WA)
+      incoming:  '#202c33', // customer bubble (left side)
+      accent:    '#00a884', // WA teal-green accent
+      accentDim: 'rgba(0,168,132,0.15)',
+      tickGrey:  '#8696a0',
+    };
+    const custLabel = (c) => c?.customer_name || c?.order_name || c?.customer_phone || c?.customer_email || 'New chat';
 
     const CATEGORY_KEYS = ['dispatch_delay','return_exchange','refund','cancellation','general'];
     const CATEGORY_META = {
@@ -17212,15 +17228,19 @@
       if (!replyText.trim() || !selected) return;
       const text = replyText.trim();
       setReplyText(''); // clear immediately — feels instant, like WA
-      setSending(true);
+      setSending(true); setWaWarn('');
       // Optimistic bubble — replaced/confirmed by the next poll tick, never
       // blocks on the network round-trip the way a full reload would.
       setMessages(prev => [...prev, { sender:'admin', sender_name:'CROSCROW Support', text, created_at: new Date().toISOString(), _pending: true }]);
       try {
-        await fetch(`${API}/admin/support/chats/${selected._id}/reply`, {
+        const r = await fetch(`${API}/admin/support/chats/${selected._id}/reply`, {
           method:'POST', headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
           body: JSON.stringify({ text }),
         });
+        const d = await r.json().catch(()=>({}));
+        if (selected.source === 'whatsapp' && d.wa_delivered === false) {
+          setWaWarn('⚠ Not delivered on WhatsApp — customer may be outside the 24h reply window or has no valid number.');
+        }
         loadMessages(selected._id);
       } catch(e) {}
       setSending(false);
@@ -17552,7 +17572,7 @@
       <div style={{display:'flex',flexDirection:'column',height:'calc(100vh - 130px)',overflow:'hidden'}}>
         {/* Top tab bar — scrollable on mobile */}
         <div style={{display:'flex',borderBottom:'1px solid var(--border)',background:'var(--bg-card)',flexShrink:0,overflowX:'auto',WebkitOverflowScrolling:'touch',scrollbarWidth:'none'}}>
-          {[['chats','💬 Chats'],['tickets','🎫 Tickets'],['ordertickets','📋 Order Tickets'],['performance','📈 Performance'],['vendors','🏪 Vendor WA'],['jidsetup','🔗 JID'],['insights','🔍 Insights']].map(([id,label])=>(
+          {[['chats','💬 Chats'],['performance','📈 Performance'],['vendors','🏪 Vendor WA'],['jidsetup','🔗 JID'],['insights','🔍 Insights']].map(([id,label])=>(
             <button key={id} onClick={()=>setMainTab(id)} style={{
               padding:'13px 16px',fontSize:13,fontWeight:700,border:'none',cursor:'pointer',fontFamily:'var(--font-family)',
               whiteSpace:'nowrap',flexShrink:0,
@@ -17564,9 +17584,21 @@
 
         {mainTab === 'insights' && <InsightsPanel />}
 
-        {mainTab === 'tickets' && <TicketsPanel token={token} now={now} onOpenChat={(id)=>{setMainTab('chats');setSelectedId(id);}} />}
-
-        {mainTab === 'ordertickets' && <OrderTicketsPanel token={token} />}
+        {/* Tickets drawer — slides over the chat view instead of eating a top-level tab */}
+        {ticketsDrawer && (
+          <div style={{position:'fixed',inset:0,top:54,zIndex:300,background:'rgba(0,0,0,0.5)',display:'flex',justifyContent:'flex-end'}} onClick={()=>setTicketsDrawer(null)}>
+            <div style={{width:'min(480px,92vw)',height:'100%',background:'var(--bg-card)',display:'flex',flexDirection:'column',boxShadow:'-8px 0 24px rgba(0,0,0,0.3)'}} onClick={e=>e.stopPropagation()}>
+              <div style={{display:'flex',borderBottom:'1px solid var(--border)',flexShrink:0}}>
+                {[['tickets','🎫 Tickets'],['ordertickets','📋 Order Tickets']].map(([id,label])=>(
+                  <button key={id} onClick={()=>setTicketsDrawer(id)} style={{flex:1,padding:'13px 10px',fontSize:12,fontWeight:700,border:'none',cursor:'pointer',fontFamily:'var(--font-family)',background:'transparent',color:ticketsDrawer===id?'var(--indigo)':'var(--text-muted)',borderBottom:ticketsDrawer===id?'2px solid var(--indigo)':'2px solid transparent'}}>{label}</button>
+                ))}
+                <button onClick={()=>setTicketsDrawer(null)} style={{padding:'0 16px',border:'none',background:'transparent',color:'var(--text-muted)',cursor:'pointer',fontSize:18}}>✕</button>
+              </div>
+              {ticketsDrawer==='tickets' && <TicketsPanel token={token} now={now} onOpenChat={(id)=>{setTicketsDrawer(null);setMainTab('chats');setSelectedId(id);}} />}
+              {ticketsDrawer==='ordertickets' && <OrderTicketsPanel token={token} />}
+            </div>
+          </div>
+        )}
 
         {mainTab === 'jidsetup' && (()=>{
           const loadJids = () => {
@@ -17758,10 +17790,10 @@
             width:'clamp(260px,30%,340px)', flexShrink:0,
             display: mobileShowDetail ? 'none' : 'flex',
             flexDirection:'column',
-            background:'var(--bg-card)', borderRight:'1px solid var(--border)', overflow:'hidden',
+            background:WA.headerBg, borderRight:'1px solid var(--border)', overflow:'hidden',
           }} className="chat-list-col">
             {/* Status pills — All / Unread / Read / Resolved, WA-style */}
-            <div style={{display:'flex',gap:6,padding:'10px 12px 6px',flexShrink:0,overflowX:'auto',WebkitOverflowScrolling:'touch',scrollbarWidth:'none'}}>
+            <div style={{display:'flex',gap:6,padding:'10px 12px 6px',flexShrink:0,overflowX:'auto',WebkitOverflowScrolling:'touch',scrollbarWidth:'none',alignItems:'center'}}>
               {[['all','All'],['unread','Unread'],['read','Read'],['resolved','Resolved']].map(([s,label]) => {
                 const count = s==='all' ? chats.filter(c=>!c.resolved).length
                   : s==='unread' ? chats.filter(c=>!c.resolved && c.unread).length
@@ -17770,28 +17802,29 @@
                 return (
                   <button key={s} onClick={()=>{ setStatusFilter(s); setTab(s==='resolved'?'resolved':'pending'); }} style={{
                     padding:'6px 13px', borderRadius:99, fontSize:12, fontWeight:700, whiteSpace:'nowrap',
-                    background: statusFilter===s ? 'var(--indigo)' : 'var(--bg)',
-                    color: statusFilter===s ? '#fff' : 'var(--text-muted)',
-                    border:'1px solid '+(statusFilter===s?'var(--indigo)':'var(--border)'),
+                    background: statusFilter===s ? WA.accent : WA.rowHover,
+                    color: statusFilter===s ? '#06201a' : '#cbd5e1',
+                    border:'none',
                     cursor:'pointer', fontFamily:'var(--font-family)', flexShrink:0,
                   }}>{label} <span style={{opacity:0.75}}>{count}</span></button>
                 );
               })}
+              <button onClick={()=>setTicketsDrawer('tickets')} title="Tickets & order tickets" style={{flexShrink:0,padding:'6px 10px',borderRadius:99,fontSize:12,fontWeight:700,background:WA.rowHover,color:'#cbd5e1',border:'none',cursor:'pointer'}}>🎫</button>
             </div>
             {/* Category pills — auto-detected or manually set */}
-            <div style={{display:'flex',gap:6,padding:'4px 12px 10px',flexShrink:0,overflowX:'auto',WebkitOverflowScrolling:'touch',scrollbarWidth:'none',borderBottom:'1px solid var(--border)'}}>
+            <div style={{display:'flex',gap:6,padding:'4px 12px 10px',flexShrink:0,overflowX:'auto',WebkitOverflowScrolling:'touch',scrollbarWidth:'none',borderBottom:'1px solid rgba(255,255,255,0.06)'}}>
               <button onClick={()=>setCategoryFilter('all')} style={{
                 padding:'5px 11px', borderRadius:99, fontSize:11, fontWeight:700, whiteSpace:'nowrap', flexShrink:0,
-                background: categoryFilter==='all' ? 'rgba(99,102,241,0.12)' : 'transparent',
-                color: categoryFilter==='all' ? 'var(--indigo)' : 'var(--text-muted)',
-                border:'1px solid '+(categoryFilter==='all'?'var(--indigo)':'var(--border)'), cursor:'pointer', fontFamily:'var(--font-family)',
+                background: categoryFilter==='all' ? WA.accentDim : 'transparent',
+                color: categoryFilter==='all' ? WA.accent : '#94a3b8',
+                border:'1px solid '+(categoryFilter==='all'?WA.accent:'rgba(255,255,255,0.1)'), cursor:'pointer', fontFamily:'var(--font-family)',
               }}>All types</button>
               {CATEGORY_KEYS.map(k => (
                 <button key={k} onClick={()=>setCategoryFilter(k)} style={{
                   padding:'5px 11px', borderRadius:99, fontSize:11, fontWeight:700, whiteSpace:'nowrap', flexShrink:0,
                   background: categoryFilter===k ? CATEGORY_META[k].color+'22' : 'transparent',
-                  color: categoryFilter===k ? CATEGORY_META[k].color : 'var(--text-muted)',
-                  border:'1px solid '+(categoryFilter===k?CATEGORY_META[k].color:'var(--border)'), cursor:'pointer', fontFamily:'var(--font-family)',
+                  color: categoryFilter===k ? CATEGORY_META[k].color : '#94a3b8',
+                  border:'1px solid '+(categoryFilter===k?CATEGORY_META[k].color:'rgba(255,255,255,0.1)'), cursor:'pointer', fontFamily:'var(--font-family)',
                 }}>{CATEGORY_META[k].label}</button>
               ))}
             </div>
@@ -17800,33 +17833,34 @@
               {[['all','All'],['web','💬 Web'],['whatsapp','📱 WA']].map(([s,label]) => (
                 <button key={s} onClick={()=>switchSource(s)} style={{
                   padding:'3px 9px', borderRadius:6, fontSize:10, fontWeight:600,
-                  background: source===s ? 'var(--bg)' : 'transparent',
-                  color: source===s ? 'var(--text)' : 'var(--text-muted)',
-                  border:'1px solid var(--border)', cursor:'pointer', fontFamily:'var(--font-family)',
+                  background: source===s ? WA.rowHover : 'transparent',
+                  color: source===s ? '#e2e8f0' : '#94a3b8',
+                  border:'1px solid rgba(255,255,255,0.1)', cursor:'pointer', fontFamily:'var(--font-family)',
                 }}>{label}</button>
               ))}
             </div>
-            <div style={{flex:1,overflowY:'auto',WebkitOverflowScrolling:'touch'}}>
+            <div style={{flex:1,overflowY:'auto',WebkitOverflowScrolling:'touch',background:WA.panelBg}}>
               {loading && <div style={{padding:20,fontSize:12,color:'var(--text-muted)',textAlign:'center'}}>Loading…</div>}
               {!loading && filtered.length===0 && <div style={{padding:24,fontSize:12,color:'var(--text-muted)',textAlign:'center'}}>No chats here.</div>}
               {filtered.map(c => {
-                const initialsSrc = c.order_name || c.customer_phone || c.customer_email || '?';
+                const initialsSrc = custLabel(c);
                 const initials = initialsSrc.replace(/^#/,'').slice(0,2).toUpperCase();
                 const cat = CATEGORY_META[c.category] || CATEGORY_META.general;
                 return (
                 <div key={c._id} onClick={()=>selectChat(c._id)} style={{
-                  display:'flex', gap:10, padding:'12px 16px', borderBottom:'1px solid var(--border)', cursor:'pointer',
-                  background: selectedId===c._id ? 'rgba(99,102,241,0.08)' : 'transparent',
-                  borderLeft: selectedId===c._id ? '3px solid var(--indigo)' : '3px solid transparent',
+                  display:'flex', gap:10, padding:'12px 16px', borderBottom:'1px solid rgba(255,255,255,0.05)', cursor:'pointer',
+                  background: selectedId===c._id ? WA.rowHover : 'transparent',
+                  borderLeft: selectedId===c._id ? `3px solid ${WA.accent}` : '3px solid transparent',
                 }}>
-                  <div style={{width:38,height:38,borderRadius:'50%',background:cat.color+'22',color:cat.color,display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:13,flexShrink:0}}>{initials}</div>
+                  <div style={{width:42,height:42,borderRadius:'50%',background:cat.color+'22',color:cat.color,display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,fontSize:14,flexShrink:0}}>{initials}</div>
                   <div style={{flex:1,minWidth:0}}>
                     <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:3,gap:6}}>
-                      <span style={{fontSize:14,fontWeight:c.unread?800:600,color:'var(--text)',flex:1,minWidth:0,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{c.order_name || c.customer_phone || c.customer_email || 'New chat'}</span>
-                      <span style={{fontSize:10,color: c.unread?'var(--indigo)':'var(--text-muted)',fontWeight:c.unread?700:400,whiteSpace:'nowrap'}}>{elapsed(c.last_message?.created_at || c.created_at)}</span>
+                      <span style={{fontSize:14,fontWeight:c.unread?800:600,color:'#e9edef',flex:1,minWidth:0,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{custLabel(c)}</span>
+                      <span style={{fontSize:10,color: c.unread?WA.accent:'#8696a0',fontWeight:c.unread?700:400,whiteSpace:'nowrap'}}>{elapsed(c.last_message?.created_at || c.created_at)}</span>
                     </div>
-                    {c.last_message && <div style={{fontSize:12,color: c.unread?'var(--text)':'var(--text-muted)',fontWeight:c.unread?600:400,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',marginBottom:5}}>
-                      {c.last_message.sender!=='customer' ? '↩ ' : ''}{c.last_message.text}
+                    {c.customer_name && c.order_name && <div style={{fontSize:10,color:'#8696a0',marginBottom:2}}>{c.order_name}</div>}
+                    {c.last_message && <div style={{fontSize:12,color: c.unread?'#d1d7db':'#8696a0',fontWeight:c.unread?600:400,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',marginBottom:5}}>
+                      {c.last_message.sender!=='customer' ? '✓ ' : ''}{c.last_message.text}
                     </div>}
                     <div style={{display:'flex',gap:5,flexWrap:'wrap',alignItems:'center'}}>
                       <span style={{fontSize:9,fontWeight:700,padding:'2px 7px',borderRadius:99,background:cat.color+'18',color:cat.color}}>{cat.label}</span>
@@ -17836,7 +17870,7 @@
                       {c.hidden_from_vendors && <span style={{fontSize:9,color:'#ef4444',fontWeight:700}}>🚫</span>}
                     </div>
                   </div>
-                  {c.unread && <div style={{width:9,height:9,borderRadius:'50%',background:'var(--indigo)',flexShrink:0,marginTop:4}} />}
+                  {c.unread && <div style={{width:9,height:9,borderRadius:'50%',background:WA.accent,flexShrink:0,marginTop:4}} />}
                 </div>
               );})}
             </div>
@@ -17857,7 +17891,7 @@
             {selected && (
               <>
                 {/* Chat header */}
-                <div style={{padding:'12px 16px',borderBottom:'1px solid var(--border)',background:'var(--bg-card)',flexShrink:0}}>
+                <div style={{padding:'12px 16px',borderBottom:'1px solid var(--border)',background:WA.headerBg,flexShrink:0}}>
                   <div style={{display:'flex',alignItems:'center',gap:10,marginBottom:6}}>
                     {/* Back button — always visible */}
                     <button onClick={()=>{ setSelectedId(null); setMobileShowDetail(false); }} style={{
@@ -17866,14 +17900,15 @@
                       display:'flex', alignItems:'center', gap:4, flexShrink:0,
                     }}>← Back</button>
                     <div style={{flex:1,minWidth:0}}>
-                      <div style={{fontSize:15,fontWeight:700,color:'var(--text)',display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
-                        <span>{selected.order_name || 'Chat'}</span>
-                        {selected.vendor_names?.length > 0 && <span style={{fontSize:12,color:'var(--text-muted)'}}>· {selected.vendor_names.join(', ')}</span>}
+                      <div style={{fontSize:15,fontWeight:700,color:'#fff',display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+                        <span>{custLabel(selected)}</span>
+                        {selected.customer_name && selected.order_name && <span style={{fontSize:12,color:'#cbd5e1',fontWeight:500}}>· {selected.order_name}</span>}
+                        {selected.vendor_names?.length > 0 && <span style={{fontSize:12,color:'#cbd5e1'}}>· {selected.vendor_names.join(', ')}</span>}
                         <SourceBadge src={selected.source} />
                       </div>
-                      <div style={{fontSize:11,color:'var(--text-muted)',marginTop:3,display:'flex',flexWrap:'wrap',gap:8}}>
+                      <div style={{fontSize:11,color:'#94a3b8',marginTop:3,display:'flex',flexWrap:'wrap',gap:8}}>
                         <span>{elapsed(selected.created_at)}</span>
-                        {selected.customer_phone && <span style={{color:'#60a5fa'}}>📱 {selected.customer_phone}</span>}
+                        {selected.customer_phone && <span style={{color:'#67d1b9'}}>📱 {selected.customer_phone}</span>}
                         {(selected.dispatch_info||[]).map(d => (
                           <span key={d.vendor_name} style={{color: d.dispatched ? '#10b981' : '#f59e0b'}}>
                             {d.vendor_name}: {d.stage}{d.hours_since_stage_started!=null ? ` (${d.hours_since_stage_started}h)` : ''}
@@ -17923,40 +17958,45 @@
                   {actionMsg && <div style={{marginTop:6,fontSize:12,color: actionMsg.startsWith('✅')?'#22c55e':'#ef4444'}}>{actionMsg}</div>}
                 </div>
 
-                {/* Messages */}
-                <div style={{flex:1,overflowY:'auto',WebkitOverflowScrolling:'touch',padding:'12px 14px',display:'flex',flexDirection:'column',gap:8}}>
+                {/* Messages — customer on the LEFT, us on the RIGHT, same as real WA */}
+                <div style={{flex:1,overflowY:'auto',WebkitOverflowScrolling:'touch',padding:'12px 14px',display:'flex',flexDirection:'column',gap:8,background:WA.panelBg,
+                  backgroundImage:'radial-gradient(circle at 20% 20%, rgba(255,255,255,0.015) 0, transparent 60%), radial-gradient(circle at 80% 70%, rgba(255,255,255,0.015) 0, transparent 60%)'}}>
                   {msgLoading && <div style={{fontSize:12,color:'var(--text-muted)',textAlign:'center',padding:20}}>Loading…</div>}
-                  {messages.map((m,i) => (
-                    <div key={i} style={{display:'flex',flexDirection:'column',alignItems: m.sender==='customer' ? 'flex-end' : 'flex-start', maxWidth:'82%', alignSelf: m.sender==='customer'?'flex-end':'flex-start', opacity: m._pending?0.6:1}}>
-                      {m.sender!=='customer' && <div style={{fontSize:9,fontWeight:700,color:SEV[m.sender]||'#64748b',marginBottom:3,textTransform:'uppercase',paddingLeft:2}}>{m.sender_name || m.sender}</div>}
+                  {messages.map((m,i) => {
+                    const mine = m.sender !== 'customer';
+                    return (
+                    <div key={i} style={{display:'flex',flexDirection:'column',alignItems: mine ? 'flex-end' : 'flex-start', maxWidth:'82%', alignSelf: mine ? 'flex-end' : 'flex-start', opacity: m._pending?0.6:1}}>
+                      {mine && <div style={{fontSize:9,fontWeight:700,color:SEV[m.sender]||WA.accent,marginBottom:3,textTransform:'uppercase',paddingRight:2}}>{m.sender_name || m.sender}</div>}
                       <div style={{
-                        background: m.sender==='customer' ? 'var(--indigo)' : 'var(--bg)',
-                        color: m.sender==='customer' ? '#fff' : 'var(--text)',
-                        border: m.sender==='customer' ? 'none' : '1px solid var(--border)',
-                        borderRadius: m.sender==='customer' ? '16px 16px 4px 16px' : '16px 16px 16px 4px',
-                        padding:'10px 14px', fontSize:13, lineHeight:1.55, whiteSpace:'pre-wrap', wordBreak:'break-word',
+                        background: mine ? WA.outgoing : '#ffffff',
+                        color: mine ? '#e9fdf7' : '#111b21',
+                        borderRadius: mine ? '12px 12px 2px 12px' : '12px 12px 12px 2px',
+                        padding:'8px 12px', fontSize:13.5, lineHeight:1.5, whiteSpace:'pre-wrap', wordBreak:'break-word',
+                        boxShadow:'0 1px 1px rgba(0,0,0,0.3)',
                       }}>{m.text}</div>
-                      <div style={{fontSize:10,color:'var(--text-muted)',marginTop:3,paddingLeft:4}}>{m._pending ? 'sending…' : (m.created_at ? new Date(m.created_at).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}) : '')}</div>
+                      <div style={{fontSize:10,color:'#8696a0',marginTop:3,paddingInline:4}}>{m._pending ? 'sending…' : (m.created_at ? new Date(m.created_at).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}) : '')}{mine && !m._pending ? ' ✓✓' : ''}</div>
                     </div>
-                  ))}
+                  );})}
                 </div>
+
+                {waWarn && <div style={{padding:'6px 14px',background:'rgba(239,68,68,0.12)',color:'#ef4444',fontSize:11.5,flexShrink:0}}>{waWarn}</div>}
 
                 {/* Canned replies */}
                 {showCanned && (
-                  <div style={{padding:'8px 12px',borderTop:'1px solid var(--border)',background:'var(--bg)',flexShrink:0,maxHeight:160,overflowY:'auto'}}>
+                  <div style={{padding:'8px 12px',borderTop:'1px solid var(--border)',background:WA.headerBg,flexShrink:0,maxHeight:160,overflowY:'auto'}}>
                     {CANNED_REPLIES.map((t,i) => (
-                      <div key={i} onClick={()=>insertCanned(t)} style={{padding:'7px 10px',fontSize:12,color:'var(--text)',borderRadius:6,cursor:'pointer',marginBottom:4,background:'var(--bg-card)',border:'1px solid var(--border)'}}>{t}</div>
+                      <div key={i} onClick={()=>insertCanned(t)} style={{padding:'7px 10px',fontSize:12,color:'#e2e8f0',borderRadius:6,cursor:'pointer',marginBottom:4,background:WA.rowHover,border:'1px solid rgba(255,255,255,0.08)'}}>{t}</div>
                     ))}
                   </div>
                 )}
                 {/* Reply bar */}
-                <div style={{display:'flex',gap:8,padding:'10px 12px',borderTop:'1px solid var(--border)',background:'var(--bg-card)',flexShrink:0}}>
-                  <button onClick={()=>setShowCanned(v=>!v)} title="Quick replies" style={{flexShrink:0,width:40,height:40,borderRadius:'50%',border:'1px solid var(--border)',background: showCanned?'rgba(99,102,241,0.12)':'var(--bg)',color:'var(--indigo)',cursor:'pointer',fontSize:16}}>⚡</button>
-                  <input className="form-input" placeholder="Reply as CROSCROW…" value={replyText}
+                <div style={{display:'flex',gap:8,padding:'10px 12px',borderTop:'1px solid var(--border)',background:WA.headerBg,flexShrink:0}}>
+                  <button onClick={()=>setShowCanned(v=>!v)} title="Quick replies" style={{flexShrink:0,width:40,height:40,borderRadius:'50%',border:'none',background: showCanned?WA.accentDim:WA.rowHover,color:WA.accent,cursor:'pointer',fontSize:16}}>⚡</button>
+                  <input placeholder="Reply as CROSCROW…" value={replyText}
                     onChange={e=>setReplyText(e.target.value)} onKeyDown={e=>e.key==='Enter'&&sendReply()}
-                    style={{flex:1,fontSize:14,padding:'10px 14px',borderRadius:22}}/>
-                  <button className="btn btn-indigo" onClick={sendReply} disabled={sending||!replyText.trim()}
-                    style={{borderRadius:22,padding:'10px 20px',fontSize:14,flexShrink:0}}>{sending?'…':'Send'}</button>
+                    style={{flex:1,fontSize:14,padding:'10px 14px',borderRadius:22,border:'none',background:WA.rowHover,color:'#e9edef',fontFamily:'var(--font-family)',outline:'none'}}/>
+                  <button onClick={sendReply} disabled={sending||!replyText.trim()}
+                    style={{borderRadius:'50%',width:40,height:40,flexShrink:0,border:'none',background:WA.accent,color:'#06201a',fontSize:16,cursor:sending||!replyText.trim()?'default':'pointer',opacity:sending||!replyText.trim()?0.5:1}}>{sending?'…':'➤'}</button>
                 </div>
               </>
             )}
