@@ -21092,6 +21092,21 @@
     const handleStageClick = stage => { setStageFilter(stage); setView('orders'); };
     const closeSidebar = () => setSidebarOpen(false);
 
+    // WA watchdog banner — polled independently of whatever view is open, so
+    // a stuck bot is visible the moment anyone opens the panel rather than
+    // only being noticed by whoever happens to check Support Chats.
+    const [waWatchdog, setWaWatchdog] = useState(null);
+    useEffect(() => {
+      if (!token || !isAdmin) return;
+      const check = () => {
+        fetch(`${API}/admin/wa-watchdog/status`, { headers: { Authorization: 'Bearer '+token } })
+          .then(r => r.json()).then(d => setWaWatchdog(d)).catch(() => {});
+      };
+      check();
+      const t = setInterval(check, 60000);
+      return () => clearInterval(t);
+    }, [token, isAdmin]);
+
     const titles = { dashboard:'Dashboard', orders:'Orders', vendors:'Vendors', jarvis:'JARVIS AI', settlements:'Settlements', settings:'Settings', audit:'Audit Log', theme:'Theme', supportchats:'Support Chats', returns:'Returns', pixeltracker:'Pixel Tracker', siteanalytics:'Site Analytics', vendorscores:'Vendor Scores', abandonedcarts:'Abandoned Carts' };
 
     // All hooks have run by this point — safe to branch on a conditional
@@ -21103,7 +21118,12 @@
     if (!token) return loginScreen;
 
     return (
-      <div className="app-shell">
+      <div className="app-shell" style={waWatchdog?.stuck ? { paddingTop: 40 } : undefined}>
+        {waWatchdog?.stuck && (
+          <div style={{position:'fixed',top:0,left:0,right:0,zIndex:9999,background:'#b91c1c',color:'#fff',padding:'10px 16px',fontSize:13,fontWeight:700,textAlign:'center',display:'flex',alignItems:'center',justifyContent:'center',gap:10,flexWrap:'wrap'}}>
+            <span>🚨 WhatsApp bot isn't responding — no activity since {waWatchdog.last_activity_at ? new Date(waWatchdog.last_activity_at).toLocaleString('en-IN',{dateStyle:'short',timeStyle:'short'}) : '?'} ({waWatchdog.recent_inbound_count} message(s) waiting). Automatic recovery is in progress — an email/WA alert has been sent.</span>
+          </div>
+        )}
         {/* Mobile overlay */}
         <div className={`sidebar-overlay ${sidebarOpen?'visible':''}`} onClick={closeSidebar}/>
 

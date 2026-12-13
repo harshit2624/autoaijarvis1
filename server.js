@@ -36693,6 +36693,12 @@ let waStarting = false;
 let waSharedMessageHandler = null; // set by v1 bot; reused by v2
 let waReconnectTimer = null;
 const waPending = new Set();
+// Heartbeat — bumped every time the bot finishes processing an inbound
+// message (success or caught error). If this goes stale while messages are
+// clearly still arriving, the WA pipeline has silently wedged — a real,
+// observed failure mode where the socket stops responding without crashing
+// the process or logging anything, staying stuck until a manual redeploy.
+let waLastActivityAt = Date.now();
 
 // MongoDB-backed auth state for Baileys — survives server restarts/redeploys
 async function useMongoAuthState() {
@@ -38407,6 +38413,80 @@ async function ticketSLACron() {
   } catch (e) { console.error('ticketSLACron error:', e.message); }
 }
 setInterval(ticketSLACron, 30 * 60 * 1000); // every 30 min
+
+// ── WA watchdog — catches the bot silently wedging ─────────────────────────
+// Observed failure mode: the WA pipeline stops processing messages entirely
+// (no crash, no error logged, /health stays "ok") while inbound messages
+// keep arriving and piling up unread — confirmed to have gone a full day
+// silent once, fixed only by a manual redeploy. This checks for that
+// specific signature — fresh inbound traffic with no corresponding activity
+// — and tries to self-heal instead of waiting for someone to notice.
+let waWatchdogStuckSince = null;
+let waWatchdogLastAlertAt = 0;
+async function waWatchdogCron() {
+  if (!mdb) return;
+  try {
+    const cutoffIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+    const recentInbound = await mdb.collection('wa_cloud_messages').countDocuments({ direction: 'in', created_at: { $gte: cutoffIso } });
+    const stale = (Date.now() - waLastActivityAt) > 15 * 60 * 1000;
+    const isStuck = recentInbound > 0 && stale;
+
+    await mdb.collection('system_health').updateOne(
+      { _id: 'wa_watchdog' },
+      { $set: {
+          stuck: isStuck,
+          last_activity_at: new Date(waLastActivityAt).toISOString(),
+          recent_inbound_count: recentInbound,
+          checked_at: new Date().toISOString(),
+        } },
+      { upsert: true }
+    );
+
+    if (!isStuck) { waWatchdogStuckSince = null; return; }
+
+    if (!waWatchdogStuckSince) waWatchdogStuckSince = Date.now();
+    const stuckForMs = Date.now() - waWatchdogStuckSince;
+
+    if (Date.now() - waWatchdogLastAlertAt > 20 * 60 * 1000) {
+      waWatchdogLastAlertAt = Date.now();
+      const whenStr = new Date(waLastActivityAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'short', timeStyle: 'short' });
+      const alertMsg = `🚨 *WA BOT STUCK*\n\nNo messages processed in 15+ min while ${recentInbound} customer message(s) arrived.\nLast successful activity: ${whenStr}\n\nAttempting automatic recovery now.`;
+      waAdminAlert(alertMsg).catch(() => {});
+      try {
+        const cfg = await getSmtpConfig();
+        const adminEmail = cfg?.adminEmail || 'harshitvj24@gmail.com';
+        await sendEmail({
+          to: adminEmail,
+          subject: '🚨 CROSCROW WhatsApp bot is stuck',
+          html: `<p>The WhatsApp bot stopped processing messages.</p><p>No activity in 15+ minutes while ${recentInbound} customer message(s) arrived.</p><p>Last successful activity: ${whenStr}</p><p>An automatic recovery attempt is in progress.</p>`,
+        });
+      } catch (e) { console.error('WA watchdog email failed:', e.message); }
+    }
+
+    if (stuckForMs < 20 * 60 * 1000) {
+      // Soft recovery — tear down and rebuild just the WA socket first,
+      // since that's cheap and fixes the common "zombie socket" case.
+      try {
+        if (waBot2Socket) { try { waBot2Socket.ev.removeAllListeners(); } catch (_) {} }
+        waBot2Socket = null; waBot2Connected = false; waBot2Starting = false; waSocket = null; waConnected = false;
+        startWA2().catch(() => {});
+        console.log('🔄 WA watchdog: soft reconnect triggered');
+      } catch (e) { console.error('WA watchdog soft reconnect failed:', e.message); }
+    } else {
+      // Still stuck 20+ min after the soft reconnect — force a full
+      // process restart. Render brings up a fresh instance automatically;
+      // this is blunt but it's the one thing confirmed to actually fix it.
+      console.error('🚨 WA watchdog: still stuck after soft reconnect — forcing process restart');
+      setTimeout(() => process.exit(1), 2000);
+    }
+  } catch (e) { console.error('waWatchdogCron error:', e.message); }
+}
+setInterval(waWatchdogCron, 5 * 60 * 1000);
+
+app.get('/admin/wa-watchdog/status', adminAuth, async (req, res) => {
+  const doc = await mdb.collection('system_health').findOne({ _id: 'wa_watchdog' }, { projection: { _id: 0 } });
+  res.json(doc || { stuck: false });
+});
 
 // ── Daily 1 PM IST combined ops digest ────────────────────────────────────
 // Replaces what used to be: 9am morning digest, 9am ticket check-in, 12pm
@@ -40220,6 +40300,7 @@ async function startBaileysBot() {
           }
         } finally {
           waPending.delete(sender);
+          waLastActivityAt = Date.now();
         }
       }
   };
