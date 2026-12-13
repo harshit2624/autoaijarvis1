@@ -16695,6 +16695,15 @@ app.post('/vendor/shopify/webhook/products-update', async (req, res) => {
       // switching our variant to "sell when out of stock" instead of
       // pushing the quantity; switch back to enforcing stock (and push the
       // real quantity) the moment the vendor turns tracking back on.
+      // Declared here (not inside the branch below) so it's always in scope
+      // for the log line at the end of this loop iteration — it used to be
+      // declared only inside the `else` (vendor-tracks) branch, so every
+      // single webhook call that hit an untracked variant threw
+      // "ReferenceError: qty is not defined" on that log line and aborted
+      // the rest of the loop, leaving every variant AFTER the untracked one
+      // in that payload stuck on stale data. Confirmed via vendor_sync_log:
+      // 20+ of these crashes in a few hours, same signature every time.
+      let qty = null;
       if (mapping.sync_inventory) {
         const vendorTracksNow = vVariant.inventory_management === 'shopify';
         if (!vendorTracksNow) {
@@ -16704,7 +16713,7 @@ app.post('/vendor/shopify/webhook/products-update', async (req, res) => {
             body: JSON.stringify({ variant: { id: mapping.croscrow_variant_id, inventory_policy: 'continue' } }),
           });
         } else {
-          const qty = parseInt(vVariant.inventory_quantity ?? 0);
+          qty = parseInt(vVariant.inventory_quantity ?? 0);
           const ccVarData = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/variants/${mapping.croscrow_variant_id}.json?fields=inventory_item_id,inventory_policy`, { headers: { 'X-Shopify-Access-Token': ccToken } }).then(r=>r.json());
           const ccInvItemId = ccVarData.variant?.inventory_item_id;
           if (ccVarData.variant?.inventory_policy !== 'deny') {
