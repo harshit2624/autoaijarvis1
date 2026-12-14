@@ -6986,7 +6986,7 @@ app.get("/vendor/orders/pending-shipment", vendorAuth, async (req, res) => {
     // with it one way or another. Previously unchecked here, so a
     // cancelled order with no AWB and unfulfilled items kept showing up
     // in bulk-shipping as if it still needed to go out.
-    const TERMINAL_STAGES = new Set(['cancelled', 'misc', 'returned', 'rto']);
+    const TERMINAL_STAGES = new Set(['cancelled', 'misc', 'returned', 'rto', 'hold']);
 
     const candidates = allOrders.filter(o => {
       if (!(o.line_items || []).some(li => (li.vendor || "").toLowerCase() === vName)) return false;
