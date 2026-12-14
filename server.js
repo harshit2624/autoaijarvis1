@@ -933,7 +933,8 @@ async function getAutoFlaggedDelays(vendorFilter = null) {
       // vendor-item rows (a multi-vendor order only has one row per vendor
       // here anyway, so this is just a safe de-dup by shopify_id).
       const existing = g.orders.get(r.shopify_id);
-      if (!existing || days > existing.days) g.orders.set(r.shopify_id, { shopify_id: r.shopify_id, order_name: meta?.order_name || `#${r.shopify_id}`, days });
+      const variant_title = item.variant_title || 'Default';
+      if (!existing || days > existing.days) g.orders.set(r.shopify_id, { shopify_id: r.shopify_id, order_name: meta?.order_name || `#${r.shopify_id}`, days, variant_title });
       if (days > g.oldest_days) g.oldest_days = days;
     }
   }
@@ -943,7 +944,12 @@ async function getAutoFlaggedDelays(vendorFilter = null) {
   return [...groups.values()]
     .map(g => {
       const orders = [...g.orders.values()].sort((a, b) => b.days - a.days);
-      return { vendor_name: g.vendor_name, product_id: g.product_id, product_title: g.product_title, image: g.product_id ? (imageMap[String(g.product_id)] || null) : null, order_count: orders.length, order_ids: orders.map(o => o.shopify_id), orders, oldest_days: g.oldest_days };
+      // Variant summary — "how many orders are pending in which size" at a
+      // glance, before scrolling the full order list underneath it.
+      const variantCounts = {};
+      for (const o of orders) variantCounts[o.variant_title] = (variantCounts[o.variant_title] || 0) + 1;
+      const variants = Object.entries(variantCounts).map(([variant_title, order_count]) => ({ variant_title, order_count }));
+      return { vendor_name: g.vendor_name, product_id: g.product_id, product_title: g.product_title, image: g.product_id ? (imageMap[String(g.product_id)] || null) : null, order_count: orders.length, order_ids: orders.map(o => o.shopify_id), orders, variants, oldest_days: g.oldest_days };
     })
     .sort((a, b) => b.oldest_days - a.oldest_days);
 }

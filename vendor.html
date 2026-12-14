@@ -4222,6 +4222,7 @@
     const [busy, setBusy] = useState(false);
     const [form, setForm] = useState({ scope: 'single', order_ids: '', product_id: '', product_title: '', reason_code: '', eta_date: '' });
     const [selected, setSelected] = useState(() => new Set());
+    const [expandedKey, setExpandedKey] = useState(null);
 
     const load = () => {
       setLoading(true);
@@ -4309,19 +4310,53 @@
                 <button onClick={()=>setSelected(new Set())} style={{background:'none',border:'none',color:'var(--text-muted)',cursor:'pointer',fontSize:11.5,fontWeight:600}}>Clear</button>
               </div>
             )}
-            {flagged.map(g => (
-              <div key={flagKey(g)} style={{padding:'14px 18px',borderTop:'1px solid var(--border)',display:'flex',justifyContent:'space-between',alignItems:'center',gap:14,flexWrap:'wrap'}}>
-                <div style={{display:'flex',alignItems:'center',gap:12,minWidth:0}}>
-                  <input type="checkbox" checked={selected.has(flagKey(g))} onChange={()=>toggleSelect(g)} style={{flex:'none',width:15,height:15,accentColor:'var(--green)',cursor:'pointer'}}/>
-                  <span style={{flex:'none',padding:'4px 9px',borderRadius:999,fontSize:11,fontWeight:700,color:dayColor(g.oldest_days),background:dayBg(g.oldest_days)}}>{g.oldest_days}d+</span>
-                  <div style={{minWidth:0}}>
-                    <div style={{fontSize:13.5,fontWeight:600,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{g.product_title}</div>
-                    <div style={{fontSize:11.5,color:'var(--text-muted)',marginTop:2}}>{g.order_count} order{g.order_count!==1?'s':''} pending</div>
+            {flagged.map(g => {
+              const key = flagKey(g);
+              const isOpen = expandedKey === key;
+              return (
+              <div key={key} style={{borderTop:'1px solid var(--border)'}}>
+                <div style={{padding:'14px 18px',display:'flex',justifyContent:'space-between',alignItems:'center',gap:14,flexWrap:'wrap'}}>
+                  <div style={{display:'flex',alignItems:'center',gap:12,minWidth:0}}>
+                    <input type="checkbox" checked={selected.has(key)} onChange={()=>toggleSelect(g)} style={{flex:'none',width:15,height:15,accentColor:'var(--green)',cursor:'pointer'}}/>
+                    <div style={{display:'flex',alignItems:'center',gap:12,minWidth:0,cursor:'pointer'}} onClick={()=>setExpandedKey(isOpen?null:key)}>
+                      <span style={{flex:'none',fontSize:11,color:'var(--text-muted)',width:12}}>{isOpen?'▾':'▸'}</span>
+                      <span style={{flex:'none',padding:'4px 9px',borderRadius:999,fontSize:11,fontWeight:700,color:dayColor(g.oldest_days),background:dayBg(g.oldest_days)}}>{g.oldest_days}d+</span>
+                      {g.image
+                        ? <img src={g.image} alt="" style={{flex:'none',width:36,height:36,borderRadius:8,objectFit:'cover',border:'1px solid var(--border)'}}/>
+                        : <div style={{flex:'none',width:36,height:36,borderRadius:8,background:'var(--bg-card2)',border:'1px solid var(--border)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:14}}>📦</div>}
+                      <div style={{minWidth:0}}>
+                        <div style={{fontSize:13.5,fontWeight:600,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{g.product_title}</div>
+                        <div style={{fontSize:11.5,color:'var(--text-muted)',marginTop:2}}>{g.order_count} order{g.order_count!==1?'s':''} pending</div>
+                      </div>
+                    </div>
                   </div>
+                  <button className="btn btn-green btn-sm" style={{flex:'none',fontWeight:600}} onClick={()=>prefillFromFlag(g)}>Declare delay</button>
                 </div>
-                <button className="btn btn-green btn-sm" style={{flex:'none',fontWeight:600}} onClick={()=>prefillFromFlag(g)}>Declare delay</button>
+                {isOpen && (
+                  <div style={{background:'var(--bg-card2)',borderTop:'1px solid var(--border)',padding:'12px 18px 14px 42px'}}>
+                    {/* Variant summary — how many orders pending per size, at a glance */}
+                    {(g.variants||[]).length > 0 && (
+                      <div style={{display:'flex',gap:6,flexWrap:'wrap',marginBottom:10}}>
+                        {g.variants.map(v => (
+                          <span key={v.variant_title} style={{fontSize:11,fontWeight:700,padding:'4px 10px',borderRadius:999,background:'var(--bg-card)',border:'1px solid var(--border)'}}>
+                            {v.variant_title} <span style={{color:'var(--green)'}}>× {v.order_count}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {/* Full order list underneath */}
+                    <div style={{display:'flex',flexDirection:'column',gap:0}}>
+                      {(g.orders || []).map(o => (
+                        <div key={o.shopify_id} style={{padding:'7px 0',borderTop:'1px solid var(--border)',display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,fontSize:12.5}}>
+                          <span>{o.order_name} <span style={{color:'var(--text-muted)'}}>· {o.variant_title}</span></span>
+                          <span style={{color:'var(--text-muted)'}}>{o.days}d</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
-            ))}
+            );})}
           </div>
         )}
 
