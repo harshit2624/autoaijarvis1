@@ -30664,13 +30664,23 @@ async function scGetOrderStatus(orderName, contact) {
 async function scGetDelayReason(orderName, contact) {
   const status = await scGetOrderStatus(orderName, contact);
   if (!status.found) return status;
+  const today = new Date().toISOString().slice(0, 10);
   const reasons = [];
   for (const v of status.vendor_names || []) {
     const r = await mdb.collection('delay_remarks').findOne(
       { shopify_id: String(status.shopify_order_id), vendor_name: v },
       { sort: { submitted_at: -1 }, projection: { _id: 0 } }
     );
-    if (r) reasons.push({ vendor: v, reason: r.reason, eta_date: r.eta_date });
+    if (r) {
+      // The declared ETA can lapse without a new one ever being filed (the
+      // vendor missed it and nobody re-declared) — repeating that same
+      // past date back to the customer as if it's still the plan reads as
+      // broken ("expected Dec 7" on Dec 14). Flag it as overdue instead so
+      // the reply can say we're chasing the vendor, not restate a promise
+      // that's already failed.
+      const overdue = r.eta_date && r.eta_date < today;
+      reasons.push({ vendor: v, reason: r.reason, eta_date: r.eta_date, overdue });
+    }
   }
   if (reasons.length) return { found: true, has_specific_reason: true, reasons, order_name: status.order_name };
   return {
@@ -30810,7 +30820,7 @@ async function scRunTool(name, args, contact) {
 const SC_SYSTEM_PROMPT = `You are the CROSCROW support concierge — warm, sharp, concise, never robotic. You help customers:
 1. Find products ("I'm looking for sweatpants") — use search_products, then describe 2-3 best matches naturally and mention they're shown as cards below your message. If a matching collection page is returned too, mention they can browse the full collection for more options.
 2. Track orders — use get_order_status. Always ask for the order number if not given. Once you have it, briefly summarize the status in plain words (the actual tracking/confirm card is shown automatically below your message). If the result has needs_confirm=true, tell the customer they need to pay ₹99 to get the order moving — the link is shown below. Keep it to one short sentence.
-3. Explain delays — use get_delay_reason. If there's a specific vendor reason, relay it warmly with the ETA. If not, use the generic explanation, but reassure them it's being handled.
+3. Explain delays — use get_delay_reason. If there's a specific vendor reason and it is NOT overdue, relay it warmly with the ETA. If a reason has overdue=true, the vendor's stated date has already passed — do NOT repeat that date as if it's still the plan (that reads as broken). Instead say it's running later than the vendor's own estimate and you're chasing them for an updated timeline, and offer to flag it for a human follow-up. If there's no specific reason at all, use the generic explanation, but reassure them it's being handled.
 4. Returns/exchanges — use start_return_exchange and point them to the link/card shown below your message.
 Rules:
 - CRITICAL: call the relevant tool again on EVERY turn that needs order/product/delay data — even if you already looked up the exact same order or search term earlier in this conversation, even if the customer is just confirming ("yes", "yes status", "ok check it") rather than asking something new. Never answer from memory of an earlier tool result in this conversation. If your reply mentions a "card below" or any specific status/price/stage, that information must come from a tool call you just made in THIS turn — if you didn't call a tool this turn, you have no card to refer to, so don't claim one is shown.
@@ -30850,8 +30860,9 @@ TOOLS:
    • created_at: order placed date — use to estimate delivery if no AWB yet (placed + 5-7 days typical)
    Use these together: if stage=transit and delivery_status="In Transit at Delhi HUB", say "Your order is on the way — last scan shows it's at Delhi hub. Should reach you in 1-2 days 🚚"
    If stage=confirmed and hours_waiting_dispatch>48, say "Order's been ready but not yet dispatched (Xh delay) — I'm flagging this to our team right now" (flags admin).
-   If delay_remark exists: "The vendor mentioned [reason] and expects to dispatch by [eta_date] (submitted [submitted_at]) — apologies for the wait 🙏"
-3. get_delay_reason — additional context on why order hasn't shipped. Relay vendor reason warmly with ETA if available.
+   If delay_remark exists AND its eta_date is today or later: "The vendor mentioned [reason] and expects to dispatch by [eta_date] (submitted [submitted_at]) — apologies for the wait 🙏"
+   If delay_remark exists but its eta_date is already in the past (compare to today's actual date — never assume), do NOT repeat that date as the current plan. Say it's run past the vendor's own estimate and you're following up with them for an updated timeline instead.
+3. get_delay_reason — additional context on why order hasn't shipped. Each reason includes overdue:true/false. If overdue, do not restate the stale eta_date as current — say it's past the vendor's estimate and you're chasing an update. Otherwise relay vendor reason warmly with the ETA.
 4. start_return_exchange — customer wants return/exchange. Link follows automatically.
 5. check_order_confirmation — use whenever customer mentions confirming order, ₹99 payment, or confirmation link.
 6. get_return_status — use when customer asks about their return, exchange status, or refund update by order number. Gives live RR request status (pickup_scheduled, picked_up, refund_initiated etc.).
