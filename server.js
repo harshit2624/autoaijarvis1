@@ -938,10 +938,12 @@ async function getAutoFlaggedDelays(vendorFilter = null) {
     }
   }
 
+  const imageMap = await getProductImagesMap([...groups.values()].map(g => g.product_id).filter(Boolean));
+
   return [...groups.values()]
     .map(g => {
       const orders = [...g.orders.values()].sort((a, b) => b.days - a.days);
-      return { vendor_name: g.vendor_name, product_id: g.product_id, product_title: g.product_title, order_count: orders.length, order_ids: orders.map(o => o.shopify_id), orders, oldest_days: g.oldest_days };
+      return { vendor_name: g.vendor_name, product_id: g.product_id, product_title: g.product_title, image: g.product_id ? (imageMap[String(g.product_id)] || null) : null, order_count: orders.length, order_ids: orders.map(o => o.shopify_id), orders, oldest_days: g.oldest_days };
     })
     .sort((a, b) => b.oldest_days - a.oldest_days);
 }
@@ -1138,28 +1140,85 @@ async function enrichDelaysWithReplies(delays) {
   const metaById = new Map(metas.map(m => [m.shopify_id, m]));
 
   return Promise.all(delays.map(async (d) => {
-    const perOrder = [];
-    for (const sid of (d.order_ids || [])) {
+    // Was a sequential await-in-a-for-loop per order — on a declaration
+    // covering many orders that's that many round-trips back to back. Run
+    // them concurrently instead; order within the result doesn't matter.
+    const perOrder = (await Promise.all((d.order_ids || []).map(async (sid) => {
       const meta = metaById.get(sid);
-      if (!meta?.customer_phone) continue;
+      if (!meta?.customer_phone) return null;
       const msgs = await mdb.collection('wa_cloud_messages').find(
         { phone: meta.customer_phone, direction: 'in', created_at: { $gte: d.created_at } },
         { projection: { text: 1, created_at: 1, _id: 0 } }
       ).sort({ created_at: 1 }).toArray();
-      if (!msgs.length) continue;
-      perOrder.push({
+      if (!msgs.length) return null;
+      return {
         shopify_id: sid, order_name: meta.order_name || `#${sid}`, vendor_name: d.vendor_name,
         customer_name: meta.customer_name || '', customer_phone: meta.customer_phone,
         messages: msgs.map(m => m.text), category: classifyDelayReply(msgs.map(m => m.text)),
-      });
-    }
+      };
+    }))).filter(Boolean);
     return { ...d, replies: perOrder };
   }));
 }
 
+// Breaks each declaration's flat order_ids list down into an actual
+// product → variant breakdown (with a photo per product) instead of the
+// single comma-joined "product_summary" string the declaration was stored
+// with — that string is what rendered as an unreadable run-on paragraph
+// in the UI for anything covering more than one product.
+async function enrichDelaysWithProductBreakdown(delays) {
+  if (!delays.length) return delays;
+  const allShopifyIds = [...new Set(delays.flatMap(d => d.order_ids || []))];
+  const metas = await mdb.collection('order_meta').find(
+    { shopify_id: { $in: allShopifyIds } },
+    { projection: { shopify_id: 1, items: 1, _id: 0 } }
+  ).toArray();
+  const metaById = new Map(metas.map(m => [m.shopify_id, m]));
+
+  const allProductIds = new Set();
+  for (const m of metas) for (const it of (m.items || [])) if (it.product_id) allProductIds.add(it.product_id);
+  const imageMap = await getProductImagesMap([...allProductIds]);
+
+  return delays.map(d => {
+    const byProduct = {};
+    for (const sid of (d.order_ids || [])) {
+      const meta = metaById.get(sid);
+      if (!meta?.items) continue;
+      for (const it of meta.items) {
+        // A multi-vendor order's item list covers every vendor on that
+        // order — only count line items that actually belong to this
+        // declaration's vendor, or a mixed order would misattribute
+        // another vendor's product into this card.
+        if (it.vendor && d.vendor_name && it.vendor !== d.vendor_name) continue;
+        const key = it.product_id ? String(it.product_id) : `t:${it.title}`;
+        if (!byProduct[key]) {
+          byProduct[key] = { product_id: it.product_id || null, title: it.title || 'Item', image: it.product_id ? (imageMap[String(it.product_id)] || null) : null, variants: {} };
+        }
+        const vt = it.variant_title || 'Default';
+        byProduct[key].variants[vt] = (byProduct[key].variants[vt] || 0) + 1;
+      }
+    }
+    const products = Object.values(byProduct).map(p => ({
+      ...p,
+      variants: Object.entries(p.variants).map(([variant_title, order_count]) => ({ variant_title, order_count })),
+    }));
+    return { ...d, products };
+  });
+}
+
 app.get("/admin/delays", requirePermission('orders'), async (req, res) => {
   const raw = await mdb.collection('vendor_delays').find({ resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
-  const delays = await enrichDelaysWithReplies(raw);
+  // Replies and the product breakdown both only need `raw` — run them
+  // concurrently instead of one after the other.
+  const [withReplies, withProducts] = await Promise.all([
+    enrichDelaysWithReplies(raw),
+    enrichDelaysWithProductBreakdown(raw),
+  ]);
+  // Both ran as a straight .map()/Promise.all over the same `raw` array, so
+  // they're guaranteed to still be in the same order — zip by index instead
+  // of re-deriving a join key (order_ids+created_at), which two legitimately
+  // identical declarations could collide on.
+  const delays = withReplies.map((d, i) => ({ ...d, products: withProducts[i]?.products || [] }));
   res.json({ delays, reason_codes: DELAY_REASON_CODES });
 });
 app.get("/vendor/delays", vendorAuth, async (req, res) => {
