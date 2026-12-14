@@ -8148,20 +8148,35 @@ app.delete("/vendor/orders/:shopifyId/fulfillment/:fulfillmentId", vendorAuth, a
     if (!orderRes.ok) return res.status(404).json({ error: 'Order not found' });
     const { order } = await orderRes.json();
 
-    const fulfillment = (order.fulfillments || []).find(f => String(f.id) === String(fulfillmentId));
-    if (!fulfillment) return res.status(404).json({ error: 'Fulfillment not found on this order' });
-
-    // Ensure at least one fulfilled line item belongs to this vendor
     const vendorLineIds = new Set(
       (order.line_items || []).filter(li => (li.vendor||'').toLowerCase() === vName).map(li => li.id)
     );
+
+    let fulfillment = (order.fulfillments || []).find(f => String(f.id) === String(fulfillmentId));
+    // Older order_meta snapshots (taken before fulfillment id/status were
+    // added to the mirror) hand the frontend a stub with no real id, so the
+    // URL ends up carrying the literal string "undefined" — this order's
+    // live Shopify data is already right here (fetched above, same call
+    // either way), so resolve by vendor ownership instead of failing outright:
+    // if exactly one of this vendor's fulfillments isn't already cancelled,
+    // that's unambiguously the one being cancelled.
+    if (!fulfillment) {
+      const candidates = (order.fulfillments || []).filter(f =>
+        f.status !== 'cancelled' && (f.line_items || []).some(fli => vendorLineIds.has(fli.id))
+      );
+      if (candidates.length === 1) fulfillment = candidates[0];
+    }
+    if (!fulfillment) return res.status(404).json({ error: 'Fulfillment not found on this order' });
+
+    // Ensure at least one fulfilled line item belongs to this vendor
     const belongsToVendor = (fulfillment.line_items || []).some(fli => vendorLineIds.has(fli.id));
     if (!belongsToVendor) return res.status(403).json({ error: 'This fulfillment does not belong to your products' });
 
     if (fulfillment.status === 'cancelled') return res.status(400).json({ error: 'Fulfillment is already cancelled' });
 
-    // Cancel the fulfillment on Shopify
-    const cancelRes = await fetch(`${base}/fulfillments/${fulfillmentId}/cancel.json`, { method: 'POST', headers, body: '{}' });
+    // Cancel the fulfillment on Shopify — use the resolved real id, not the
+    // raw path param (which may have been a stale/placeholder value above).
+    const cancelRes = await fetch(`${base}/fulfillments/${fulfillment.id}/cancel.json`, { method: 'POST', headers, body: '{}' });
     if (!cancelRes.ok) {
       const txt = await cancelRes.text();
       return res.status(cancelRes.status).json({ error: `Shopify error: ${txt}` });
