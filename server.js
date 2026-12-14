@@ -13595,7 +13595,7 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
       };
 
       console.log(`[ShipMozo] POST /push-order for ${shopifyOrder.name} weight=${weightGrams}g`);
-      const pushResult = await safeJson(fetch("https://shipping-api.com/api/v1/push-order", {
+      const pushResult = await safeJson(fetch("https://shipping-api.com/app/api/v1/push-order", {
         method: "POST", headers: smHeaders, body: JSON.stringify(smPayload),
       }));
 
@@ -13610,7 +13610,7 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
       }
 
       // Auto-assign courier to generate AWB
-      const assignResult = await safeJson(fetch("https://shipping-api.com/api/v1/auto-assign-order", {
+      const assignResult = await safeJson(fetch("https://shipping-api.com/app/api/v1/auto-assign-order", {
         method: "POST", headers: smHeaders, body: JSON.stringify({ order_id: smOrderId }),
       }));
       console.log(`[ShipMozo] auto-assign response:`, JSON.stringify(assignResult.data).slice(0, 300));
@@ -14210,7 +14210,7 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
         ...(creds.warehouse_id ? { warehouse_id: creds.warehouse_id } : {}),
       };
 
-      const pushResult = await safeJson(fetch("https://shipping-api.com/api/v1/push-order", {
+      const pushResult = await safeJson(fetch("https://shipping-api.com/app/api/v1/push-order", {
         method: "POST", headers: smHeaders, body: JSON.stringify(smPayload),
       }));
       if (!pushResult.data) return res.status(500).json({ error: `ShipMozo returned non-JSON (HTTP ${pushResult.status}): ${pushResult.raw}` });
@@ -14218,7 +14218,7 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
       const smOrderId = pushResult.data?.order_id || pushResult.data?.data?.order_id;
       if (!smOrderId && !pushResult.ok) return res.status(400).json({ error: pushResult.data?.message || JSON.stringify(pushResult.data) });
 
-      const assignResult = await safeJson(fetch("https://shipping-api.com/api/v1/auto-assign-order", {
+      const assignResult = await safeJson(fetch("https://shipping-api.com/app/api/v1/auto-assign-order", {
         method: "POST", headers: smHeaders, body: JSON.stringify({ order_id: smOrderId }),
       }));
       const awbNum = assignResult.data?.awb_number || assignResult.data?.data?.awb_number
@@ -29126,11 +29126,11 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       ...(warehouseId || creds.warehouse_id ? { warehouse_id: warehouseId || creds.warehouse_id } : {}),
     };
     const safeJson = async (p) => { const r = await p; const t = await r.text(); try { return {ok:r.ok,data:JSON.parse(t)}; } catch { return {ok:false,data:null,raw:t.slice(0,400)}; } };
-    const push = await safeJson(fetch('https://shipping-api.com/api/v1/push-order',{method:'POST',headers:smHeaders,body:JSON.stringify(smPayload)}));
+    const push = await safeJson(fetch('https://shipping-api.com/app/api/v1/push-order',{method:'POST',headers:smHeaders,body:JSON.stringify(smPayload)}));
     if (!push.data) throw new Error('ShipMozo non-JSON: '+(push.raw||''));
     const smOrderId = push.data?.order_id || push.data?.data?.order_id;
     if (!smOrderId && !push.ok) throw new Error(push.data?.message || JSON.stringify(push.data));
-    const assign = await safeJson(fetch('https://shipping-api.com/api/v1/auto-assign-order',{method:'POST',headers:smHeaders,body:JSON.stringify({order_id:smOrderId})}));
+    const assign = await safeJson(fetch('https://shipping-api.com/app/api/v1/auto-assign-order',{method:'POST',headers:smHeaders,body:JSON.stringify({order_id:smOrderId})}));
     const awbNum = assign.data?.awb_number || assign.data?.data?.awb_number || push.data?.awb_number;
     if (awbNum) return { awb: awbNum, courier: 'shipmozo' };
     throw new Error(`ShipMozo order pushed (ID:${smOrderId}) but AWB not yet assigned.`);
