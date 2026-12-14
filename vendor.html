@@ -1371,8 +1371,8 @@
         .filter(([,q])=>(parseInt(q)||0)>0)
         .map(([line_item_id,quantity])=>({ line_item_id, quantity: parseInt(quantity) }));
       if (!itemsPayload.length) { setMsg({ type:'error', text:'Select at least one item to ship.' }); return; }
-      if (shipPartner==='shiprocket' && shipRateInfo?.source==='shiprocket' && (shipRateInfo.rates||[]).length>0 && !selectedCourierId) {
-        setMsg({ type:'error', text:'Pick a courier from the rate list, or clear the rates to let Shiprocket auto-assign.' }); return;
+      if ((shipPartner==='shiprocket' || shipPartner==='shipmozo') && shipRateInfo?.source==='shiprocket' && (shipRateInfo.rates||[]).length>0 && !selectedCourierId) {
+        setMsg({ type:'error', text:'Pick a courier from the rate list, or clear the rates to let it auto-assign.' }); return;
       }
       setCreatingShip(true); setMsg(null);
       try {
@@ -1804,7 +1804,7 @@
                       </div>
                     )}
 
-                    {shipPartner==='shiprocket' && (
+                    {(shipPartner==='shiprocket' || shipPartner==='shipmozo') && (
                       <button onClick={checkShipRate} disabled={shipRateLoad}
                         style={{alignSelf:'flex-start',padding:'7px 12px',borderRadius:6,border:'1px solid var(--yellow)',background:'transparent',color:'var(--yellow)',cursor:'pointer',fontFamily:'var(--font-family)',fontSize:11}}>
                         {shipRateLoad?'Checking couriers…':'🚚 Check Couriers & Rates'}

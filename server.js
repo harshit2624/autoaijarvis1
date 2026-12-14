@@ -13323,7 +13323,37 @@ app.post("/vendor/orders/:shopifyId/rate-check", vendorAuth, async (req, res) =>
       return res.json({ rates, source: 'shiprocket' });
     }
 
-    res.json({ rates: [], message: 'Rate check only available for Delhivery and Shiprocket' });
+    if (partner === 'shipmozo') {
+      if (!creds.public_key || !(creds.private_key || creds.api_key)) return res.status(400).json({ error: 'ShipMozo public and private keys required.' });
+      const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
+      let pickupPincode = creds.return_pincode || creds.pickup_pincode;
+      // Vendor creds only store a warehouse_id, not its pincode — look it up
+      // from ShipMozo's own warehouse list if we don't have one saved directly.
+      if (!pickupPincode && creds.warehouse_id) {
+        const whRes = await smSafeJson(fetch('https://shipping-api.com/app/api/v1/get-warehouses', { headers: smHeaders }));
+        const whList = whRes.data?.data || (Array.isArray(whRes.data) ? whRes.data : []);
+        const match = Array.isArray(whList) ? whList.find(w => String(w.id) === String(creds.warehouse_id)) : null;
+        pickupPincode = match?.pin_code || match?.pincode;
+      }
+      if (!pickupPincode) return res.status(400).json({ error: 'No pickup pincode found — add a Warehouse ID in Shipping Settings, or save a Return Pincode.' });
+      if (!destPin) return res.status(400).json({ error: 'No delivery pincode on this order.' });
+
+      const orderValRes = await shopifyREST(`/orders/${req.params.shopifyId}.json?fields=total_price`).catch(() => null);
+      const orderAmount = parseFloat(orderValRes?.order?.total_price || 500);
+      const result = await shipmozoRateCalculator(smHeaders, {
+        pickupPincode, deliveryPincode: destPin,
+        paymentType: isCod ? 'COD' : 'PREPAID', codAmount: isCod ? orderAmount : 0, orderAmount,
+        weightGrams: Math.round((parseFloat(weight) || 0.5) * 1000), length, breadth, height,
+      });
+      if (result.error) return res.json({ rates: [], source: 'shiprocket', error: result.error });
+      const rates = result.couriers
+        .map(c => ({ courier_id: c.id, courier_name: c.name, charge: c.total_charges, estimated_days: c.estimated_delivery || null }))
+        .sort((a, b) => parseFloat(a.charge) - parseFloat(b.charge));
+      // Reuses the shiprocket radio-select courier-list UI as-is — same shape.
+      return res.json({ rates, source: 'shiprocket' });
+    }
+
+    res.json({ rates: [], message: 'Rate check only available for Delhivery, Shiprocket and ShipMozo' });
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -13638,6 +13668,16 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
         return res.status(400).json({ error: pushResult.data?.message || JSON.stringify(pushResult.data) });
       }
 
+      // Vendor explicitly picked a courier from the Check Couriers & Rates
+      // list — skip auto-assign entirely and assign that exact courier_id.
+      if (chosenCourierId) {
+        const picked = await shipmozoAssignCourierId(smHeaders, smOrderId, chosenCourierId);
+        if (picked.awb) {
+          result = { success: true, awb: picked.awb, courierName: picked.courier };
+        } else {
+          return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but courier assignment failed: ${picked.error}` });
+        }
+      } else {
       // Auto-assign courier to generate AWB
       const assignResult = await safeJson(fetch("https://shipping-api.com/app/api/v1/auto-assign-order", {
         method: "POST", headers: smHeaders, body: JSON.stringify({ order_id: smOrderId }),
@@ -13680,6 +13720,7 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
           const smMsg = assignResult.data?.message || pushResult.data?.message || "";
           return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but AWB not yet assigned. ${smMsg}. Manual fallback: ${manual.error || 'failed'}. Check ShipMozo panel.` });
         }
+      }
       }
     }
 
