@@ -13639,8 +13639,24 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
       if (awbNum) {
         result = { success: true, awb: awbNum, courierName: smCourierName };
       } else {
-        const smMsg = assignResult.data?.message || pushResult.data?.message || "";
-        return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but AWB not yet assigned. ${smMsg}. Check ShipMozo panel.` });
+        // Auto-assign depends on a panel-side Auto Assign rule actually
+        // matching this order ("Courier rule not matched" / "Please setup
+        // auto assign rule") — fall back to rate-calculator + assign-courier
+        // (cheapest serviceable option) instead of failing the whole shipment.
+        const manual = await shipmozoManualAssign(smHeaders, smOrderId, {
+          pickupPincode: creds.return_pincode || creds.pickup_pincode,
+          deliveryPincode: addr.zip,
+          paymentType: cod ? 'COD' : 'PREPAID',
+          codAmount: codAmt,
+          orderAmount: vendorTotal,
+          weightGrams, length, breadth, height,
+        });
+        if (manual.awb) {
+          result = { success: true, awb: manual.awb, courierName: manual.courier };
+        } else {
+          const smMsg = assignResult.data?.message || pushResult.data?.message || "";
+          return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but AWB not yet assigned. ${smMsg}. Manual fallback: ${manual.error || 'failed'}. Check ShipMozo panel.` });
+        }
       }
     }
 
@@ -14250,8 +14266,23 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
       if (awbNum) {
         result = { success: true, awb: awbNum, courierName: smCourierName };
       } else {
-        const smMsg = assignResult.data?.message || pushResult.data?.message || "";
-        return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but AWB not yet assigned. ${smMsg}. Check ShipMozo panel.` });
+        // See vendor-side create-shipment — auto-assign depends on a panel
+        // Auto Assign rule actually matching; fall back to manual rate-check
+        // + assign-courier (cheapest serviceable option) instead of failing.
+        const manual = await shipmozoManualAssign(smHeaders, smOrderId, {
+          pickupPincode: creds.return_pincode || creds.pickup_pincode,
+          deliveryPincode: addr.zip,
+          paymentType: cod ? 'COD' : 'PREPAID',
+          codAmount: codAmt,
+          orderAmount: shipmentValue,
+          weightGrams, length, breadth, height,
+        });
+        if (manual.awb) {
+          result = { success: true, awb: manual.awb, courierName: manual.courier };
+        } else {
+          const smMsg = assignResult.data?.message || pushResult.data?.message || "";
+          return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but AWB not yet assigned. ${smMsg}. Manual fallback: ${manual.error || 'failed'}. Check ShipMozo panel.` });
+        }
       }
     } else {
       return res.status(400).json({ error: `Unsupported partner: ${partner}` });
@@ -26731,6 +26762,49 @@ function shipmentItemDesc(li) {
 // 3-letter code from a vendor name, for multi-vendor order refs (e.g. "Sicos" -> "SIC")
 function vendorCodeFor(name) {
   return (name || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3) || 'VEN';
+}
+
+// ShipMozo auto-assign-order depends on an Auto Assign rule configured in the
+// ShipMozo panel (Settings → Auto Assign) — if that rule is missing, too
+// narrow, or simply doesn't match this shipment's weight/pincode/package
+// type, auto-assign fails ("Please setup auto assign rule" / "Courier rule
+// not matched") even though the order itself was created fine and couriers
+// ARE actually serviceable on the lane. Rather than depend on that panel
+// setting working correctly, fall back to the manual flow: rate-calculator
+// (which doubles as a serviceability check) → pick the cheapest courier →
+// assign-courier → pull the AWB back from get-order-detail.
+async function shipmozoManualAssign(smHeaders, smOrderId, { pickupPincode, deliveryPincode, paymentType, codAmount, orderAmount, weightGrams, length, breadth, height }) {
+  const safeJson = async (p) => { const r = await p; const t = await r.text(); try { return { ok: r.ok, data: JSON.parse(t) }; } catch { return { ok: false, data: null, raw: t.slice(0, 400) }; } };
+  if (!pickupPincode || !deliveryPincode) return { error: 'No pickup/delivery pincode available for manual courier assignment.' };
+
+  const rc = await safeJson(fetch('https://shipping-api.com/app/api/v1/rate-calculator', {
+    method: 'POST', headers: smHeaders, body: JSON.stringify({
+      pickup_pincode: String(pickupPincode), delivery_pincode: String(deliveryPincode),
+      payment_type: paymentType || 'PREPAID', shipment_type: 'FORWARD',
+      order_amount: orderAmount || 500, type_of_package: 'SPS', rov_type: 'ROV_OWNER',
+      ...(paymentType === 'COD' ? { cod_amount: String(codAmount || 0) } : {}),
+      weight: weightGrams, dimensions: [{ no_of_box: '1', length: String(length), width: String(breadth), height: String(height) }],
+    }),
+  }));
+  const couriers = rc.data?.data || (Array.isArray(rc.data) ? rc.data : []);
+  if (!Array.isArray(couriers) || !couriers.length) {
+    return { error: rc.data?.message || rc.data?.data?.error || 'No courier serviceable on this pickup→delivery pincode lane (rate-calculator returned none).' };
+  }
+  const cheapest = couriers.slice().sort((a, b) => parseFloat(a.total_charges || 1e9) - parseFloat(b.total_charges || 1e9))[0];
+
+  const assign = await safeJson(fetch('https://shipping-api.com/app/api/v1/assign-courier', {
+    method: 'POST', headers: smHeaders, body: JSON.stringify({ order_id: smOrderId, courier_id: parseInt(cheapest.id, 10) }),
+  }));
+  if (assign.data?.result !== '1') {
+    return { error: assign.data?.message || assign.data?.data?.error || 'Manual courier assignment failed.' };
+  }
+
+  const od = await safeJson(fetch(`https://shipping-api.com/app/api/v1/get-order-detail/${smOrderId}`, { headers: smHeaders }));
+  const sd = od.data?.data?.shipping_details || od.data?.shipping_details || {};
+  const awb = sd.awb_number || assign.data?.data?.awb_number || assign.data?.awb_number;
+  const courier = sd.courier_company || cheapest.name;
+  if (awb) return { awb, courier };
+  return { error: 'Courier assigned but AWB not yet available on get-order-detail — check ShipMozo panel.' };
 }
 
 // Courier-facing order id: CROSCROW-<orderNumber>, or CROSCROW-<VENDORCODE>-<orderNumber>
