@@ -6980,13 +6980,21 @@ app.get("/vendor/orders/pending-shipment", vendorAuth, async (req, res) => {
 
     const metas = await mdb.collection('order_meta').find({}, { projection: { _id: 0 } }).toArray();
     const metaMap = Object.fromEntries(metas.map(m => [m.shopify_id, m]));
-    const vStages = await mdb.collection('order_vendor_stage').find({ vendor_name: req.vendor }, { projection: { shopify_id: 1, awb: 1, _id: 0 } }).toArray();
+    const vStages = await mdb.collection('order_vendor_stage').find({ vendor_name: req.vendor }, { projection: { shopify_id: 1, awb: 1, stage: 1, _id: 0 } }).toArray();
     const vStageMap = Object.fromEntries(vStages.map(r => [r.shopify_id, r]));
+    // Cancelled/misc/returned/rto — nothing to ship, this vendor is done
+    // with it one way or another. Previously unchecked here, so a
+    // cancelled order with no AWB and unfulfilled items kept showing up
+    // in bulk-shipping as if it still needed to go out.
+    const TERMINAL_STAGES = new Set(['cancelled', 'misc', 'returned', 'rto']);
 
     const candidates = allOrders.filter(o => {
       if (!(o.line_items || []).some(li => (li.vendor || "").toLowerCase() === vName)) return false;
       if ((metaMap[String(o.id)]?.hidden_from_vendors || []).includes(req.vendor)) return false;
-      if (vStageMap[String(o.id)]?.awb) return false; // already has an AWB on file — not pending
+      if (o.cancelled_at) return false; // cancelled on Shopify itself
+      const vStage = vStageMap[String(o.id)];
+      if (vStage?.awb) return false; // already has an AWB on file — not pending
+      if (vStage?.stage && TERMINAL_STAGES.has(vStage.stage)) return false;
       const myItems = (o.line_items || []).filter(li => (li.vendor || "").toLowerCase() === vName);
       // Already fulfilled on Shopify itself for every one of this vendor's items
       return myItems.some(li => li.fulfillment_status !== 'fulfilled');
