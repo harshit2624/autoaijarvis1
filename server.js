@@ -382,6 +382,14 @@ async function snapshotOrder(payload) {
   items = mergeEditsIntoMetaItems(items, itemEdit);
   const vendors = [...new Set(items.map(i => i.vendor).filter(Boolean))];
   const fulfillments = (payload.fulfillments || []).map(f => ({
+    // Needed so a vendor/admin viewing an order through the wide-window
+    // order_meta stub (orderStubFromMeta, used for >60-day date ranges) can
+    // still cancel a fulfillment — without the real Shopify id, Cancel
+    // Shipment silently sent `undefined` and always 404'd with "Fulfillment
+    // not found on this order", even though the fulfillment existed and was
+    // still live on Shopify.
+    id: f.id,
+    status: f.status || '',
     tracking_number: f.tracking_number || '',
     tracking_url: f.tracking_url || '',
     tracking_company: f.tracking_company || '',
@@ -486,6 +494,8 @@ function orderStubFromMeta(meta) {
     // line so callers that do (o.shipping_lines||[]).reduce(...) still work.
     shipping_lines: meta.shipping_charge ? [{ price: String(meta.shipping_charge) }] : [],
     fulfillments: (meta.fulfillments || []).map(f => ({
+      id: f.id,
+      status: f.status || '',
       tracking_number: f.tracking_number,
       tracking_url: f.tracking_url,
       tracking_company: f.tracking_company,
@@ -3425,7 +3435,11 @@ app.post("/webhooks/fulfillments", (req, res) => {
         const alreadyHas = existingFulfillments.some(f => f.tracking_number === awb);
         if (!alreadyHas) {
           await OM.upsert(shopifyId, {
-            fulfillments: [...existingFulfillments, { tracking_number: awb, tracking_url: trackUrl, tracking_company: courier }],
+            fulfillments: [...existingFulfillments, {
+              id: payload.id, status: payload.status || '',
+              tracking_number: awb, tracking_url: trackUrl, tracking_company: courier,
+              line_item_ids: (payload.line_items || []).map(li => li.id),
+            }],
           });
         }
       }
