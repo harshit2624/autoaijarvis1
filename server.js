@@ -8154,7 +8154,16 @@ app.delete("/vendor/orders/:shopifyId/fulfillment/:fulfillmentId", vendorAuth, a
     }
 
     // Clear AWB/stage in our DB so vendor can re-submit
-    await OVS.upsert(shopifyId, req.vendor, { awb: '', awb_courier: '', stage: 'confirmed', stage_started_at: Date.now() });
+    await OVS.upsert(shopifyId, req.vendor, { awb: '', courier: '', stage: 'confirmed', stage_started_at: Date.now() });
+
+    // /vendor/orders (and admin/orders) read Shopify orders through
+    // fetchAllOrders()'s 45s in-memory cache — without busting it here, the
+    // order list keeps serving the pre-cancel snapshot (fulfillment still
+    // "success") for up to 45s after this, so deriveVendorStage's Shopify-
+    // derived merge re-computes 'ready' and clobbers the 'confirmed' reset
+    // we just made. The vendor sees the shipment as un-cancelled until the
+    // cache happens to expire on its own.
+    fetchAllOrdersCache.clear();
 
     auditLog('vendor', 'fulfillment_cancelled', shopifyId, { vendor: req.vendor, fulfillmentId });
     res.json({ success: true });
