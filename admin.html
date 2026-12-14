@@ -11548,10 +11548,11 @@
       logo: '🛳️',
       color: '#0ea5e9',
       fields: [
-        { key:'public_key',  label:'Public Key',  type:'text',     placeholder:'ShipMozo Public Key' },
-        { key:'private_key', label:'Private Key', type:'password', placeholder:'ShipMozo Private Key' },
+        { key:'public_key',   label:'Public Key',   type:'text',     placeholder:'ShipMozo Public Key' },
+        { key:'private_key',  label:'Private Key',  type:'password', placeholder:'ShipMozo Private Key' },
+        { key:'warehouse_id', label:'Warehouse ID',  type:'text',     placeholder:'e.g. 170181' },
       ],
-      help: 'Log into ShipMozo → Settings → API Integration to get your public & private keys.',
+      help: 'Log into ShipMozo → Settings → API Integration to get your public & private keys. Warehouse ID is on panel.shipmozo.com/warehouse — required or auto-assign fails with "Warehouse does not exist".',
     },
     {
       id: 'shipsagar',
