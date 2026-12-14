@@ -5993,6 +5993,49 @@
       setSelected(prev => prev.size === orders.length ? new Set() : new Set(orders.map(o => o.shopifyId)));
     };
 
+    // Product/variant overview — built purely from what's already loaded
+    // (no extra fetch). One row per distinct product, each with its total
+    // pending count, a representative photo, and a size breakdown — so the
+    // vendor can see at a glance what's piling up before touching the list,
+    // and select everything for a product (or just one size) in one click
+    // instead of hunting through rows manually.
+    const productSummary = React.useMemo(() => {
+      if (!orders) return [];
+      const byProduct = new Map(); // key: product title
+      for (const o of orders) {
+        for (const it of o.items) {
+          const pKey = it.title;
+          if (!byProduct.has(pKey)) byProduct.set(pKey, { title: it.title, image: it.image || null, orderIds: new Set(), variants: new Map() });
+          const p = byProduct.get(pKey);
+          p.orderIds.add(o.shopifyId);
+          const vKey = it.variant || 'Default';
+          if (!p.variants.has(vKey)) p.variants.set(vKey, new Set());
+          p.variants.get(vKey).add(o.shopifyId);
+        }
+      }
+      return [...byProduct.values()]
+        .map(p => ({
+          title: p.title, image: p.image,
+          orderIds: [...p.orderIds],
+          variants: [...p.variants.entries()].map(([variant_title, ids]) => ({ variant_title, orderIds: [...ids] })),
+        }))
+        .sort((a, b) => b.orderIds.length - a.orderIds.length);
+    }, [orders]);
+
+    // Clicking a product/variant chip toggles its whole order-id set into
+    // the selection — select-all-with-this-size instead of ticking rows
+    // one by one. If everything matching is already selected, click again
+    // to deselect just those; otherwise it adds to whatever's already picked.
+    const toggleOrderSet = (ids) => {
+      setSelected(prev => {
+        const allIn = ids.every(id => prev.has(id));
+        const next = new Set(prev);
+        if (allIn) ids.forEach(id => next.delete(id));
+        else ids.forEach(id => next.add(id));
+        return next;
+      });
+    };
+
     const downloadCsv = async () => {
       if (!selected.size) return;
       setDownloading(true); setMsg(null);
@@ -6035,6 +6078,48 @@
         </div>
 
         {msg && <div className={`alert alert-${msg.type}`} style={{marginBottom:12}}>{msg.type==='success'?'✓':'⚠'} {msg.text}</div>}
+
+        {/* Product-wise overview — photo, total pending, size breakdown.
+            Click the product to select every pending order for it; click a
+            size chip to select just that size. Click again to deselect. */}
+        {productSummary.length > 0 && (
+          <div className="card" style={{padding:'14px 16px',marginBottom:14}}>
+            <div style={{fontSize:12,fontWeight:700,marginBottom:10,color:'var(--text-muted)'}}>
+              What's pending, by product — click a product or size to select its orders below
+            </div>
+            <div style={{display:'flex',gap:10,overflowX:'auto',WebkitOverflowScrolling:'touch',paddingBottom:4}}>
+              {productSummary.map(p => {
+                const allSelected = p.orderIds.length > 0 && p.orderIds.every(id => selected.has(id));
+                return (
+                  <div key={p.title} style={{flex:'0 0 auto',width:168,padding:10,borderRadius:12,border:`1.5px solid ${allSelected?'var(--teal)':'var(--border)'}`,background:allSelected?'var(--teal-dim, rgba(20,184,166,0.08))':'var(--bg-card2)',transition:'all .12s'}}>
+                    <div style={{display:'flex',gap:8,alignItems:'center',cursor:'pointer',marginBottom:8}} onClick={()=>toggleOrderSet(p.orderIds)}>
+                      {p.image
+                        ? <img src={p.image} style={{width:40,height:40,objectFit:'cover',borderRadius:8,border:'1px solid var(--border)',flex:'none'}}/>
+                        : <div style={{width:40,height:40,borderRadius:8,background:'var(--bg-card)',border:'1px solid var(--border)',flex:'none'}}/>}
+                      <div style={{minWidth:0}}>
+                        <div style={{fontSize:12,fontWeight:700,lineHeight:1.25,display:'-webkit-box',WebkitLineClamp:2,WebkitBoxOrient:'vertical',overflow:'hidden'}}>{p.title}</div>
+                        <div style={{fontSize:11,color:'var(--teal)',fontWeight:700,marginTop:2}}>{p.orderIds.length} pending</div>
+                      </div>
+                    </div>
+                    <div style={{display:'flex',flexWrap:'wrap',gap:4}}>
+                      {p.variants.map(v => {
+                        const vSelected = v.orderIds.length > 0 && v.orderIds.every(id => selected.has(id));
+                        return (
+                          <button key={v.variant_title} onClick={()=>toggleOrderSet(v.orderIds)} style={{
+                            fontSize:10.5,fontWeight:700,padding:'3px 8px',borderRadius:999,cursor:'pointer',
+                            border:`1px solid ${vSelected?'var(--teal)':'var(--border)'}`,
+                            background:vSelected?'var(--teal)':'var(--bg-card)',
+                            color:vSelected?'#fff':'var(--text-muted)',
+                          }}>{v.variant_title} × {v.orderIds.length}</button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {!orders.length ? (
           <div className="card" style={{padding:30,textAlign:'center',color:'var(--text-muted)'}}>No pending orders to ship 🎉</div>
