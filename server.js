@@ -13891,6 +13891,30 @@ app.post("/admin/orders/:shopifyId/rate-check", requirePermission('orders'), asy
 
     const orderData = await shopifyREST(`/orders/${req.params.shopifyId}.json?fields=shipping_address`);
     const destPin = orderData?.order?.shipping_address?.zip || '';
+
+    if (partner === 'shipmozo') {
+      const { cod = false, cod_amount = 0, order_amount = 500 } = req.body || {};
+      if (!destPin) return res.status(400).json({ error: 'No delivery pincode on this order.' });
+      const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
+      let pickupPincode = creds.return_pincode || creds.pickup_pincode;
+      // Admin creds only store a warehouse_id, not its pincode — look it up
+      // from ShipMozo's own warehouse list if we don't have one saved directly.
+      if (!pickupPincode && creds.warehouse_id) {
+        const whRes = await smSafeJson(fetch('https://shipping-api.com/app/api/v1/get-warehouses', { headers: smHeaders }));
+        const whList = whRes.data?.data || (Array.isArray(whRes.data) ? whRes.data : []);
+        const match = Array.isArray(whList) ? whList.find(w => String(w.id) === String(creds.warehouse_id)) : null;
+        pickupPincode = match?.pin_code || match?.pincode;
+      }
+      if (!pickupPincode) return res.status(400).json({ error: 'No pickup pincode found — add a Warehouse ID in Shipping Settings, or save a Return Pincode.' });
+      const result = await shipmozoRateCalculator(smHeaders, {
+        pickupPincode, deliveryPincode: destPin,
+        paymentType: cod ? 'COD' : 'PREPAID', codAmount: cod_amount, orderAmount: order_amount,
+        weightGrams: Math.round((parseFloat(weight)||0.5) * 1000), length, breadth, height,
+      });
+      if (result.error) return res.status(400).json({ error: result.error });
+      return res.json({ couriers: result.couriers });
+    }
+
     const originPin = resolveOriginPincode(creds, pickup_location);
     if (!originPin) return res.status(400).json({ error: 'No pincode saved for this pickup location — add one in Shipping Settings → Delhivery → pickup locations.' });
 
@@ -13995,7 +14019,7 @@ app.get("/vendor/orders/:shopifyId/shipping-label", vendorAuth, async (req, res)
 app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders'), async (req, res) => {
   try {
     const sid = String(req.params.shopifyId);
-    const { items, partner, pickup_location, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface' } = req.body || {};
+    const { items, partner, pickup_location, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', courier_id } = req.body || {};
     if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: "items required" });
     if (!partner) return res.status(400).json({ error: "partner required" });
 
@@ -14248,6 +14272,16 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
       const smOrderId = pushResult.data?.order_id || pushResult.data?.data?.order_id;
       if (!smOrderId && !pushResult.ok) return res.status(400).json({ error: pushResult.data?.message || JSON.stringify(pushResult.data) });
 
+      // Admin explicitly picked a courier from the Check Rates UI — skip
+      // auto-assign entirely and assign that exact courier_id.
+      if (courier_id) {
+        const picked = await shipmozoAssignCourierId(smHeaders, smOrderId, courier_id);
+        if (picked.awb) {
+          result = { success: true, awb: picked.awb, courierName: picked.courier };
+        } else {
+          return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but courier assignment failed: ${picked.error}` });
+        }
+      } else {
       const assignResult = await safeJson(fetch("https://shipping-api.com/app/api/v1/auto-assign-order", {
         method: "POST", headers: smHeaders, body: JSON.stringify({ order_id: smOrderId }),
       }));
@@ -14283,6 +14317,7 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
           const smMsg = assignResult.data?.message || pushResult.data?.message || "";
           return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but AWB not yet assigned. ${smMsg}. Manual fallback: ${manual.error || 'failed'}. Check ShipMozo panel.` });
         }
+      }
       }
     } else {
       return res.status(400).json({ error: `Unsupported partner: ${partner}` });
@@ -26773,11 +26808,13 @@ function vendorCodeFor(name) {
 // setting working correctly, fall back to the manual flow: rate-calculator
 // (which doubles as a serviceability check) → pick the cheapest courier →
 // assign-courier → pull the AWB back from get-order-detail.
-async function shipmozoManualAssign(smHeaders, smOrderId, { pickupPincode, deliveryPincode, paymentType, codAmount, orderAmount, weightGrams, length, breadth, height }) {
-  const safeJson = async (p) => { const r = await p; const t = await r.text(); try { return { ok: r.ok, data: JSON.parse(t) }; } catch { return { ok: false, data: null, raw: t.slice(0, 400) }; } };
-  if (!pickupPincode || !deliveryPincode) return { error: 'No pickup/delivery pincode available for manual courier assignment.' };
+const smSafeJson = async (p) => { const r = await p; const t = await r.text(); try { return { ok: r.ok, data: JSON.parse(t) }; } catch { return { ok: false, data: null, raw: t.slice(0, 400) }; } };
 
-  const rc = await safeJson(fetch('https://shipping-api.com/app/api/v1/rate-calculator', {
+// Shared rate-calculator call — also used standalone by the admin "Check Rates"
+// UI so admins can pick a specific courier instead of trusting auto-assign.
+async function shipmozoRateCalculator(smHeaders, { pickupPincode, deliveryPincode, paymentType, codAmount, orderAmount, weightGrams, length, breadth, height }) {
+  if (!pickupPincode || !deliveryPincode) return { error: 'No pickup/delivery pincode available for a rate check.' };
+  const rc = await smSafeJson(fetch('https://shipping-api.com/app/api/v1/rate-calculator', {
     method: 'POST', headers: smHeaders, body: JSON.stringify({
       pickup_pincode: String(pickupPincode), delivery_pincode: String(deliveryPincode),
       payment_type: paymentType || 'PREPAID', shipment_type: 'FORWARD',
@@ -26788,21 +26825,33 @@ async function shipmozoManualAssign(smHeaders, smOrderId, { pickupPincode, deliv
   }));
   const couriers = rc.data?.data || (Array.isArray(rc.data) ? rc.data : []);
   if (!Array.isArray(couriers) || !couriers.length) {
-    return { error: rc.data?.message || rc.data?.data?.error || 'No courier serviceable on this pickup→delivery pincode lane (rate-calculator returned none).' };
+    return { error: rc.data?.message || rc.data?.data?.error || 'No courier serviceable on this pickup→delivery pincode lane.' };
   }
-  const cheapest = couriers.slice().sort((a, b) => parseFloat(a.total_charges || 1e9) - parseFloat(b.total_charges || 1e9))[0];
+  return { couriers };
+}
 
-  const assign = await safeJson(fetch('https://shipping-api.com/app/api/v1/assign-courier', {
-    method: 'POST', headers: smHeaders, body: JSON.stringify({ order_id: smOrderId, courier_id: parseInt(cheapest.id, 10) }),
+// Assigns a specific courier_id (explicit pick, e.g. from the admin rate-check
+// UI) to an already-pushed order, then pulls the AWB back from get-order-detail.
+async function shipmozoAssignCourierId(smHeaders, smOrderId, courierId, fallbackName) {
+  const assign = await smSafeJson(fetch('https://shipping-api.com/app/api/v1/assign-courier', {
+    method: 'POST', headers: smHeaders, body: JSON.stringify({ order_id: smOrderId, courier_id: parseInt(courierId, 10) }),
   }));
   if (assign.data?.result !== '1') {
-    return { error: assign.data?.message || assign.data?.data?.error || 'Manual courier assignment failed.' };
+    return { error: assign.data?.message || assign.data?.data?.error || 'Courier assignment failed.' };
   }
-
-  const od = await safeJson(fetch(`https://shipping-api.com/app/api/v1/get-order-detail/${smOrderId}`, { headers: smHeaders }));
+  const od = await smSafeJson(fetch(`https://shipping-api.com/app/api/v1/get-order-detail/${smOrderId}`, { headers: smHeaders }));
   const sd = od.data?.data?.shipping_details || od.data?.shipping_details || {};
   const awb = sd.awb_number || assign.data?.data?.awb_number || assign.data?.awb_number;
-  const courier = sd.courier_company || cheapest.name;
+  const courier = sd.courier_company || fallbackName;
+  if (awb) return { awb, courier };
+  return { error: 'Courier assigned but AWB not yet available on get-order-detail — check ShipMozo panel.' };
+}
+
+async function shipmozoManualAssign(smHeaders, smOrderId, opts) {
+  const rc = await shipmozoRateCalculator(smHeaders, opts);
+  if (rc.error) return { error: rc.error };
+  const cheapest = rc.couriers.slice().sort((a, b) => parseFloat(a.total_charges || 1e9) - parseFloat(b.total_charges || 1e9))[0];
+  return shipmozoAssignCourierId(smHeaders, smOrderId, cheapest.id, cheapest.name);
   if (awb) return { awb, courier };
   return { error: 'Courier assigned but AWB not yet available on get-order-detail — check ShipMozo panel.' };
 }

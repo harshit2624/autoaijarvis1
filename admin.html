@@ -1606,6 +1606,8 @@
     const [creatingShip,    setCreatingShip]    = useState(false);
     const [shipRateInfo,    setShipRateInfo]    = useState(null);
     const [shipRateLoad,    setShipRateLoad]    = useState(false);
+    const [shipCourierId,   setShipCourierId]   = useState('');
+    const [shipCourierName, setShipCourierName] = useState('');
 
     // Customer order history
     const [custHistory,     setCustHistory]     = useState(null); // null=loading, []=none
@@ -1636,7 +1638,7 @@
 
     const checkShipRate = async () => {
       if (!shipPartner) return;
-      setShipRateLoad(true); setShipRateInfo(null);
+      setShipRateLoad(true); setShipRateInfo(null); setShipCourierId(''); setShipCourierName('');
       try {
         const r = await fetch(`${API}/admin/orders/${order.shopifyId}/rate-check`, {
           method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
@@ -1939,12 +1941,14 @@
             items: itemsPayload, partner: shipPartner, pickup_location: shipPickup,
             weight: parseFloat(shipWeight)||0.5, length: parseFloat(shipLength)||15,
             breadth: parseFloat(shipBreadth)||12, height: parseFloat(shipHeight)||8, shipMode,
+            ...(shipPartner==='shipmozo' && shipCourierId ? { courier_id: shipCourierId } : {}),
           }),
         });
         const d = await r.json();
         if (!r.ok) throw new Error(d.error || 'Failed to create shipment');
         setMsg({ type:'success', text:`Shipment created — AWB ${d.awb}` });
         setShipQty({});
+        setShipCourierId(''); setShipCourierName(''); setShipRateInfo(null);
         loadShipmentData();
         if (onUpdated) onUpdated();
       } catch(e) { setMsg({ type:'error', text: e.message }); }
@@ -2948,15 +2952,18 @@
                         )}
                       </div>
 
-                      {shipPartner==='delhivery' && (
+                      {(shipPartner==='delhivery' || shipPartner==='shipmozo') && (
                         <div style={{display:'flex',gap:10,alignItems:'center',marginBottom:10}}>
                           <button className="btn btn-ghost btn-sm" onClick={checkShipRate} disabled={shipRateLoad}
                             style={{borderColor:'var(--yellow)',color:'var(--yellow)'}}>
                             {shipRateLoad?'Checking…':'₹ Check Rate'}
                           </button>
+                          {shipPartner==='shipmozo' && shipCourierName && (
+                            <span style={{fontSize:11,color:'var(--green)'}}>✓ Using {shipCourierName}</span>
+                          )}
                         </div>
                       )}
-                      {shipRateInfo && (
+                      {shipRateInfo && shipPartner==='delhivery' && (
                         <div style={{padding:'8px 12px',borderRadius:7,marginBottom:10,background:shipRateInfo.error?'rgba(239,68,68,0.08)':'rgba(16,185,129,0.08)',border:`1px solid ${shipRateInfo.error?'rgba(239,68,68,0.3)':'rgba(16,185,129,0.3)'}`,fontSize:11}}>
                           {shipRateInfo.error ? `❌ ${shipRateInfo.error}` : (
                             <div style={{display:'flex',gap:16,flexWrap:'wrap'}}>
@@ -2964,6 +2971,24 @@
                                 <div key={i}><span style={{color:'var(--text-muted)'}}>{r.mode}: </span><strong style={{color:'var(--green)'}}>₹{r.charge}</strong>{r.estimated_days&&<span style={{color:'var(--text-muted)',fontSize:10}}> · {r.estimated_days}d</span>}</div>
                               ))}
                               {shipRateInfo.rates?.length===0&&<span style={{color:'var(--text-muted)'}}>{shipRateInfo.message||'No rates available'}</span>}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {shipRateInfo && shipPartner==='shipmozo' && (
+                        <div style={{padding:'8px 12px',borderRadius:7,marginBottom:10,background:shipRateInfo.error?'rgba(239,68,68,0.08)':'rgba(16,185,129,0.08)',border:`1px solid ${shipRateInfo.error?'rgba(239,68,68,0.3)':'rgba(16,185,129,0.3)'}`,fontSize:11}}>
+                          {shipRateInfo.error ? `❌ ${shipRateInfo.error}` : (
+                            <div style={{display:'flex',flexDirection:'column',gap:6}}>
+                              {(shipRateInfo.couriers||[]).slice().sort((a,b)=>parseFloat(a.total_charges||0)-parseFloat(b.total_charges||0)).map((c,i)=>(
+                                <div key={i} onClick={()=>{setShipCourierId(String(c.id));setShipCourierName(c.name);}}
+                                  style={{display:'flex',justifyContent:'space-between',alignItems:'center',cursor:'pointer',padding:'6px 8px',borderRadius:6,
+                                    background: String(shipCourierId)===String(c.id) ? 'rgba(16,185,129,0.15)' : 'transparent',
+                                    border: String(shipCourierId)===String(c.id) ? '1px solid var(--green)' : '1px solid transparent'}}>
+                                  <span style={{color:'var(--text)'}}>{String(shipCourierId)===String(c.id)?'● ':'○ '}{c.name}{c.estimated_delivery && <span style={{color:'var(--text-muted)',fontSize:10}}> · ETA {c.estimated_delivery}</span>}</span>
+                                  <strong style={{color:'var(--green)'}}>₹{c.total_charges}</strong>
+                                </div>
+                              ))}
+                              {(!shipRateInfo.couriers || shipRateInfo.couriers.length===0) && <span style={{color:'var(--text-muted)'}}>No couriers available for this pincode/weight.</span>}
                             </div>
                           )}
                         </div>
@@ -11548,11 +11573,12 @@
       logo: '🛳️',
       color: '#0ea5e9',
       fields: [
-        { key:'public_key',   label:'Public Key',   type:'text',     placeholder:'ShipMozo Public Key' },
-        { key:'private_key',  label:'Private Key',  type:'password', placeholder:'ShipMozo Private Key' },
-        { key:'warehouse_id', label:'Warehouse ID',  type:'text',     placeholder:'e.g. 170181' },
+        { key:'public_key',     label:'Public Key',      type:'text',     placeholder:'ShipMozo Public Key' },
+        { key:'private_key',    label:'Private Key',     type:'password', placeholder:'ShipMozo Private Key' },
+        { key:'warehouse_id',   label:'Warehouse ID',     type:'text',     placeholder:'e.g. 170181' },
+        { key:'return_pincode', label:'Pickup Pincode',  type:'text',     placeholder:'e.g. 110015 — speeds up rate checks' },
       ],
-      help: 'Log into ShipMozo → Settings → API Integration to get your public & private keys. Warehouse ID is on panel.shipmozo.com/warehouse — required or auto-assign fails with "Warehouse does not exist".',
+      help: 'Log into ShipMozo → Settings → API Integration to get your public & private keys. Warehouse ID is on panel.shipmozo.com/warehouse — required or auto-assign fails with "Warehouse does not exist". Pickup Pincode is optional (looked up from the warehouse otherwise) but saves an extra API call on every rate check.',
     },
     {
       id: 'shipsagar',
