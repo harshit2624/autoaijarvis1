@@ -13623,9 +13623,12 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
       // was never captured at all, so every ShipMozo shipment's courier got
       // stored as the literal string "shipmozo" — which maps to no ShipSagar
       // code, meaning zero tracking updates, ever, for any ShipMozo AWB.
-      const smCourierName = assignResult.data?.courier_name || assignResult.data?.data?.courier_name
-        || assignResult.data?.carrier_name || assignResult.data?.data?.carrier_name
-        || pushResult.data?.courier_name || pushResult.data?.data?.courier_name || '';
+      // ShipMozo's auto-assign-order response field is `courier_company`
+      // (per the official API docs) — not `courier_name`/`carrier_name`,
+      // which was a guess made before docs were available and never matched
+      // the real response, so courier capture silently failed every time.
+      const smCourierName = assignResult.data?.courier_company || assignResult.data?.data?.courier_company
+        || assignResult.data?.courier_company_service || assignResult.data?.data?.courier_company_service || '';
 
       if (awbNum) {
         result = { success: true, awb: awbNum, courierName: smCourierName };
@@ -14226,9 +14229,12 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
       // See vendor-side create-shipment for the full explanation — ShipMozo
       // is also an aggregator with no single ShipSagar code, so without the
       // real assigned courier here every ShipMozo shipment was untrackable.
-      const smCourierName = assignResult.data?.courier_name || assignResult.data?.data?.courier_name
-        || assignResult.data?.carrier_name || assignResult.data?.data?.carrier_name
-        || pushResult.data?.courier_name || pushResult.data?.data?.courier_name || '';
+      // ShipMozo's auto-assign-order response field is `courier_company`
+      // (per the official API docs) — not `courier_name`/`carrier_name`,
+      // which was a guess made before docs were available and never matched
+      // the real response, so courier capture silently failed every time.
+      const smCourierName = assignResult.data?.courier_company || assignResult.data?.data?.courier_company
+        || assignResult.data?.courier_company_service || assignResult.data?.data?.courier_company_service || '';
 
       if (awbNum) {
         result = { success: true, awb: awbNum, courierName: smCourierName };
@@ -29107,6 +29113,52 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
   } else if (partner === 'shipmozo') {
     if (!creds.public_key || !(creds.private_key||creds.api_key)) throw new Error('ShipMozo public and private keys required.');
     const smHeaders = {'Content-Type':'application/json','public-key':creds.public_key,'private-key':creds.private_key||creds.api_key};
+    const safeJson = async (p) => { const r = await p; const t = await r.text(); try { return {ok:r.ok,data:JSON.parse(t)}; } catch { return {ok:false,data:null,raw:t.slice(0,400)}; } };
+
+    // Reverse pickup (picking the item up FROM the customer) is a structurally
+    // different ShipMozo order — it goes through /push-return-order with the
+    // customer as the pickup_* side, not /push-order with the customer as
+    // consignee_*. Previously this branch always called /push-order with
+    // `delivery` (which for isReverse is the VENDOR's own warehouse), so every
+    // "reverse" ShipMozo shipment was actually booking a forward delivery to
+    // ourselves — no pickup from the customer ever got scheduled.
+    if (isReverse) {
+      const reasonRes = await safeJson(fetch('https://shipping-api.com/app/api/v1/get-return-reason', { headers: smHeaders }));
+      const reasons = reasonRes.data?.data || reasonRes.data || [];
+      const reasonMatch = Array.isArray(reasons) ? (reasons.find(r => /other/i.test(r.title||'')) || reasons[0]) : null;
+      const returnReasonId = reasonMatch?.id;
+      if (!returnReasonId) throw new Error('ShipMozo: could not fetch a return_reason_id from /get-return-reason');
+
+      const pickupName = (pickup.name || 'Customer').replace(/[^A-Za-z .]/g, '').trim() || 'Customer';
+      const smPayload = {
+        order_id:                  orderId,
+        order_date:                new Date().toISOString().slice(0,10),
+        pickup_name:               pickupName,
+        pickup_phone:              (pickup.phone||'').replace(/\D/g,'').slice(-10),
+        pickup_email:              pickup.email || '',
+        pickup_address_line_one:   pickup.address1 || '',
+        pickup_address_line_two:   pickup.address2 || '',
+        pickup_pin_code:           String(pickup.zip||''),
+        pickup_city:               pickup.city  || '',
+        pickup_state:              pickup.state || '',
+        return_reason_id:          returnReasonId,
+        customer_request:          rr.type === 'exchange' ? 'EXCHANGE' : 'REFUND',
+        weight:                    String(Math.round(parseFloat(weight)*1000)) || '500',
+        length: String(length), width: String(breadth), height: String(height),
+        product_detail:            (rr.items||[]).map(it => ({ name: shipmentItemDesc(it), sku_number: it.line_item_id || (it.title||'').slice(0,40), quantity: it.qty || 1, unit_price: parseFloat(it.price||0) })),
+        ...(warehouseId || creds.warehouse_id ? { warehouse_id: warehouseId || creds.warehouse_id } : {}),
+      };
+      const push = await safeJson(fetch('https://shipping-api.com/app/api/v1/push-return-order', {method:'POST', headers:smHeaders, body: JSON.stringify(smPayload)}));
+      if (!push.data) throw new Error('ShipMozo non-JSON: '+(push.raw||''));
+      const smOrderId = push.data?.order_id || push.data?.data?.order_id;
+      if (!smOrderId && !push.ok) throw new Error(push.data?.message || JSON.stringify(push.data));
+      const assign = await safeJson(fetch('https://shipping-api.com/app/api/v1/auto-assign-order',{method:'POST',headers:smHeaders,body:JSON.stringify({order_id:smOrderId})}));
+      const awbNum = assign.data?.awb_number || assign.data?.data?.awb_number || push.data?.awb_number;
+      const courierName = assign.data?.courier_company || assign.data?.data?.courier_company;
+      if (awbNum) return { awb: awbNum, courier: courierName || 'shipmozo' };
+      throw new Error(`ShipMozo return order pushed (ID:${smOrderId}) but AWB not yet assigned.`);
+    }
+
     const smPayload = {
       order_id:                   orderId,
       order_date:                 new Date().toISOString().slice(0,10),
@@ -29125,14 +29177,14 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       length: String(length), width: String(breadth), height: String(height),
       ...(warehouseId || creds.warehouse_id ? { warehouse_id: warehouseId || creds.warehouse_id } : {}),
     };
-    const safeJson = async (p) => { const r = await p; const t = await r.text(); try { return {ok:r.ok,data:JSON.parse(t)}; } catch { return {ok:false,data:null,raw:t.slice(0,400)}; } };
     const push = await safeJson(fetch('https://shipping-api.com/app/api/v1/push-order',{method:'POST',headers:smHeaders,body:JSON.stringify(smPayload)}));
     if (!push.data) throw new Error('ShipMozo non-JSON: '+(push.raw||''));
     const smOrderId = push.data?.order_id || push.data?.data?.order_id;
     if (!smOrderId && !push.ok) throw new Error(push.data?.message || JSON.stringify(push.data));
     const assign = await safeJson(fetch('https://shipping-api.com/app/api/v1/auto-assign-order',{method:'POST',headers:smHeaders,body:JSON.stringify({order_id:smOrderId})}));
     const awbNum = assign.data?.awb_number || assign.data?.data?.awb_number || push.data?.awb_number;
-    if (awbNum) return { awb: awbNum, courier: 'shipmozo' };
+    const courierName = assign.data?.courier_company || assign.data?.data?.courier_company;
+    if (awbNum) return { awb: awbNum, courier: courierName || 'shipmozo' };
     throw new Error(`ShipMozo order pushed (ID:${smOrderId}) but AWB not yet assigned.`);
   }
   throw new Error('Unknown partner: ' + partner);
