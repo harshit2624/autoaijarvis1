@@ -13580,11 +13580,17 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
         consignee_pin_code:         addr.zip      || "",
         consignee_city:             addr.city     || "",
         consignee_state:            addr.province || "",
-        // ShipMozo's API only takes one free-text field for the whole
-        // manifest line — no structured per-item array like Shiprocket's
-        // order_items[] — so size and quantity have to be folded into the
-        // string itself instead of silently dropped (it was title-only).
-        product_detail:             items.map(li => `${shipmentItemDesc(li)}${li.quantity > 1 ? ` x${li.quantity}` : ''}`).join(", ").slice(0, 250),
+        // ShipMozo's push-order API requires product_detail as an ARRAY of
+        // objects ({name, sku_number, quantity, unit_price, ...}), not a
+        // single joined free-text string — sending a string here fails with
+        // "Product detail should be array of object" and the order never
+        // gets created at all.
+        product_detail:             items.map(li => ({
+          name:        shipmentItemDesc(li),
+          sku_number:  li.sku || li.variant_id ? String(li.sku || li.variant_id).slice(0, 40) : (li.title || '').slice(0, 40),
+          quantity:    li.quantity || 1,
+          unit_price:  parseFloat(li.price || 0) || 1,
+        })),
         payment_type:               cod ? "COD" : "PREPAID",
         cod_amount:                 cod ? String(codAmt) : "0",
         weight:                     String(weightGrams),
@@ -14200,10 +14206,15 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
         consignee_pin_code:         addr.zip      || "",
         consignee_city:             addr.city     || "",
         consignee_state:            addr.province || "",
-        // Same as the vendor-side ShipMozo path — only a free-text field
-        // available, so size/qty need to be folded into the string instead
-        // of dropped (it was title-only before).
-        product_detail:             selected.map(it => `${shipmentItemDesc(it)}${it.quantity > 1 ? ` x${it.quantity}` : ''}`).join(", ").slice(0, 250),
+        // Same as the vendor-side ShipMozo path — product_detail must be an
+        // array of objects, not a joined free-text string (see vendor-side
+        // create-shipment for the full explanation).
+        product_detail:             selected.map(it => ({
+          name:        shipmentItemDesc(it),
+          sku_number:  it.sku || it.variant_id ? String(it.sku || it.variant_id).slice(0, 40) : (it.title || '').slice(0, 40),
+          quantity:    it.quantity || 1,
+          unit_price:  parseFloat(it.price || 0) || 1,
+        })),
         payment_type:               cod ? "COD" : "PREPAID",
         cod_amount:                 cod ? String(codAmt) : "0",
         weight:                     String(weightGrams),
@@ -29170,7 +29181,7 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       consignee_pin_code:         String(delivery.zip||''),
       consignee_city:             delivery.city  || '',
       consignee_state:            delivery.state || '',
-      product_detail:             desc,
+      product_detail:             (rr.items||[]).map(it => ({ name: shipmentItemDesc(it), sku_number: it.line_item_id || (it.title||'').slice(0,40), quantity: it.qty || 1, unit_price: parseFloat(it.price||0) || 1 })),
       payment_type:               'PREPAID',
       cod_amount:                 '0',
       weight:                     String(Math.round(parseFloat(weight)*1000)),
