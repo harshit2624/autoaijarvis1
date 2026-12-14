@@ -7094,7 +7094,7 @@ app.post("/vendor/orders/bulk-ship-csv", vendorAuth, async (req, res) => {
           addr?.name || '', o.email || '', (addr?.phone || o.phone || '').replace(/\D/g,'').slice(-10), '',
           addr?.address1 || '', addr?.address2 || '', addr?.zip || '',
           '', '', '', '', '', '', '',
-          li.title || '', li.sku || '', li.quantity || 1, parseFloat(li.price || 0).toFixed(2),
+          li.variant_title && li.variant_title !== 'Default Title' ? `${li.title || ''} - ${li.variant_title}` : (li.title || ''), li.sku || '', li.quantity || 1, parseFloat(li.price || 0).toFixed(2),
           '', itemDiscount > 0 ? itemDiscount.toFixed(2) : '', '',
           30, 27, 5, weight,
           '', '', '',
