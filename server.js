@@ -29004,9 +29004,13 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
   const delivery = isReverse ? vendorAddr   : customerAddr;
 
   // Append a suffix so re-creations after cancellation get a fresh order ID on the courier side
-  // (Delhivery deduplicates by order field and would return the old cancelled AWB otherwise)
-  const rrSuffix = Date.now().toString(36).toUpperCase().slice(-4);
-  const orderId  = `${rr.request_id}-${direction.toUpperCase()[0]}-${rrSuffix}`;
+  // (Delhivery deduplicates by order field and would return the old cancelled AWB otherwise).
+  // Use the CROSCROW-XXXX order name (matching normal shipments) rather than the
+  // internal RR-xxxxxxxx id, so couriers/panels show the same recognizable reference.
+  // Kept short deliberately: ShipMozo's order_id field caps at 20 chars.
+  const rrSuffix  = Date.now().toString(36).toUpperCase().slice(-3);
+  const orderNum  = (rr.order_name || rr.shopify_order_id || rr.request_id || '').toString().replace(/^#/, '');
+  const orderId   = `CROSCROW-${orderNum}-${direction.toUpperCase()[0]}${rrSuffix}`;
   const desc     = (rr.items||[]).map(shipmentItemDesc).join(', ').slice(0,250) || 'Return/Exchange items';
   const itemVal  = (rr.items||[]).reduce((s,it)=>s+parseFloat(it.price||0)*it.qty,0);
 
