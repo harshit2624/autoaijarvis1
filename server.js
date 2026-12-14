@@ -1206,19 +1206,50 @@ async function enrichDelaysWithProductBreakdown(delays) {
   });
 }
 
+// How many orders under each declaration have actually moved vs are still
+// sitting exactly where they were when the delay was declared — the "did
+// this actually get fixed" question that the order/product counts alone
+// don't answer. Dispatched/out/delivered/RTO'd all count as fulfilled
+// (the vendor got it moving, whatever happened after); still-confirmed,
+// partial, ready or stuck means it genuinely hasn't progressed.
+const DELAY_PROGRESS_FULFILLED_STAGES = new Set(['transit', 'ofd', 'delivered', 'rto']);
+const DELAY_PROGRESS_EXCLUDED_STAGES = new Set(['cancelled', 'misc', 'returned']);
+async function enrichDelaysWithProgress(delays) {
+  if (!delays.length) return delays;
+  const allShopifyIds = [...new Set(delays.flatMap(d => d.order_ids || []))];
+  const stages = await mdb.collection('order_vendor_stage').find(
+    { shopify_id: { $in: allShopifyIds } },
+    { projection: { shopify_id: 1, vendor_name: 1, stage: 1, dispatched_at: 1, _id: 0 } }
+  ).toArray();
+  const stageByKey = new Map(stages.map(s => [`${s.shopify_id}::${s.vendor_name}`, s]));
+
+  return delays.map(d => {
+    let fulfilled = 0, pending = 0, excluded = 0;
+    for (const sid of (d.order_ids || [])) {
+      const s = stageByKey.get(`${sid}::${d.vendor_name}`);
+      const stage = s?.stage;
+      if (stage && DELAY_PROGRESS_EXCLUDED_STAGES.has(stage)) excluded++;
+      else if (s?.dispatched_at || (stage && DELAY_PROGRESS_FULFILLED_STAGES.has(stage))) fulfilled++;
+      else pending++;
+    }
+    return { ...d, progress: { fulfilled, pending, excluded, total: (d.order_ids||[]).length } };
+  });
+}
+
 app.get("/admin/delays", requirePermission('orders'), async (req, res) => {
   const raw = await mdb.collection('vendor_delays').find({ resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
-  // Replies and the product breakdown both only need `raw` — run them
-  // concurrently instead of one after the other.
-  const [withReplies, withProducts] = await Promise.all([
+  // Replies, the product breakdown, and progress all only need `raw` — run
+  // them concurrently instead of one after the other.
+  const [withReplies, withProducts, withProgress] = await Promise.all([
     enrichDelaysWithReplies(raw),
     enrichDelaysWithProductBreakdown(raw),
+    enrichDelaysWithProgress(raw),
   ]);
-  // Both ran as a straight .map()/Promise.all over the same `raw` array, so
-  // they're guaranteed to still be in the same order — zip by index instead
-  // of re-deriving a join key (order_ids+created_at), which two legitimately
-  // identical declarations could collide on.
-  const delays = withReplies.map((d, i) => ({ ...d, products: withProducts[i]?.products || [] }));
+  // All three ran as a straight .map()/Promise.all over the same `raw`
+  // array, so they're guaranteed to still be in the same order — zip by
+  // index instead of re-deriving a join key (order_ids+created_at), which
+  // two legitimately identical declarations could collide on.
+  const delays = withReplies.map((d, i) => ({ ...d, products: withProducts[i]?.products || [], progress: withProgress[i]?.progress || null }));
   res.json({ delays, reason_codes: DELAY_REASON_CODES });
 });
 app.get("/vendor/delays", vendorAuth, async (req, res) => {

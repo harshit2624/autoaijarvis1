@@ -7642,7 +7642,7 @@
             : active.map(d => (
               <div key={d.order_ids.join(',')+d.created_at} style={{padding:'14px 18px',borderTop:'1px solid var(--border)'}}>
                 {/* Header line — who/why/when, not the per-product detail */}
-                <div style={{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap',marginBottom:10}}>
+                <div style={{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap',marginBottom:8}}>
                   <span style={{width:7,height:7,borderRadius:999,background:'var(--teal)',flex:'none'}}/>
                   <b style={{fontSize:13.5}}>{d.vendor_name}</b>
                   <span style={{fontSize:12,color:'var(--text-muted)'}}>{d.reason_label}</span>
@@ -7650,6 +7650,29 @@
                     {d.orders_affected_count} order{d.orders_affected_count!==1?'s':''} · ETA {d.eta_date} · by {d.created_by}
                   </span>
                 </div>
+
+                {/* Progress — how many of this declaration's orders have
+                    actually moved vs are still stuck exactly where they
+                    were when the delay was declared. */}
+                {d.progress && d.progress.total > 0 && (() => {
+                  const { fulfilled, pending, excluded, total } = d.progress;
+                  const pctFulfilled = Math.round((fulfilled / total) * 100);
+                  return (
+                    <div style={{marginBottom:12}}>
+                      <div style={{display:'flex',gap:10,alignItems:'center',fontSize:11.5,fontWeight:600,marginBottom:5,flexWrap:'wrap'}}>
+                        <span style={{color:'var(--green)'}}>✓ {fulfilled} fulfilled</span>
+                        <span style={{color: pending>0 ? 'var(--red)' : 'var(--text-muted)'}}>{pending>0?'⏳ ':''}{pending} still pending</span>
+                        {excluded>0 && <span style={{color:'var(--text-muted)'}}>{excluded} cancelled/returned</span>}
+                        <span style={{marginLeft:'auto',color:'var(--text-muted)'}}>{pctFulfilled}%</span>
+                      </div>
+                      <div style={{height:6,borderRadius:999,background:'var(--bg-card2)',overflow:'hidden',display:'flex'}}>
+                        <div style={{width:`${(fulfilled/total)*100}%`,background:'var(--green)'}}/>
+                        <div style={{width:`${(excluded/total)*100}%`,background:'var(--border-hi)'}}/>
+                        <div style={{width:`${(pending/total)*100}%`,background:'var(--red)'}}/>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Product-wise breakdown — a horizontally scrolling row of real
                     product cards (photo, title, variant × order-count chips)
