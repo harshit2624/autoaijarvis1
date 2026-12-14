@@ -13442,7 +13442,7 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
         billing_phone:          addr.phone || "",
         shipping_is_billing:    true,
         order_items: items.map(li => ({
-          name:     li.title,
+          name:     shipmentItemDesc(li), // was title-only — size never showed up on the Shiprocket manifest/label
           sku:      li.sku || li.title.slice(0, 40),
           units:    li.quantity,
           selling_price: parseFloat(li.price || 0),
@@ -13580,7 +13580,11 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
         consignee_pin_code:         addr.zip      || "",
         consignee_city:             addr.city     || "",
         consignee_state:            addr.province || "",
-        product_detail:             items.map(li => li.title).join(", ").slice(0, 250),
+        // ShipMozo's API only takes one free-text field for the whole
+        // manifest line — no structured per-item array like Shiprocket's
+        // order_items[] — so size and quantity have to be folded into the
+        // string itself instead of silently dropped (it was title-only).
+        product_detail:             items.map(li => `${shipmentItemDesc(li)}${li.quantity > 1 ? ` x${li.quantity}` : ''}`).join(", ").slice(0, 250),
         payment_type:               cod ? "COD" : "PREPAID",
         cod_amount:                 cod ? String(codAmt) : "0",
         weight:                     String(weightGrams),
@@ -13613,9 +13617,18 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
 
       const awbNum = assignResult.data?.awb_number || assignResult.data?.data?.awb_number
         || pushResult.data?.awb_number || pushResult.data?.data?.awb_number;
+      // Same problem as Shiprocket below: ShipMozo is also an aggregator with
+      // no single ShipSagar code, so the shipment needs the REAL courier it
+      // actually dispatched through to ever be trackable. Previously this
+      // was never captured at all, so every ShipMozo shipment's courier got
+      // stored as the literal string "shipmozo" — which maps to no ShipSagar
+      // code, meaning zero tracking updates, ever, for any ShipMozo AWB.
+      const smCourierName = assignResult.data?.courier_name || assignResult.data?.data?.courier_name
+        || assignResult.data?.carrier_name || assignResult.data?.data?.carrier_name
+        || pushResult.data?.courier_name || pushResult.data?.data?.courier_name || '';
 
       if (awbNum) {
-        result = { success: true, awb: awbNum };
+        result = { success: true, awb: awbNum, courierName: smCourierName };
       } else {
         const smMsg = assignResult.data?.message || pushResult.data?.message || "";
         return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but AWB not yet assigned. ${smMsg}. Check ShipMozo panel.` });
@@ -13624,12 +13637,13 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
 
     // Save AWB to this vendor's order_vendor_stage only — never to order_meta.awb
     if (result?.awb) {
-      // Shiprocket is an aggregator, not a trackable courier itself — ShipSagar
-      // has no "SHIPROCKET" code (toShipSagarCourierCode returns '' for it),
-      // so pushing courier:'shiprocket' silently makes the shipment untrackable
-      // forever. Use the REAL courier Shiprocket assigned (e.g. "Delhivery
+      // Shiprocket and ShipMozo are both aggregators, not trackable couriers
+      // themselves — ShipSagar has no "SHIPROCKET"/"SHIPMOZO" code
+      // (toShipSagarCourierCode returns '' for both), so pushing courier as
+      // the literal partner name silently makes the shipment untrackable
+      // forever. Use the REAL courier each one assigned (e.g. "Delhivery
       // Surface", "Ekart") instead, captured from the AWB-assign step above.
-      const realCourier = (partner === 'shiprocket' && result.courierName) ? result.courierName : partner;
+      const realCourier = (['shiprocket', 'shipmozo'].includes(partner) && result.courierName) ? result.courierName : partner;
       await OVS.upsert(sid, req.vendor, { awb: result.awb, courier: realCourier, stage: 'ready', updated_at: new Date().toISOString() });
       if (partner === 'delhivery') {
         schedulePickupIfNeeded(creds, creds.pickup_location || 'Primary').catch(() => {});
@@ -13689,7 +13703,7 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
         }
 
         if (line_items_by_fulfillment_order.length) {
-          const courierName = partner === 'shiprocket' ? (result.courierName ? `Shiprocket (${result.courierName})` : 'Shiprocket') : partner === 'shipmozo' ? 'ShipMozo' : 'Delhivery';
+          const courierName = partner === 'shiprocket' ? (result.courierName ? `Shiprocket (${result.courierName})` : 'Shiprocket') : partner === 'shipmozo' ? (result.courierName ? `ShipMozo (${result.courierName})` : 'ShipMozo') : 'Delhivery';
           const trackUrl = partner === 'delhivery'
             ? `https://www.delhivery.com/track/package/${result.awb}`
             : partner === 'shipmozo'
@@ -14126,7 +14140,7 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
         billing_phone:          addr.phone || "",
         shipping_is_billing:    true,
         order_items: selected.map(it => ({
-          name:     it.title,
+          name:     shipmentItemDesc(it), // was title-only — size never showed up on the Shiprocket manifest/label
           sku:      it.sku || it.title.slice(0, 40),
           units:    it.quantity,
           selling_price: it.price,
@@ -14183,7 +14197,10 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
         consignee_pin_code:         addr.zip      || "",
         consignee_city:             addr.city     || "",
         consignee_state:            addr.province || "",
-        product_detail:             selected.map(it => it.title).join(", ").slice(0, 250),
+        // Same as the vendor-side ShipMozo path — only a free-text field
+        // available, so size/qty need to be folded into the string instead
+        // of dropped (it was title-only before).
+        product_detail:             selected.map(it => `${shipmentItemDesc(it)}${it.quantity > 1 ? ` x${it.quantity}` : ''}`).join(", ").slice(0, 250),
         payment_type:               cod ? "COD" : "PREPAID",
         cod_amount:                 cod ? String(codAmt) : "0",
         weight:                     String(weightGrams),
@@ -14206,9 +14223,15 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
       }));
       const awbNum = assignResult.data?.awb_number || assignResult.data?.data?.awb_number
         || pushResult.data?.awb_number || pushResult.data?.data?.awb_number;
+      // See vendor-side create-shipment for the full explanation — ShipMozo
+      // is also an aggregator with no single ShipSagar code, so without the
+      // real assigned courier here every ShipMozo shipment was untrackable.
+      const smCourierName = assignResult.data?.courier_name || assignResult.data?.data?.courier_name
+        || assignResult.data?.carrier_name || assignResult.data?.data?.carrier_name
+        || pushResult.data?.courier_name || pushResult.data?.data?.courier_name || '';
 
       if (awbNum) {
-        result = { success: true, awb: awbNum };
+        result = { success: true, awb: awbNum, courierName: smCourierName };
       } else {
         const smMsg = assignResult.data?.message || pushResult.data?.message || "";
         return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but AWB not yet assigned. ${smMsg}. Check ShipMozo panel.` });
@@ -14217,11 +14240,12 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
       return res.status(400).json({ error: `Unsupported partner: ${partner}` });
     }
 
-    // Shiprocket is an aggregator, not a trackable courier itself (ShipSagar has
-    // no "SHIPROCKET" code — toShipSagarCourierCode returns '' for it), so
-    // pushing courier:'shiprocket' silently makes the shipment untrackable
-    // forever. Use the real courier Shiprocket assigned instead.
-    const realCourier = (partner === 'shiprocket' && result.courierName) ? result.courierName : partner;
+    // Shiprocket and ShipMozo are both aggregators, not trackable couriers
+    // themselves (ShipSagar has no "SHIPROCKET"/"SHIPMOZO" code —
+    // toShipSagarCourierCode returns '' for both), so pushing courier as the
+    // literal partner name silently makes the shipment untrackable forever.
+    // Use the real courier each one assigned instead.
+    const realCourier = (['shiprocket', 'shipmozo'].includes(partner) && result.courierName) ? result.courierName : partner;
     if (partner === 'delhivery') {
       schedulePickupIfNeeded(creds, warehouseName).catch(() => {});
       const labelVendor = selected.find(s => s.vendor)?.vendor;
@@ -14249,7 +14273,7 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
 
     let fulfillmentId = null;
     if (line_items_by_fulfillment_order.length) {
-      const courierName = partner === 'shiprocket' ? (result.courierName ? `Shiprocket (${result.courierName})` : 'Shiprocket') : partner === 'shipmozo' ? 'ShipMozo' : 'Delhivery';
+      const courierName = partner === 'shiprocket' ? (result.courierName ? `Shiprocket (${result.courierName})` : 'Shiprocket') : partner === 'shipmozo' ? (result.courierName ? `ShipMozo (${result.courierName})` : 'ShipMozo') : 'Delhivery';
       const trackUrl = partner === 'delhivery'
         ? `https://www.delhivery.com/track/package/${result.awb}`
         : partner === 'shipmozo'
