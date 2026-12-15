@@ -6057,6 +6057,7 @@
     const [selected, setSelected] = useState(new Set());
     const [msg,      setMsg]      = useState(null);
     const [downloading, setDownloading] = useState(false);
+    const [tableTab, setTableTab] = useState('all'); // 'all' | 'express'
 
     // Bulk create-via-courier: a priority list of actual CARRIERS (Delhivery,
     // Bluedart, Ekart...) checked across every connected account at once —
@@ -6094,6 +6095,15 @@
     const [priorityChain,  setPriorityChain]  = useState([]); // [{courier_name, orderIds:[], items:[{shopify_id,partner,courier_id,courier_name,rate}]}]
     const [remainingIds,   setRemainingIds]   = useState(new Set());
     const [coverageAutoAssign, setCoverageAutoAssign] = useState(true);
+    // Express/Super Express orders must only ever get an air-capable
+    // courier — on by default, with an explicit bypass for whichever run
+    // genuinely needs it (e.g. no air option left at all for a stranded order).
+    const [enforceAirForExpress, setEnforceAirForExpress] = useState(true);
+    const airOnlyIds = React.useMemo(() => {
+      if (!enforceAirForExpress || !orders) return [];
+      const expressSet = new Set(orders.filter(o=>o.isExpress).map(o=>o.shopifyId));
+      return [...selected].filter(id => expressSet.has(id));
+    }, [enforceAirForExpress, orders, selected]);
 
     const checkCoverage = async () => {
       if (!selected.size) { setMsg({type:'error', text:'Select at least one order first.'}); return; }
@@ -6103,7 +6113,7 @@
         const r = await fetch(`${API}/vendor/orders/bulk-ship/coverage`, {
           method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
           body: JSON.stringify({
-            shopify_ids: [...selected],
+            shopify_ids: [...selected], air_only_ids: airOnlyIds,
             weight: parseFloat(bulkWeight)||0.5, length: parseFloat(bulkLength)||15,
             breadth: parseFloat(bulkBreadth)||12, height: parseFloat(bulkHeight)||8,
           }),
@@ -6211,6 +6221,7 @@
           setBulkLength(String(p.length ?? '15'));
           setBulkBreadth(String(p.breadth ?? '12'));
           setBulkHeight(String(p.height ?? '8'));
+          setEnforceAirForExpress(p.enforce_air_for_express !== false);
         }).catch(() => {});
     };
     useEffect(load, [token]);
@@ -6262,6 +6273,7 @@
             courier_priority: courierPriority, allow_auto_assign: allowAutoAssign,
             weight: parseFloat(bulkWeight)||0.5, length: parseFloat(bulkLength)||15,
             breadth: parseFloat(bulkBreadth)||12, height: parseFloat(bulkHeight)||8,
+            enforce_air_for_express: enforceAirForExpress,
           }),
         });
         setPrefsSavedAt(Date.now());
@@ -6277,7 +6289,7 @@
         const r = await fetch(`${API}/vendor/orders/bulk-ship/preview`, {
           method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
           body: JSON.stringify({
-            shopify_ids: [...selected], courier_priority: courierPriority,
+            shopify_ids: [...selected], courier_priority: courierPriority, air_only_ids: airOnlyIds,
             weight: parseFloat(bulkWeight)||0.5, length: parseFloat(bulkLength)||15,
             breadth: parseFloat(bulkBreadth)||12, height: parseFloat(bulkHeight)||8,
             allow_auto_assign: allowAutoAssign,
@@ -6480,6 +6492,18 @@
                 <span key={p} style={{fontWeight:700,color:'var(--text)',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:999,padding:'2px 9px'}}>{PARTNER_LABEL[p]||p}</span>
               ))}
             </div>
+
+            {/* Express/Super Express orders must only get an air-capable
+                courier — on by default; the checkbox is the explicit bypass
+                for whichever run genuinely needs to skip it. */}
+            <label style={{display:'flex',alignItems:'center',gap:8,fontSize:12,cursor:'pointer',marginBottom:16,padding:'10px 12px',borderRadius:8,background:enforceAirForExpress?'rgba(249,115,22,0.06)':'var(--bg-card2)',border:`1px solid ${enforceAirForExpress?'rgba(249,115,22,0.3)':'var(--border)'}`}}>
+              <input type="checkbox" checked={enforceAirForExpress} onChange={e=>setEnforceAirForExpress(e.target.checked)} style={{accentColor:'var(--orange)',width:14,height:14,flexShrink:0}}/>
+              <span>
+                <b style={{color:enforceAirForExpress?'var(--orange)':'var(--text)'}}>🛫 Air-only for Express orders</b>
+                <span style={{color:'var(--text-muted)'}}> — orders where the customer paid for Express/Super Express shipping only ever get matched to an air-capable courier (never surface). Uncheck to bypass for this run.</span>
+                {airOnlyIds.length>0 && <span style={{color:'var(--orange)',fontWeight:700}}> · {airOnlyIds.length} of your selected orders are Express</span>}
+              </span>
+            </label>
 
             {/* Mode toggle — availability-first (new, default) builds the
                 priority chain FROM real coverage numbers instead of asking
@@ -6829,25 +6853,45 @@
 
         {!orders.length ? (
           <div className="card" style={{padding:30,textAlign:'center',color:'var(--text-muted)'}}>No pending orders to ship 🎉</div>
-        ) : (
+        ) : (() => {
+          const expressCount = orders.filter(o=>o.isExpress).length;
+          const tableOrders = tableTab==='express' ? orders.filter(o=>o.isExpress) : orders;
+          return (
+          <div>
+            {/* All Orders / Express Only — Express orders (customer paid for
+                Express/Super Express shipping) need an air-capable courier,
+                never a surface one, so they're worth isolating at a glance. */}
+            {expressCount>0 && (
+              <div style={{display:'flex',gap:6,marginBottom:10,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:9,padding:4,width:'fit-content'}}>
+                {[{id:'all',label:`All Orders (${orders.length})`},{id:'express',label:`🛫 Express Only (${expressCount})`}].map(t=>(
+                  <button key={t.id} onClick={()=>setTableTab(t.id)} style={{padding:'7px 14px',borderRadius:6,border:'none',cursor:'pointer',fontSize:12,fontWeight:700,fontFamily:'var(--font-family)',background:tableTab===t.id?'var(--teal)':'transparent',color:tableTab===t.id?'#fff':'var(--text-muted)'}}>
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            )}
           <div className="card" style={{overflowX:'auto'}}>
             <table style={{width:'100%',borderCollapse:'collapse',fontSize:12}}>
               <thead>
                 <tr style={{borderBottom:'1px solid var(--border)'}}>
                   <th style={{padding:'10px 12px',textAlign:'left'}}>
-                    <input type="checkbox" checked={orders.length>0 && selected.size===orders.length} onChange={toggleAll}/>
+                    <input type="checkbox" checked={tableOrders.length>0 && tableOrders.every(o=>selected.has(o.shopifyId))} onChange={()=>{
+                      const ids = tableOrders.map(o=>o.shopifyId);
+                      setSelected(prev => ids.every(id=>prev.has(id)) ? new Set([...prev].filter(id=>!ids.includes(id))) : new Set([...prev, ...ids]));
+                    }}/>
                   </th>
                   <th style={{padding:'10px 12px',textAlign:'left'}}>Order</th>
                   <th style={{padding:'10px 12px',textAlign:'left'}}>Item</th>
                   <th style={{padding:'10px 12px',textAlign:'left'}}>Size</th>
                   <th style={{padding:'10px 12px',textAlign:'left'}}>Customer</th>
                   <th style={{padding:'10px 12px',textAlign:'left'}}>City</th>
+                  <th style={{padding:'10px 12px',textAlign:'left'}}>Shipping Mode</th>
                   <th style={{padding:'10px 12px',textAlign:'left'}}>Payment</th>
                   <th style={{padding:'10px 12px',textAlign:'right'}}>Remaining COD</th>
                 </tr>
               </thead>
               <tbody>
-                {orders.map(o => (
+                {tableOrders.map(o => (
                   <tr key={o.shopifyId} style={{borderBottom:'1px solid var(--border)',cursor:'pointer'}} onClick={()=>toggle(o.shopifyId)}>
                     <td style={{padding:'10px 12px'}} onClick={e=>e.stopPropagation()}>
                       <input type="checkbox" checked={selected.has(o.shopifyId)} onChange={()=>toggle(o.shopifyId)}/>
@@ -6868,6 +6912,11 @@
                     </td>
                     <td style={{padding:'10px 12px'}}>{o.customer}</td>
                     <td style={{padding:'10px 12px'}}>{o.shippingAddress?.city || '—'}</td>
+                    <td style={{padding:'10px 12px'}}>
+                      <span style={{fontSize:10.5,fontWeight:700,padding:'2px 8px',borderRadius:999,background:o.isExpress?'rgba(249,115,22,0.12)':'var(--bg-card2)',color:o.isExpress?'var(--orange)':'var(--text-muted)',border:`1px solid ${o.isExpress?'rgba(249,115,22,0.4)':'var(--border)'}`}}>
+                        {o.isExpress?'🛫 ':''}{o.shippingMode}
+                      </span>
+                    </td>
                     <td style={{padding:'10px 12px',textTransform:'capitalize'}}>{o.paymentType}</td>
                     <td style={{padding:'10px 12px',textAlign:'right',fontWeight:600,color:o.paymentType==='prepaid'?'var(--text-muted)':'var(--teal)'}}>
                       {o.paymentType==='prepaid' ? '—' : fmtCur(o.remainingCOD)}
@@ -6877,7 +6926,9 @@
               </tbody>
             </table>
           </div>
-        )}
+          </div>
+          );
+        })()}
       </div>
     );
   }

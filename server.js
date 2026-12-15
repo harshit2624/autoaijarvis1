@@ -7111,6 +7111,12 @@ app.get("/vendor/orders/pending-shipment", vendorAuth, async (req, res) => {
       const meta = metaMap[String(o.id)] || {};
       const fin = computeVendorOrderFinance(o, vName, meta);
       const addr = o.shipping_address || o.billing_address;
+      // Customer's own checkout shipping choice — "COD Charges" is a
+      // separate surcharge line, never the actual mode, so skip it when
+      // picking which shipping_line reflects what they selected.
+      const modeLine = (o.shipping_lines || []).find(l => !/^cod\b/i.test(l.title || ''));
+      const shippingMode = modeLine?.title || 'Standard';
+      const isExpress = /express/i.test(shippingMode);
       return {
         id: o.name,
         shopifyId: String(o.id),
@@ -7119,6 +7125,7 @@ app.get("/vendor/orders/pending-shipment", vendorAuth, async (req, res) => {
         date: (o.created_at ?? "").split("T")[0],
         paymentType: fin.payType,
         remainingCOD: fin.remainingCOD,
+        shippingMode, isExpress,
         items: fin.myItems.filter(li => li.fulfillment_status !== 'fulfilled').map(li => ({
           id: li.id,
           title: li.title,
@@ -7378,11 +7385,32 @@ async function gatherOrderOptions(req, shopify_ids, { weight, length, breadth, h
 // frontend builds the priority chain interactively (assign a courier, see
 // what's left, re-rank only the remaining orders) with zero further API
 // calls, since it already has everything needed client-side.
+// An order the customer paid Express shipping for must only ever be booked
+// on an air-capable courier — surface/standard options are a real breach of
+// that commitment, not just a slower pick. ShipMozo's own naming already
+// marks this ("Delhivery Air", "BlueDart Air-Prime") so a simple name check
+// is reliable; Delhivery's direct-account mode field does the same job.
+function isAirCourierOption(o) {
+  return /\bair\b/i.test(o.courier_name || '') || o.mode === 'Express';
+}
+
+// Restricts options for whichever orders the caller flagged as Express —
+// enforced server-side so neither the coverage builder nor the classic
+// priority-list flow can accidentally book a surface courier for one,
+// unless the vendor has explicitly switched enforcement off for this run.
+function applyAirOnlyEnforcement(perOrder, airOnlyIds) {
+  if (!airOnlyIds || !airOnlyIds.size) return perOrder;
+  return perOrder.map(({ sid, options }) =>
+    airOnlyIds.has(sid) ? { sid, options: options.filter(isAirCourierOption) } : { sid, options }
+  );
+}
+
 app.post("/vendor/orders/bulk-ship/coverage", vendorAuth, async (req, res) => {
   try {
-    const { shopify_ids, weight = 0.5, length = 15, breadth = 12, height = 8 } = req.body || {};
+    const { shopify_ids, weight = 0.5, length = 15, breadth = 12, height = 8, air_only_ids } = req.body || {};
     if (!Array.isArray(shopify_ids) || !shopify_ids.length) return res.status(400).json({ error: "shopify_ids required" });
-    const perOrder = await gatherOrderOptions(req, shopify_ids, { weight, length, breadth, height });
+    let perOrder = await gatherOrderOptions(req, shopify_ids, { weight, length, breadth, height });
+    perOrder = applyAirOnlyEnforcement(perOrder, new Set((air_only_ids || []).map(String)));
     const options = Object.fromEntries(perOrder.map(({ sid, options }) => [sid, options]));
     res.json({ options });
   } catch (err) {
@@ -7393,12 +7421,13 @@ app.post("/vendor/orders/bulk-ship/coverage", vendorAuth, async (req, res) => {
 
 app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
   try {
-    const { shopify_ids, courier_priority, weight = 0.5, length = 15, breadth = 12, height = 8, allow_auto_assign = true } = req.body || {};
+    const { shopify_ids, courier_priority, weight = 0.5, length = 15, breadth = 12, height = 8, allow_auto_assign = true, air_only_ids } = req.body || {};
     if (!Array.isArray(shopify_ids) || !shopify_ids.length) return res.status(400).json({ error: "shopify_ids required" });
     const priorityList = (Array.isArray(courier_priority) ? courier_priority : []).filter(Boolean);
     if (!priorityList.length && !allow_auto_assign) return res.status(400).json({ error: "Add at least one priority courier, or turn on auto-assign." });
 
-    const perOrder = await gatherOrderOptions(req, shopify_ids, { weight, length, breadth, height });
+    let perOrder = await gatherOrderOptions(req, shopify_ids, { weight, length, breadth, height });
+    perOrder = applyAirOnlyEnforcement(perOrder, new Set((air_only_ids || []).map(String)));
 
     const assignments = [];
     const unresolved = [];
@@ -13470,12 +13499,17 @@ app.get("/vendor/bulk-ship/preferences", vendorAuth, async (req, res) => {
 });
 
 app.put("/vendor/bulk-ship/preferences", vendorAuth, async (req, res) => {
-  const { courier_priority, allow_auto_assign, weight, length, breadth, height } = req.body || {};
+  const { courier_priority, allow_auto_assign, weight, length, breadth, height, enforce_air_for_express } = req.body || {};
   const prefs = {
     courier_priority: Array.isArray(courier_priority) ? courier_priority.slice(0, 10).map(String) : [],
     allow_auto_assign: allow_auto_assign !== false,
     weight: parseFloat(weight) || 0.5, length: parseFloat(length) || 15,
     breadth: parseFloat(breadth) || 12, height: parseFloat(height) || 8,
+    // Default ON — an Express order silently slipping onto a surface
+    // courier is a real breach of what the customer paid for, not just a
+    // minor inefficiency. Vendor can switch it off per-run when they
+    // deliberately want to bypass (e.g. no air option left at all).
+    enforce_air_for_express: enforce_air_for_express !== false,
   };
   await mdb.collection('vendor_profiles').updateOne(
     { vendor_name: req.vendor },
