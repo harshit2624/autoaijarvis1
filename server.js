@@ -6983,6 +6983,13 @@ app.get("/vendor/orders", vendorAuth, async (req, res) => {
         const myFulfillment = (o.fulfillments || []).find(f =>
           (f.line_items || []).some(fli => myLineItemIds.has(fli.id))
         );
+        // Customer's own checkout shipping choice — Shopify's real
+        // shipping_lines title, not a tag. "COD Charges" is a separate
+        // surcharge line, never the actual mode, so skip it when picking
+        // which shipping_line reflects what they selected.
+        const modeLine = (o.shipping_lines || []).find(l => !/^cod\b/i.test(l.title || ''));
+        const shippingMode = modeLine?.title || 'Standard';
+        const isExpress = /express/i.test(shippingMode);
 
         return {
           id:           o.name,
@@ -6997,6 +7004,7 @@ app.get("/vendor/orders", vendorAuth, async (req, res) => {
           financial:    o.financial_status ?? "—",
           tags:         o.tags ?? "",
           currency:     o.currency ?? "INR",
+          shippingMode, isExpress,
           myRevenueMRP: parseFloat(myRevenue.toFixed(2)),
           myDiscount:   parseFloat(myDiscount.toFixed(2)),
           myRevenue:    myRevenueAfterDiscount,

@@ -2523,7 +2523,7 @@
                             const color = ds==='delivered'?'#10b981':ds==='in_transit'||ds==='out_for_delivery'?'#06b6d4':ds==='failure'?'#ef4444':ds==='attempted_delivery'?'#f59e0b':'#6366f1';
                             return <span style={{fontSize:10,fontWeight:600,padding:'2px 7px',borderRadius:4,background:`${color}18`,color,border:`1px solid ${color}33`,whiteSpace:'nowrap'}}>{label}</span>;
                           })()}</td>
-                          <td><PayBadge type={o.paymentType}/></td>
+                          <td><div style={{display:'flex',alignItems:'center',gap:4,flexWrap:'wrap'}}><PayBadge type={o.paymentType}/>{o.isExpress && <span title={o.shippingMode} style={{fontSize:9,fontWeight:700,padding:'2px 6px',borderRadius:99,background:'rgba(249,115,22,0.12)',color:'var(--orange)',border:'1px solid rgba(249,115,22,0.4)',whiteSpace:'nowrap'}}>🛫 Express</span>}</div></td>
                           <td className="td-amt">{fmtCur(o.myRevenueMRP||o.myRevenue,o.currency)}</td>
                           <td style={{color:'var(--blue)',fontSize:11}}>{o.shippingCharge>0?fmtCur(o.shippingCharge,o.currency):'—'}</td>
                           <td style={{color:'var(--green)',fontSize:11}}>{o.advancePaid>0?`−${fmtCur(o.advancePaid,o.currency)}`:'—'}</td>
