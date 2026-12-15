@@ -1270,7 +1270,16 @@ app.get("/admin/delays", requirePermission('orders'), async (req, res) => {
 });
 app.get("/vendor/delays", vendorAuth, async (req, res) => {
   const raw = await mdb.collection('vendor_delays').find({ vendor_name: req.vendor, resolved_at: null }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
-  const delays = await enrichDelaysWithReplies(raw);
+  // Same product-card + progress-bar breakdown as /admin/delays — vendor was
+  // previously only getting enrichDelaysWithReplies, so the UI had nothing
+  // but the raw flat `product_summary` string to render (an unreadable
+  // run-on paragraph for anything covering more than a couple of products).
+  const [withReplies, withProducts, withProgress] = await Promise.all([
+    enrichDelaysWithReplies(raw),
+    enrichDelaysWithProductBreakdown(raw),
+    enrichDelaysWithProgress(raw),
+  ]);
+  const delays = withReplies.map((d, i) => ({ ...d, products: withProducts[i]?.products || [], progress: withProgress[i]?.progress || null }));
   res.json({ delays, reason_codes: DELAY_REASON_CODES });
 });
 
