@@ -1585,13 +1585,38 @@ function calcProductCommission(rule, sellingPrice, qty, paymentType, prepaidDisc
     const vendorCostTotal  = (rule.vendor_cost || 0) * (qty || 1);
     const grossMargin      = totalPrice - vendorCostTotal;
     const commissionOnCost = vendorCostTotal * ((rule.margin_pct || 0) / 100);
-    const commOnMargin     = parseFloat((grossMargin + commissionOnCost).toFixed(2));
-    if (rule.margin_gst_inclusive) {
-      gst        += parseFloat((commOnMargin * 18 / 118).toFixed(2));
-      commission += parseFloat((commOnMargin * 100 / 118).toFixed(2));
+
+    // margin_split_gst: the gross margin and the cost-based commission get
+    // DIFFERENT GST treatment instead of one flag applying to their sum.
+    // The gross margin is always GST-inclusive — the vendor is deducted
+    // exactly that ₹ amount, never margin+18% on top (e.g. a tight ₹126
+    // margin stays a ₹126 deduction, not ₹148.68). The cost-based
+    // commission follows margin_gst_inclusive as normal (exclusive/added-
+    // on-top is the common case — "2849 × 25% + 18%"). Requested for
+    // THEFITCHECK's NOIR jacket rule, 2026-12-15, where vendor_cost sits
+    // close enough to selling price that the bundled treatment was
+    // effectively taxing the thin margin portion as if it were commission.
+    if (rule.margin_split_gst) {
+      const marginGst   = parseFloat((grossMargin * 18 / 118).toFixed(2));
+      const marginComm  = parseFloat((grossMargin * 100 / 118).toFixed(2));
+      commission += marginComm;
+      gst        += marginGst;
+      if (rule.margin_gst_inclusive) {
+        gst        += parseFloat((commissionOnCost * 18 / 118).toFixed(2));
+        commission += parseFloat((commissionOnCost * 100 / 118).toFixed(2));
+      } else {
+        commission += parseFloat(commissionOnCost.toFixed(2));
+        gst        += parseFloat((commissionOnCost * GST_RATE).toFixed(2));
+      }
     } else {
-      commission += commOnMargin;
-      gst        += parseFloat((commOnMargin * GST_RATE).toFixed(2));
+      const commOnMargin = parseFloat((grossMargin + commissionOnCost).toFixed(2));
+      if (rule.margin_gst_inclusive) {
+        gst        += parseFloat((commOnMargin * 18 / 118).toFixed(2));
+        commission += parseFloat((commOnMargin * 100 / 118).toFixed(2));
+      } else {
+        commission += commOnMargin;
+        gst        += parseFloat((commOnMargin * GST_RATE).toFixed(2));
+      }
     }
   }
 
@@ -14911,7 +14936,7 @@ app.get("/admin/commission-rules", adminAuth, async (req, res) => {
 
 app.post("/admin/commission-rules", adminAuth, async (req, res) => {
   try {
-    const { vendor_name, product_id, sku, title, image, mode, flat_amount, flat_gst_inclusive, vendor_cost, margin_pct, margin_gst_inclusive } = req.body || {};
+    const { vendor_name, product_id, sku, title, image, mode, flat_amount, flat_gst_inclusive, vendor_cost, margin_pct, margin_gst_inclusive, margin_split_gst } = req.body || {};
     if (!vendor_name) return res.status(400).json({ error: "vendor_name required" });
     if (!['flat','margin','mixed'].includes(mode)) return res.status(400).json({ error: "mode must be flat, margin, or mixed" });
     const id = await nextId('product_commission_rules');
@@ -14923,6 +14948,7 @@ app.post("/admin/commission-rules", adminAuth, async (req, res) => {
       vendor_cost: parseFloat(vendor_cost || 0),
       margin_pct: parseFloat(margin_pct || 0),
       margin_gst_inclusive: !!margin_gst_inclusive,
+      margin_split_gst: !!margin_split_gst,
       created_at: new Date().toISOString(),
     };
     await mdb.collection('product_commission_rules').insertOne(rule);
@@ -14935,7 +14961,7 @@ app.post("/admin/commission-rules", adminAuth, async (req, res) => {
 
 app.put("/admin/commission-rules/:id", adminAuth, async (req, res) => {
   try {
-    const { mode, flat_amount, flat_gst_inclusive, vendor_cost, margin_pct, margin_gst_inclusive, title, sku, product_id, image, active } = req.body || {};
+    const { mode, flat_amount, flat_gst_inclusive, vendor_cost, margin_pct, margin_gst_inclusive, margin_split_gst, title, sku, product_id, image, active } = req.body || {};
     if (mode && !['flat','margin','mixed'].includes(mode)) return res.status(400).json({ error: "Invalid mode" });
     const upd = {};
     if (mode !== undefined)                upd.mode = mode;
@@ -14948,6 +14974,7 @@ app.put("/admin/commission-rules/:id", adminAuth, async (req, res) => {
     if (vendor_cost !== undefined)         upd.vendor_cost = parseFloat(vendor_cost);
     if (margin_pct !== undefined)          upd.margin_pct = parseFloat(margin_pct);
     if (margin_gst_inclusive !== undefined) upd.margin_gst_inclusive = !!margin_gst_inclusive;
+    if (margin_split_gst !== undefined)    upd.margin_split_gst = !!margin_split_gst;
     // Pausing a rule (instead of deleting it) falls back to the generic/
     // default commission calc on the next invoice generation, while keeping
     // the configured numbers on file to re-enable later.
