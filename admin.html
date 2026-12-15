@@ -22668,7 +22668,7 @@
   }
 
   function CommissionRules({ token }) {
-    const EMPTY = { vendor_name:'', product_id:'', sku:'', title:'', image:'', price:0, mode:'flat', flat_amount:'', flat_gst_inclusive:true, vendor_cost:'', margin_pct:'', margin_gst_inclusive:true };
+    const EMPTY = { vendor_name:'', product_id:'', sku:'', title:'', image:'', price:0, mode:'flat', flat_amount:'', flat_gst_inclusive:true, vendor_cost:'', margin_pct:'', margin_gst_inclusive:true, margin_split_gst:false };
     const [rules,      setRules]      = useState([]);
     const [vendors,    setVendors]    = useState([]);
     const [products,   setProducts]   = useState([]);
@@ -22683,7 +22683,7 @@
     // ── Bulk select existing rules ─────────────────────────────────────────
     const [selectedRules, setSelectedRules] = useState(new Set());
     const [bulkMode,      setBulkMode]      = useState(null); // null | 'edit'
-    const [bulkForm,      setBulkForm]      = useState({ mode:'flat', flat_amount:'', flat_gst_inclusive:true, vendor_cost:'', margin_pct:'', margin_gst_inclusive:true });
+    const [bulkForm,      setBulkForm]      = useState({ mode:'flat', flat_amount:'', flat_gst_inclusive:true, vendor_cost:'', margin_pct:'', margin_gst_inclusive:true, margin_split_gst:false });
     const [bulkSaving,    setBulkSaving]    = useState(false);
     const [bulkMsg,       setBulkMsg]       = useState(null);
 
@@ -22795,7 +22795,7 @@
 
     const startEdit = (r) => {
       setEditing(r.id);
-      setForm({ vendor_name:r.vendor_name, product_id:r.product_id||'', sku:r.sku||'', title:r.title||'', image:r.image||'', price:0, mode:r.mode, flat_amount:r.flat_amount||'', flat_gst_inclusive:r.flat_gst_inclusive, vendor_cost:r.vendor_cost||'', margin_pct:r.margin_pct||'', margin_gst_inclusive:r.margin_gst_inclusive });
+      setForm({ vendor_name:r.vendor_name, product_id:r.product_id||'', sku:r.sku||'', title:r.title||'', image:r.image||'', price:0, mode:r.mode, flat_amount:r.flat_amount||'', flat_gst_inclusive:r.flat_gst_inclusive, vendor_cost:r.vendor_cost||'', margin_pct:r.margin_pct||'', margin_gst_inclusive:r.margin_gst_inclusive, margin_split_gst:!!r.margin_split_gst });
       setSelectedProducts(new Set());
       loadProducts(r.vendor_name);
       setMsg(null);
@@ -22840,28 +22840,62 @@
 
     const modeColor = m => m==='flat'?'var(--indigo)':m==='margin'?'var(--teal)':'var(--purple)';
 
-    // Preview calculation using real product price
+    // Full invoice-accurate preview — mirrors calcProductCommission server-
+    // side exactly (same line items, same split-GST logic), and shows BOTH
+    // prepaid and COD vendor-net side by side, since that's where most of
+    // the confusion actually comes from (one combined number hides which
+    // direction money moves and by how much the 10% prepaid discount bites).
+    const PREPAID_DISC = 10; // must match server PREPAID_DISCOUNT_PCT default
     const preview = (() => {
       if (!form.mode) return null;
-      const shopifyPrice = parseFloat(form.price) || 0;
+      const price = parseFloat(form.price) || 0;
+      const vcost = parseFloat(form.vendor_cost) || 0;
+      const pct   = (parseFloat(form.margin_pct)||0) / 100;
+      const flatAmt = parseFloat(form.flat_amount) || 0;
+      const lines = []; // { label, amount, gstLabel, gstAmount, note }
       let comm = 0, gst = 0;
+
       if (form.mode === 'flat' || form.mode === 'mixed') {
-        const f = parseFloat(form.flat_amount)||0;
-        if (form.flat_gst_inclusive) { gst += f*18/118; comm += f*100/118; }
-        else { comm += f; gst += f*0.18; }
+        if (form.flat_gst_inclusive) {
+          const c = flatAmt*100/118, g = flatAmt*18/118;
+          comm += c; gst += g;
+          lines.push({ label:'Flat commission', amount:c, gstAmount:g, note:'GST extracted from the flat ₹'+flatAmt.toFixed(2) });
+        } else {
+          comm += flatAmt; gst += flatAmt*0.18;
+          lines.push({ label:'Flat commission', amount:flatAmt, gstAmount:flatAmt*0.18, note:'GST added on top' });
+        }
       }
       if (form.mode === 'margin' || form.mode === 'mixed') {
-        const base = parseFloat(form.vendor_cost)||0;
-        const pct  = (parseFloat(form.margin_pct)||0)/100;
-        const c = base * pct;
-        if (form.margin_gst_inclusive) { gst += c*18/118; comm += c*100/118; }
-        else { comm += c; gst += c*0.18; }
+        const grossMargin = price - vcost;
+        const costComm = vcost * pct;
+        if (form.margin_split_gst) {
+          const mc = grossMargin*100/118, mg = grossMargin*18/118;
+          comm += mc; gst += mg;
+          lines.push({ label:`Margin (price − vendor cost)`, amount:mc, gstAmount:mg, note:`GST extracted — vendor deduction never exceeds ₹${grossMargin.toFixed(2)}` });
+          comm += costComm; gst += costComm*0.18;
+          lines.push({ label:`Cost-% commission (${form.margin_pct||0}% of ₹${vcost})`, amount:costComm, gstAmount:costComm*0.18, note:'GST added on top' });
+        } else {
+          const combined = grossMargin + costComm;
+          if (form.margin_gst_inclusive) {
+            const c = combined*100/118, g = combined*18/118;
+            comm += c; gst += g;
+            lines.push({ label:`Margin + ${form.margin_pct||0}% cost commission (combined)`, amount:c, gstAmount:g, note:'GST extracted from the combined amount' });
+          } else {
+            comm += combined; gst += combined*0.18;
+            lines.push({ label:`Margin + ${form.margin_pct||0}% cost commission (combined)`, amount:combined, gstAmount:combined*0.18, note:'GST added on top of the combined amount' });
+          }
+        }
       }
-      // Vendor gets: for margin/mixed use vendor_cost as base, for flat use shopify price
-      const base = (form.mode==='margin'||form.mode==='mixed') ? parseFloat(form.vendor_cost)||0 : shopifyPrice;
-      const vendorGets = base - (comm + gst);
-      const margin = (form.mode==='margin'||form.mode==='mixed') ? (shopifyPrice - (parseFloat(form.vendor_cost)||0)) : 0;
-      return { comm: comm.toFixed(2), gst: gst.toFixed(2), total: (comm+gst).toFixed(2), vendorGets: vendorGets.toFixed(2), shopifyPrice, base, margin: margin.toFixed(2) };
+
+      const total = comm + gst;
+      const prepaidBase = price * (1 - PREPAID_DISC/100);
+      const vendorNetPrepaid = prepaidBase - total;
+      const vendorNetCod = price - total;
+      return {
+        lines, comm, gst, total, price, vcost,
+        prepaidBase, vendorNetPrepaid, vendorNetCod,
+        margin: price - vcost,
+      };
     })();
 
     const filteredRules = filterV==='all' ? rules : rules.filter(r=>r.vendor_name===filterV);
@@ -22982,38 +23016,92 @@
                   <label className="form-label">Commission % on Vendor Cost</label>
                   <input className="form-input" type="number" placeholder="10" style={{width:120}} value={form.margin_pct} onChange={e=>setForm(f=>({...f,margin_pct:e.target.value}))}/>
                 </div>
-                <div>
-                  <label className="form-label">GST Treatment</label>
-                  <div style={{display:'flex',gap:8,marginTop:4}}>
-                    {[{v:true,l:'Inclusive'},{v:false,l:'Exclusive'}].map(o=>(
-                      <label key={String(o.v)} style={{display:'flex',alignItems:'center',gap:6,cursor:'pointer',fontSize:11,color:form.margin_gst_inclusive===o.v?'var(--teal)':'var(--text-muted)'}}>
-                        <input type="radio" checked={form.margin_gst_inclusive===o.v} onChange={()=>setForm(f=>({...f,margin_gst_inclusive:o.v}))} style={{accentColor:'var(--teal)'}}/>{o.l}
-                      </label>
-                    ))}
-                  </div>
+              </div>
+
+              {/* GST treatment — 3 real options, not just a 2-way toggle.
+                  Split exists specifically because a thin/negative margin
+                  (price close to or below vendor_cost) was getting GST
+                  piled on top of itself when bundled with the cost-%
+                  commission — see THEFITCHECK's NOIR jacket, 2026-12-15. */}
+              <div style={{marginTop:12}}>
+                <label className="form-label">GST Treatment</label>
+                <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:8,marginTop:4}}>
+                  {[
+                    {v:'excl', l:'Exclusive', d:'GST added on top of commission+margin combined'},
+                    {v:'incl', l:'Inclusive', d:'GST extracted from commission+margin combined'},
+                    {v:'split', l:'Split (recommended)', d:'Cost-% commission: GST added on top (normal). Margin only: GST extracted, so the vendor deduction never exceeds the margin itself.'},
+                  ].map(o=>{
+                    const active = o.v==='split' ? form.margin_split_gst : (!form.margin_split_gst && form.margin_gst_inclusive===(o.v==='incl'));
+                    return (
+                      <div key={o.v} onClick={()=>{
+                        if (o.v==='split') setForm(f=>({...f,margin_split_gst:true}));
+                        else setForm(f=>({...f,margin_split_gst:false,margin_gst_inclusive:o.v==='incl'}));
+                      }} style={{cursor:'pointer',padding:'8px 10px',borderRadius:7,border:`1.5px solid ${active?'var(--teal)':'var(--border)'}`,background:active?'rgba(45,212,191,0.1)':'var(--bg-card2)'}}>
+                        <div style={{fontSize:11,fontWeight:700,color:active?'var(--teal)':'var(--text)'}}>{o.l}</div>
+                        <div style={{fontSize:9.5,color:'var(--text-muted)',marginTop:3,lineHeight:1.4}}>{o.d}</div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
-              <div style={{fontSize:11,color:'var(--text-muted)',marginTop:8}}>
+
+              <div style={{fontSize:11,color:'var(--text-muted)',marginTop:10}}>
                 Margin (Shopify price − vendor cost) goes to CROSCROW. Additionally {form.margin_pct||'?'}% commission on vendor cost of ₹{form.vendor_cost||'?'}.
               </div>
             </div>
           )}
 
-          {/* Live preview */}
+          {/* Full invoice-accurate breakdown — exact line items (not just a
+              lump total), plus prepaid vs COD side by side since that's
+              where confusion usually comes from. */}
           {preview && (parseFloat(form.flat_amount)||parseFloat(form.vendor_cost)) ? (
-            <div style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:8,padding:12,marginBottom:14}}>
-              <div style={{fontSize:10,letterSpacing:1,color:'var(--text-muted)',marginBottom:10,fontWeight:700}}>
-                LIVE PREVIEW (per unit)
-                {preview.shopifyPrice>0 && <span style={{marginLeft:8,color:'var(--indigo)'}}>Shopify price: ₹{preview.shopifyPrice}</span>}
-                {!preview.shopifyPrice && <span style={{marginLeft:8,color:'var(--yellow)'}}>⚠ Select a product to see real prices</span>}
+            <div style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:10,padding:16,marginBottom:14}}>
+              <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:12}}>
+                <div style={{fontSize:11,letterSpacing:1,color:'var(--text-muted)',fontWeight:700}}>INVOICE BREAKDOWN (per unit)</div>
+                {preview.price>0
+                  ? <span style={{fontSize:11,color:'var(--indigo)',fontWeight:700}}>Shopify price: ₹{preview.price.toFixed(2)}</span>
+                  : <span style={{fontSize:11,color:'var(--yellow)'}}>⚠ Select a product to see real prices</span>}
               </div>
-              <div style={{display:'flex',gap:16,flexWrap:'wrap'}}>
-                {preview.shopifyPrice>0 && preview.margin>0 && <div><div style={{fontSize:9,color:'var(--text-muted)'}}>MARGIN TO CROSCROW</div><div style={{fontSize:14,fontWeight:700,color:'var(--teal)'}}>₹{preview.margin}</div></div>}
-                <div><div style={{fontSize:9,color:'var(--text-muted)'}}>COMMISSION</div><div style={{fontSize:14,fontWeight:700,color:'var(--indigo)'}}>₹{preview.comm}</div></div>
-                <div><div style={{fontSize:9,color:'var(--text-muted)'}}>GST</div><div style={{fontSize:14,fontWeight:700,color:'var(--yellow)'}}>₹{preview.gst}</div></div>
-                <div><div style={{fontSize:9,color:'var(--text-muted)'}}>TOTAL DEDUCTION</div><div style={{fontSize:14,fontWeight:700,color:'var(--red)'}}>₹{preview.total}</div></div>
-                <div><div style={{fontSize:9,color:'var(--text-muted)'}}>VENDOR GETS</div><div style={{fontSize:16,fontWeight:800,color:'var(--green)'}}>₹{preview.vendorGets}</div></div>
+
+              {/* Line items — exactly what the real settlement invoice shows */}
+              <div style={{display:'flex',flexDirection:'column',gap:0,marginBottom:12,border:'1px solid var(--border)',borderRadius:8,overflow:'hidden'}}>
+                {preview.lines.map((l,i)=>(
+                  <div key={i} style={{padding:'10px 12px',borderTop:i?'1px solid var(--border)':'none',background:'var(--bg-card)'}}>
+                    <div style={{display:'flex',justifyContent:'space-between',fontSize:12}}>
+                      <span style={{color:'var(--text)'}}>{l.label}</span>
+                      <span style={{fontWeight:700,color:'var(--indigo)'}}>₹{l.amount.toFixed(2)} <span style={{color:'var(--text-muted)',fontWeight:400}}>+ GST ₹{l.gstAmount.toFixed(2)}</span></span>
+                    </div>
+                    <div style={{fontSize:10,color:'var(--text-muted)',marginTop:2}}>{l.note}</div>
+                  </div>
+                ))}
+                <div style={{padding:'10px 12px',borderTop:'1px solid var(--border)',background:'rgba(99,102,241,0.08)',display:'flex',justifyContent:'space-between'}}>
+                  <span style={{fontSize:12,fontWeight:700}}>Total commission + GST</span>
+                  <span style={{fontSize:13,fontWeight:800,color:'var(--indigo)'}}>₹{preview.comm.toFixed(2)} + ₹{preview.gst.toFixed(2)} = ₹{preview.total.toFixed(2)}</span>
+                </div>
               </div>
+
+              {/* Prepaid vs COD — side by side, since one combined number is
+                  exactly what caused the confusion this redesign exists for */}
+              {preview.price>0 && (
+                <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}}>
+                  <div style={{padding:12,borderRadius:8,border:'1px solid rgba(99,102,241,0.3)',background:'rgba(99,102,241,0.06)'}}>
+                    <div style={{fontSize:10,fontWeight:700,color:'var(--indigo)',letterSpacing:0.5,marginBottom:6}}>IF PREPAID</div>
+                    <div style={{fontSize:10.5,color:'var(--text-muted)',lineHeight:1.7}}>
+                      Customer pays CROSCROW ₹{preview.prepaidBase.toFixed(2)} at checkout ({PREPAID_DISC}% off ₹{preview.price.toFixed(2)})<br/>
+                      CROSCROW deducts ₹{preview.total.toFixed(2)}
+                    </div>
+                    <div style={{fontSize:15,fontWeight:800,color:'var(--green)',marginTop:6}}>Vendor gets ₹{preview.vendorNetPrepaid.toFixed(2)}</div>
+                  </div>
+                  <div style={{padding:12,borderRadius:8,border:'1px solid rgba(249,115,22,0.3)',background:'rgba(249,115,22,0.06)'}}>
+                    <div style={{fontSize:10,fontWeight:700,color:'var(--orange)',letterSpacing:0.5,marginBottom:6}}>IF COD</div>
+                    <div style={{fontSize:10.5,color:'var(--text-muted)',lineHeight:1.7}}>
+                      Vendor collects ₹{preview.price.toFixed(2)} from the customer at delivery<br/>
+                      Vendor owes CROSCROW ₹{preview.total.toFixed(2)}
+                    </div>
+                    <div style={{fontSize:15,fontWeight:800,color:'var(--green)',marginTop:6}}>Vendor keeps ₹{preview.vendorNetCod.toFixed(2)}</div>
+                  </div>
+                </div>
+              )}
             </div>
           ) : null}
 
@@ -23104,7 +23192,11 @@
                       </div>
                       <div>
                         <label className="form-label" style={{fontSize:10}}>GST</label>
-                        <select className="form-select" style={{width:110}} value={bulkForm.margin_gst_inclusive?'incl':'excl'} onChange={e=>setBulkForm(f=>({...f,margin_gst_inclusive:e.target.value==='incl'}))}>
+                        <select className="form-select" style={{width:150}} value={bulkForm.margin_split_gst?'split':bulkForm.margin_gst_inclusive?'incl':'excl'} onChange={e=>{
+                          const v = e.target.value;
+                          setBulkForm(f=>({...f, margin_split_gst: v==='split', margin_gst_inclusive: v==='incl'}));
+                        }}>
+                          <option value="split">Split (recommended)</option>
                           <option value="incl">Inclusive</option>
                           <option value="excl">Exclusive</option>
                         </select>
@@ -23147,7 +23239,7 @@
                     </div>
                     <div style={{display:'flex',gap:12,fontSize:11,color:'var(--text-muted)',flexWrap:'wrap'}}>
                       {(r.mode==='flat'||r.mode==='mixed') && <span>Flat: <strong style={{color:'var(--indigo)'}}>₹{r.flat_amount}</strong> {r.flat_gst_inclusive?'(GST incl.)':'(GST excl.)'}</span>}
-                      {(r.mode==='margin'||r.mode==='mixed') && <span>Cost: <strong style={{color:'var(--teal)'}}>₹{r.vendor_cost}</strong> + <strong style={{color:'var(--teal)'}}>{r.margin_pct}%</strong> {r.margin_gst_inclusive?'(GST incl.)':'(GST excl.)'}</span>}
+                      {(r.mode==='margin'||r.mode==='mixed') && <span>Cost: <strong style={{color:'var(--teal)'}}>₹{r.vendor_cost}</strong> + <strong style={{color:'var(--teal)'}}>{r.margin_pct}%</strong> {r.margin_split_gst ? '(GST split: cost excl. / margin incl.)' : r.margin_gst_inclusive?'(GST incl.)':'(GST excl.)'}</span>}
                     </div>
                   </div>
                   <div style={{display:'flex',gap:8,flexShrink:0}}>

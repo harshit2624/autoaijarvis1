@@ -15003,7 +15003,7 @@ app.post("/admin/commission-rules/bulk-delete", adminAuth, async (req, res) => {
 
 // ── Bulk update commission rules ──────────────────────────────────────────
 app.post("/admin/commission-rules/bulk-update", adminAuth, async (req, res) => {
-  const { ids, mode, flat_amount, flat_gst_inclusive, vendor_cost, margin_pct, margin_gst_inclusive } = req.body || {};
+  const { ids, mode, flat_amount, flat_gst_inclusive, vendor_cost, margin_pct, margin_gst_inclusive, margin_split_gst } = req.body || {};
   if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ error: 'ids required' });
   if (!mode) return res.status(400).json({ error: 'mode required' });
   const numIds = ids.map(Number).filter(n => !isNaN(n));
@@ -15016,6 +15016,7 @@ app.post("/admin/commission-rules/bulk-update", adminAuth, async (req, res) => {
     $set.vendor_cost = parseFloat(vendor_cost) || 0;
     $set.margin_pct  = parseFloat(margin_pct) || 0;
     $set.margin_gst_inclusive = margin_gst_inclusive !== false;
+    $set.margin_split_gst = !!margin_split_gst;
   }
   const result = await mdb.collection('product_commission_rules').updateMany({ id: { $in: numIds } }, { $set });
   res.json({ ok: true, updated: result.modifiedCount });
