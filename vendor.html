@@ -6080,6 +6080,112 @@
     const [savingPrefs,    setSavingPrefs]    = useState(false);
     const [prefsSavedAt,   setPrefsSavedAt]   = useState(null);
 
+    // Availability-first builder (new, default) vs classic priority-list-
+    // first (kept intact as a fallback tab — see builderMode). Instead of
+    // ranking couriers blind, this checks every connected account up front
+    // and shows REAL coverage ("Delhivery covers 70/80, Xpressbees 75/80,
+    // Shadowfax 5/80"), then lets a priority chain be built interactively
+    // from those actual numbers — assign a courier, see what's left, re-rank
+    // only the remaining orders — with zero extra API calls, since the one
+    // coverage fetch already has everything needed client-side.
+    const [builderMode,    setBuilderMode]    = useState('coverage'); // 'coverage' | 'priority'
+    const [coverageLoading,setCoverageLoading]= useState(false);
+    const [orderOptions,   setOrderOptions]   = useState(null); // { [shopify_id]: [{partner,courier_id,courier_name,charge,bracketKg}] }
+    const [priorityChain,  setPriorityChain]  = useState([]); // [{courier_name, orderIds:[], items:[{shopify_id,partner,courier_id,courier_name,rate}]}]
+    const [remainingIds,   setRemainingIds]   = useState(new Set());
+    const [coverageAutoAssign, setCoverageAutoAssign] = useState(true);
+
+    const checkCoverage = async () => {
+      if (!selected.size) { setMsg({type:'error', text:'Select at least one order first.'}); return; }
+      setCoverageLoading(true); setMsg(null); setCreateResults(null);
+      setPriorityChain([]); setOrderOptions(null);
+      try {
+        const r = await fetch(`${API}/vendor/orders/bulk-ship/coverage`, {
+          method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
+          body: JSON.stringify({
+            shopify_ids: [...selected],
+            weight: parseFloat(bulkWeight)||0.5, length: parseFloat(bulkLength)||15,
+            breadth: parseFloat(bulkBreadth)||12, height: parseFloat(bulkHeight)||8,
+          }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setOrderOptions(d.options);
+        setRemainingIds(new Set(Object.keys(d.options)));
+      } catch(e) { setMsg({type:'error', text:e.message}); }
+      setCoverageLoading(false);
+    };
+
+    // Coverage stats scoped to whatever's still unassigned — recomputed
+    // purely client-side every time the chain changes, no re-fetch needed.
+    const coverageStats = React.useMemo(() => {
+      if (!orderOptions) return [];
+      const byName = new Map(); // courier_name -> { count, orderIds:[], totalRate, partners:Set }
+      for (const sid of remainingIds) {
+        const opts = orderOptions[sid] || [];
+        const seen = new Set();
+        for (const o of opts) {
+          if (seen.has(o.courier_name)) continue; // one count per order per courier name (cheapest bracket already deduped server-side)
+          seen.add(o.courier_name);
+          if (!byName.has(o.courier_name)) byName.set(o.courier_name, { courier_name:o.courier_name, count:0, orderIds:[], totalRate:0, partners:new Set() });
+          const g = byName.get(o.courier_name);
+          g.count++; g.orderIds.push(sid); g.totalRate += o.charge; g.partners.add(o.partner);
+        }
+      }
+      return [...byName.values()].sort((a,b)=> b.count - a.count || a.totalRate/a.count - b.totalRate/b.count);
+    }, [orderOptions, remainingIds]);
+
+    const assignCourierToChain = (courierName) => {
+      const stat = coverageStats.find(s => s.courier_name === courierName);
+      if (!stat) return;
+      const items = stat.orderIds.map(sid => {
+        const match = (orderOptions[sid]||[]).filter(o => o.courier_name === courierName).sort((a,b)=>a.charge-b.charge)[0];
+        return { shopify_id: sid, partner: match.partner, courier_id: match.courier_id, courier_name: match.courier_name, rate: match.charge };
+      });
+      setPriorityChain(c => [...c, { courier_name: courierName, orderIds: stat.orderIds, items }]);
+      setRemainingIds(prev => { const n = new Set(prev); stat.orderIds.forEach(id=>n.delete(id)); return n; });
+    };
+
+    const undoChainFrom = (index) => {
+      // Truncate the chain back to (not including) this entry and restore
+      // every order it and everything after it had claimed.
+      const kept = priorityChain.slice(0, index);
+      const reclaimed = priorityChain.slice(index).flatMap(c => c.orderIds);
+      setPriorityChain(kept);
+      setRemainingIds(prev => { const n = new Set(prev); reclaimed.forEach(id=>n.add(id)); return n; });
+    };
+
+    const createFromCoverage = async () => {
+      const assignments = priorityChain.flatMap((c,i) => c.items.map(it => ({ ...it, tier: i+1 })));
+      if (coverageAutoAssign && remainingIds.size) {
+        for (const sid of remainingIds) {
+          const opts = orderOptions[sid] || [];
+          const cheapest = opts.slice().sort((a,b)=>a.charge-b.charge)[0];
+          assignments.push({ shopify_id: sid, partner: cheapest ? cheapest.partner : connPartners[0], courier_id: null, courier_name: null, rate: null, tier: 'auto' });
+        }
+      }
+      if (!assignments.length) { setMsg({type:'error', text:'Assign at least one courier, or no orders are serviceable.'}); return; }
+      setCreating(true); setMsg(null);
+      try {
+        const r = await fetch(`${API}/vendor/orders/bulk-ship/create`, {
+          method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
+          body: JSON.stringify({
+            assignments,
+            weight: parseFloat(bulkWeight)||0.5, length: parseFloat(bulkLength)||15,
+            breadth: parseFloat(bulkBreadth)||12, height: parseFloat(bulkHeight)||8,
+          }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setCreateResults(d.results);
+        const okCount = d.results.filter(x=>x.success).length;
+        setMsg({ type: okCount===d.results.length?'success':'error', text:`${okCount}/${d.results.length} shipments created.` });
+        setSelected(new Set()); setPriorityChain([]); setOrderOptions(null); setRemainingIds(new Set());
+        load();
+      } catch(e) { setMsg({type:'error', text:e.message}); }
+      setCreating(false);
+    };
+
     const load = () => {
       setOrders(null);
       fetch(`${API}/vendor/orders/pending-shipment`, { headers: { Authorization: `Bearer ${token}` } })
@@ -6368,12 +6474,98 @@
             <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:4,lineHeight:1.6}}>
               Rank the carriers you prefer — every pick is checked across all your connected accounts at once (the same carrier can be reachable through more than one; the cheapest wins).
             </div>
-            <div style={{display:'flex',alignItems:'center',gap:6,fontSize:11,color:'var(--text-muted)',marginBottom:18}}>
+            <div style={{display:'flex',alignItems:'center',gap:6,fontSize:11,color:'var(--text-muted)',marginBottom:14}}>
               Checking across:
               {connPartners.map(p => (
                 <span key={p} style={{fontWeight:700,color:'var(--text)',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:999,padding:'2px 9px'}}>{PARTNER_LABEL[p]||p}</span>
               ))}
             </div>
+
+            {/* Mode toggle — availability-first (new, default) builds the
+                priority chain FROM real coverage numbers instead of asking
+                you to rank couriers blind; priority-first (classic) is kept
+                exactly as it was as a fallback. */}
+            <div style={{display:'flex',gap:6,marginBottom:18,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:9,padding:4,width:'fit-content'}}>
+              {[{id:'coverage',label:'🔎 Availability-first (new)'},{id:'priority',label:'📋 Priority-first (classic)'}].map(m=>(
+                <button key={m.id} onClick={()=>setBuilderMode(m.id)} style={{padding:'7px 14px',borderRadius:6,border:'none',cursor:'pointer',fontSize:12,fontWeight:700,fontFamily:'var(--font-family)',background:builderMode===m.id?'var(--teal)':'transparent',color:builderMode===m.id?'#fff':'var(--text-muted)'}}>
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            {builderMode==='coverage' ? (
+              <div>
+                <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:14,lineHeight:1.6}}>
+                  Check real availability first, then build your priority order from the actual numbers — assign a courier, see what's left, repeat.
+                </div>
+                <button className="btn btn-sm" disabled={!selected.size || coverageLoading} onClick={checkCoverage}>
+                  {coverageLoading ? `Checking ${selected.size} orders…` : `Check Availability (${selected.size} selected)`}
+                </button>
+
+                {orderOptions && (
+                  <div style={{marginTop:16}}>
+                    {/* Priority chain built so far */}
+                    {priorityChain.length>0 && (
+                      <div style={{marginBottom:14}}>
+                        <div style={{fontSize:10.5,fontWeight:700,color:'var(--text-muted)',letterSpacing:0.4,textTransform:'uppercase',marginBottom:8}}>Priority chain</div>
+                        <div style={{display:'flex',flexDirection:'column',gap:6}}>
+                          {priorityChain.map((c,i)=>(
+                            <div key={i} style={{display:'flex',alignItems:'center',gap:10,padding:'8px 12px',borderRadius:9,background:'var(--teal-dim, rgba(20,184,166,0.08))',border:'1px solid var(--teal)'}}>
+                              <span style={{fontSize:11,fontWeight:800,color:'var(--teal)',width:16,textAlign:'center',flex:'none'}}>{i+1}</span>
+                              <CourierBadge name={c.courier_name}/>
+                              <span style={{fontSize:13,fontWeight:600,flex:1}}>{c.courier_name}</span>
+                              <span style={{fontSize:11,color:'var(--text-muted)'}}>{c.orderIds.length} order{c.orderIds.length!==1?'s':''} · ₹{c.items.reduce((s,it)=>s+(it.rate||0),0).toFixed(0)} total</span>
+                              <button onClick={()=>undoChainFrom(i)} title="Undo this and everything after it" style={{background:'none',border:'none',cursor:'pointer',color:'var(--red)',fontSize:13,padding:'3px 5px'}}>✕</button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Remaining coverage — pick the next priority */}
+                    {remainingIds.size>0 ? (
+                      <div>
+                        <div style={{fontSize:10.5,fontWeight:700,color:'var(--text-muted)',letterSpacing:0.4,textTransform:'uppercase',marginBottom:8}}>
+                          {priorityChain.length>0 ? `Remaining ${remainingIds.size} order${remainingIds.size!==1?'s':''} — pick the next priority` : `Available couriers for all ${remainingIds.size} selected`}
+                        </div>
+                        <div style={{display:'flex',flexDirection:'column',gap:6}}>
+                          {coverageStats.map((s,i)=>(
+                            <div key={s.courier_name} style={{display:'flex',alignItems:'center',gap:12,padding:'10px 12px',borderRadius:9,background:'var(--bg-card2)',border:'1px solid var(--border)'}}>
+                              <CourierBadge name={s.courier_name}/>
+                              <div style={{flex:1,minWidth:0}}>
+                                <div style={{fontSize:13,fontWeight:700}}>{s.courier_name}</div>
+                                <div style={{fontSize:11,color:'var(--text-muted)'}}>via {[...s.partners].map(p=>PARTNER_LABEL[p]||p).join(', ')}</div>
+                              </div>
+                              <div style={{fontSize:12,color:'var(--teal)',fontWeight:700,whiteSpace:'nowrap'}}>{s.count}/{remainingIds.size} orders</div>
+                              <div style={{fontSize:11,color:'var(--text-muted)',whiteSpace:'nowrap'}}>₹{(s.totalRate/s.count).toFixed(0)} avg · ₹{s.totalRate.toFixed(0)} total</div>
+                              <button className="btn btn-green btn-sm" onClick={()=>assignCourierToChain(s.courier_name)}>Assign as #{priorityChain.length+1}</button>
+                            </div>
+                          ))}
+                          {coverageStats.length===0 && <div style={{fontSize:12,color:'var(--red)'}}>⚠ No connected courier can service the remaining {remainingIds.size} order{remainingIds.size!==1?'s':''}.</div>}
+                        </div>
+                      </div>
+                    ) : (
+                      <div style={{padding:'10px 12px',borderRadius:8,background:'var(--teal-dim, rgba(20,184,166,0.08))',border:'1px solid var(--teal)',fontSize:12,color:'var(--teal)',fontWeight:600}}>
+                        ✓ All {[...selected].length} orders assigned across {priorityChain.length} courier{priorityChain.length!==1?'s':''}.
+                      </div>
+                    )}
+
+                    {remainingIds.size>0 && (
+                      <label style={{display:'flex',alignItems:'center',gap:7,fontSize:12,color:'var(--text-muted)',cursor:'pointer',marginTop:12}}>
+                        <input type="checkbox" checked={coverageAutoAssign} onChange={e=>setCoverageAutoAssign(e.target.checked)} style={{accentColor:'var(--teal)',width:14,height:14}}/>
+                        Auto-assign cheapest connected platform for whatever's left unassigned when I create shipments
+                      </label>
+                    )}
+
+                    <button className="btn btn-green btn-sm" style={{marginTop:14}} disabled={creating || (!priorityChain.length && !(coverageAutoAssign && remainingIds.size))} onClick={createFromCoverage}>
+                      {creating ? 'Creating shipments…' : 'Create Shipments'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+            <>
+
 
             {/* Priority courier list */}
             <div style={{marginBottom:20}}>
@@ -6492,6 +6684,10 @@
               );
             })()}
 
+          </>
+            )}
+
+            {/* Shared result log — rendered regardless of which builder mode created the shipments */}
             {createResults && (
               <div style={{marginTop:14,maxHeight:260,overflowY:'auto',border:'1px solid var(--border)',borderRadius:8}}>
                 {createResults.map((r,i) => (

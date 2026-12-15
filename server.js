@@ -7312,6 +7312,79 @@ app.get("/vendor/orders/bulk-ship/known-couriers", vendorAuth, (req, res) => {
   res.json({ couriers: KNOWN_COURIERS });
 });
 
+// Checks every connected account for every order up front (not sequential
+// tiers by account) — gives the full set of real carrier options per order,
+// shared by both the classic priority-list preview AND the new availability-
+// first coverage endpoint below.
+async function gatherOrderOptions(req, shopify_ids, { weight, length, breadth, height }) {
+  const connRows = await mdb.collection('vendor_shipping_partners').find({ vendor_name: req.vendor, active: 1 }, { projection: { partner: 1, _id: 0 } }).toArray();
+  const connectedPartners = connRows.map(r => r.partner);
+  if (!connectedPartners.length) throw Object.assign(new Error("No shipping partner connected."), { status: 400 });
+
+  const authHeader = req.headers.authorization;
+  // A transient failure here (Shopify 429, a dropped connection) must never
+  // silently read as "this order has no courier options" — that's
+  // indistinguishable from genuine unavailability to the vendor, who then
+  // sees a real, serviceable order wrongly listed as unresolved. Retry twice
+  // with a short backoff before treating it as a real empty result.
+  const rateCheck = async (sid, partner, attempt = 0) => {
+    try {
+      const r = await fetch(`http://localhost:${PORT}/vendor/orders/${sid}/rate-check`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: authHeader },
+        body: JSON.stringify({ partner, weight, length, breadth, height }),
+      });
+      const d = await r.json();
+      if (d?.error && attempt < 2) {
+        await new Promise(res => setTimeout(res, 400 * (attempt + 1)));
+        return rateCheck(sid, partner, attempt + 1);
+      }
+      return d;
+    } catch (e) {
+      if (attempt < 2) {
+        await new Promise(res => setTimeout(res, 400 * (attempt + 1)));
+        return rateCheck(sid, partner, attempt + 1);
+      }
+      return { rates: [], error: e.message };
+    }
+  };
+
+  return runBatched(shopify_ids.map(String), 5, async (sid) => {
+    const perPartner = await Promise.all(connectedPartners.map(async partner => {
+      const d = await rateCheck(sid, partner);
+      return (d.rates || []).map(r => ({
+        partner,
+        courier_id: r.courier_id || null,
+        courier_name: r.courier_name || (r.mode ? `Delhivery (${r.mode})` : (PARTNER_LABEL_SERVER[partner] || partner)),
+        mode: r.mode || null,
+        charge: parseFloat(r.charge) || 0,
+      }));
+    }));
+    return { sid, options: dedupeByWeightBracket(perPartner.flat(), weight) };
+  });
+}
+
+// ── Availability-first coverage check ───────────────────────────────────────
+// Instead of asking the vendor to rank couriers blind before seeing what's
+// actually available (the classic /preview flow below), this surfaces real
+// coverage stats up front — "Delhivery covers 70/80 orders, Xpressbees 75/80,
+// Shadowfax 5/80" — so a priority list can be BUILT from real numbers
+// instead of guessed. One fetch gets the full per-order option set; the
+// frontend builds the priority chain interactively (assign a courier, see
+// what's left, re-rank only the remaining orders) with zero further API
+// calls, since it already has everything needed client-side.
+app.post("/vendor/orders/bulk-ship/coverage", vendorAuth, async (req, res) => {
+  try {
+    const { shopify_ids, weight = 0.5, length = 15, breadth = 12, height = 8 } = req.body || {};
+    if (!Array.isArray(shopify_ids) || !shopify_ids.length) return res.status(400).json({ error: "shopify_ids required" });
+    const perOrder = await gatherOrderOptions(req, shopify_ids, { weight, length, breadth, height });
+    const options = Object.fromEntries(perOrder.map(({ sid, options }) => [sid, options]));
+    res.json({ options });
+  } catch (err) {
+    console.error("❌ /vendor/orders/bulk-ship/coverage:", err.message);
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
 app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
   try {
     const { shopify_ids, courier_priority, weight = 0.5, length = 15, breadth = 12, height = 8, allow_auto_assign = true } = req.body || {};
@@ -7319,57 +7392,7 @@ app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
     const priorityList = (Array.isArray(courier_priority) ? courier_priority : []).filter(Boolean);
     if (!priorityList.length && !allow_auto_assign) return res.status(400).json({ error: "Add at least one priority courier, or turn on auto-assign." });
 
-    const connRows = await mdb.collection('vendor_shipping_partners').find({ vendor_name: req.vendor, active: 1 }, { projection: { partner: 1, _id: 0 } }).toArray();
-    const connectedPartners = connRows.map(r => r.partner);
-    if (!connectedPartners.length) return res.status(400).json({ error: "No shipping partner connected." });
-
-    const authHeader = req.headers.authorization;
-    // A transient failure here (Shopify 429, a dropped connection) must
-    // never silently read as "this order has no courier options" — that's
-    // indistinguishable from genuine unavailability to the vendor, who then
-    // sees a real, serviceable order wrongly listed as unresolved. Retry
-    // twice with a short backoff before treating it as a real empty result.
-    const rateCheck = async (sid, partner, attempt = 0) => {
-      try {
-        const r = await fetch(`http://localhost:${PORT}/vendor/orders/${sid}/rate-check`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: authHeader },
-          body: JSON.stringify({ partner, weight, length, breadth, height }),
-        });
-        const d = await r.json();
-        // The route always 200s with {rates:[...]} on success; an {error:...}
-        // body (its own try/catch caught something, e.g. a Shopify fetch
-        // failure) is not a real "no couriers" answer — retry it.
-        if (d?.error && attempt < 2) {
-          await new Promise(res => setTimeout(res, 400 * (attempt + 1)));
-          return rateCheck(sid, partner, attempt + 1);
-        }
-        return d;
-      } catch (e) {
-        if (attempt < 2) {
-          await new Promise(res => setTimeout(res, 400 * (attempt + 1)));
-          return rateCheck(sid, partner, attempt + 1);
-        }
-        return { rates: [], error: e.message };
-      }
-    };
-
-    // Check every connected account for every order up front (not
-    // sequential tiers by account) — we need the FULL set of real carrier
-    // options per order before priority ranking can mean anything, since
-    // the same carrier may be reachable through more than one account.
-    const perOrder = await runBatched(shopify_ids.map(String), 5, async (sid) => {
-      const perPartner = await Promise.all(connectedPartners.map(async partner => {
-        const d = await rateCheck(sid, partner);
-        return (d.rates || []).map(r => ({
-          partner,
-          courier_id: r.courier_id || null,
-          courier_name: r.courier_name || (r.mode ? `Delhivery (${r.mode})` : (PARTNER_LABEL_SERVER[partner] || partner)),
-          mode: r.mode || null,
-          charge: parseFloat(r.charge) || 0,
-        }));
-      }));
-      return { sid, options: dedupeByWeightBracket(perPartner.flat(), weight) };
-    });
+    const perOrder = await gatherOrderOptions(req, shopify_ids, { weight, length, breadth, height });
 
     const assignments = [];
     const unresolved = [];
