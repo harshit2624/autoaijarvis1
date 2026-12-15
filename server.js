@@ -7162,6 +7162,8 @@ async function runBatched(items, concurrency, fn) {
   return results;
 }
 
+const PARTNER_LABEL_SERVER = { shiprocket: 'Shiprocket', delhivery: 'Delhivery', shipmozo: 'ShipMozo' };
+
 app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
   try {
     const { shopify_ids, priority, weight = 0.5, length = 15, breadth = 12, height = 8, allow_auto_assign = true } = req.body || {};
@@ -7178,6 +7180,16 @@ app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
       return r.json().catch(() => ({ rates: [] }));
     };
 
+    // Delhivery has no courier choice (one network) but DOES have a Surface
+    // vs Express mode choice, each its own rate — a structurally different
+    // selection than Shiprocket/ShipMozo's real multi-courier list. Rather
+    // than force every partner through the same "pick cheapest" shape, keep
+    // the raw per-order `rates` array on every assignment so the frontend
+    // can render each partner the way it actually works: a mode toggle with
+    // a Surface/Express total for Delhivery, a real courier-by-courier
+    // breakdown for Shiprocket/ShipMozo. `courier_id`/`courier_name`/`rate`
+    // below are still set to the cheapest option, as a sane default for
+    // orders the vendor never touches the controls for.
     let remaining = shopify_ids.map(String);
     const assignments = [];
     for (let tierIdx = 0; tierIdx < priorityList.length && remaining.length; tierIdx++) {
@@ -7189,8 +7201,9 @@ app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
         if (!rates.length) { stillRemaining.push(sid); continue; }
         const cheapest = rates.slice().sort((a, b) => parseFloat(a.charge) - parseFloat(b.charge))[0];
         assignments.push({
-          shopify_id: sid, partner, tier: tierIdx + 1,
-          courier_id: cheapest.courier_id || null, courier_name: cheapest.courier_name || partner,
+          shopify_id: sid, partner, tier: tierIdx + 1, rates,
+          courier_id: cheapest.courier_id || null, courier_name: cheapest.courier_name || (cheapest.mode ? `${PARTNER_LABEL_SERVER[partner]||partner} (${cheapest.mode})` : partner),
+          shipMode: cheapest.mode || null,
           rate: parseFloat(cheapest.charge) || 0,
         });
       }
@@ -7205,7 +7218,7 @@ app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
         // (rate-calculator previews and actual booking availability aren't
         // always 100% identical on ShipMozo/Shiprocket's side).
         for (const sid of remaining) {
-          assignments.push({ shopify_id: sid, partner: priorityList[0], tier: 'auto', courier_id: null, courier_name: null, rate: null });
+          assignments.push({ shopify_id: sid, partner: priorityList[0], tier: 'auto', rates: [], courier_id: null, courier_name: null, shipMode: null, rate: null });
         }
       } else {
         unresolved.push(...remaining);
@@ -7228,7 +7241,10 @@ app.post("/vendor/orders/bulk-ship/create", vendorAuth, async (req, res) => {
     const results = await runBatched(assignments, 3, async (a) => {
       const r = await fetch(`http://localhost:${PORT}/vendor/orders/${a.shopify_id}/create-shipment`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: authHeader },
-        body: JSON.stringify({ partner: a.partner, weight, length, breadth, height, shipMode, ...(a.courier_id ? { courier_id: a.courier_id } : {}) }),
+        // a.shipMode carries the vendor's Delhivery Surface/Express pick
+        // (or whatever was resolved per order) — falls back to the request-
+        // level default for partners that don't use a mode (Shiprocket/ShipMozo).
+        body: JSON.stringify({ partner: a.partner, weight, length, breadth, height, shipMode: a.shipMode || shipMode, ...(a.courier_id ? { courier_id: a.courier_id } : {}) }),
       });
       const d = await r.json().catch(() => ({}));
       return { shopify_id: a.shopify_id, partner: a.partner, success: r.ok, awb: d.awb || null, courier: d.courierName || a.courier_name || null, error: r.ok ? null : (d.error || 'Failed') };
