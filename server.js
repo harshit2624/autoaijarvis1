@@ -28582,13 +28582,19 @@ async function sendRRShipmentEmail(rr, direction, awb, courier) {
 
 app.put("/admin/return-requests/:id/awb", adminAuth, async (req, res) => {
   try {
-    const { direction, awb, courier } = req.body || {};
+    const { direction, awb, courier, destination = 'cc' } = req.body || {};
     if (!direction || !awb) return res.status(400).json({ error: 'direction and awb required' });
     if (!['reverse','forward'].includes(direction)) return res.status(400).json({ error: 'direction must be reverse or forward' });
     const field = direction === 'reverse' ? 'reverse_shipment' : 'forward_shipment';
+    // A tracking number a VENDOR gave admin to type in (their own pickup,
+    // going back to the vendor's own warehouse) must never auto-stock CC
+    // inventory just because admin was the one who typed it in — previously
+    // this endpoint always stamped created_by:'admin', which the auto-
+    // receive-at-CC fallback read as "CC-bound" and silently added it to CC
+    // stock on courier confirmation even when it was never coming here.
     await mdb.collection('return_requests').updateOne(
       { request_id: req.params.id },
-      { $set: { [field]: { awb: awb.trim(), courier: courier || '', partner: 'manual', created_by: 'admin', created_at: new Date().toISOString() }, updated_at: new Date().toISOString() } }
+      { $set: { [field]: { awb: awb.trim(), courier: courier || '', partner: 'manual', created_by: 'admin', destination, created_at: new Date().toISOString() }, updated_at: new Date().toISOString() } }
     );
     // Push to ShipSagar for tracking + send customer email
     const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { _id: 0 } });

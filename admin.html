@@ -6940,7 +6940,7 @@
       try {
         const r = await fetch(`${API}/admin/return-requests/${rr.request_id}/awb`, {
           method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ direction: manualDir, awb: manualAwb.trim(), courier: manualCourier }),
+          body: JSON.stringify({ direction: manualDir, awb: manualAwb.trim(), courier: manualCourier, destination }),
         });
         const d = await r.json();
         if (!r.ok) throw new Error(d.error);
@@ -7057,6 +7057,24 @@
           </div>
         )}
 
+        {/* Where the reverse pickup goes — CROSCROW's own account (auto-adds
+            to CC inventory on courier confirmation) or the vendor's own
+            connected account (never touches CC stock). Governs BOTH the
+            manual AWB entry below (e.g. a vendor-arranged pickup whose
+            tracking admin is just typing in) and the create-via-courier-API
+            flow further down. */}
+        <div style={{marginBottom:10}}>
+          <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Ships Back To</div>
+          <div style={{display:'inline-flex',gap:4,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:7,padding:3}}>
+            {[{id:'cc',label:'📦 CC Inventory'},{id:'vendor',label:'🏭 Vendor Inventory'}].map(o=>(
+              <button key={o.id} onClick={()=>setDestination(o.id)} style={{padding:'5px 12px',borderRadius:5,border:'none',cursor:'pointer',fontSize:11,fontWeight:700,fontFamily:'var(--font-family)',background:destination===o.id?'var(--teal)':'transparent',color:destination===o.id?'#fff':'var(--text-muted)'}}>
+                {o.label}
+              </button>
+            ))}
+          </div>
+          {destination==='vendor' && <div style={{fontSize:10,color:'var(--text-muted)',marginTop:4}}>This return won't be added to CC inventory, even once the courier confirms delivery.</div>}
+        </div>
+
         {/* Manual AWB entry — always shown, works for update too */}
         <div style={{background:'var(--bg-hover)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 14px',marginBottom:12}}>
           <div style={{fontSize:10,fontWeight:700,color:'var(--text-muted)',letterSpacing:1,textTransform:'uppercase',marginBottom:8}}>
@@ -7089,20 +7107,6 @@
             <button className="btn btn-primary" style={{fontSize:11,padding:'7px 14px',whiteSpace:'nowrap'}} onClick={saveManualAwb} disabled={savingManual||!manualAwb.trim()}>
               {savingManual?<><span className="spin">↻</span> Saving…</>:'💾 Save AWB'}
             </button>
-          </div>
-        </div>
-
-        {/* Where the reverse pickup goes — CROSCROW's own account (auto-adds
-            to CC inventory on courier confirmation) or the vendor's own
-            connected account (never touches CC stock). */}
-        <div style={{marginBottom:10}}>
-          <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Ships Back To</div>
-          <div style={{display:'inline-flex',gap:4,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:7,padding:3}}>
-            {[{id:'cc',label:'📦 CC Inventory'},{id:'vendor',label:'🏭 Vendor Inventory'}].map(o=>(
-              <button key={o.id} onClick={()=>setDestination(o.id)} style={{padding:'5px 12px',borderRadius:5,border:'none',cursor:'pointer',fontSize:11,fontWeight:700,fontFamily:'var(--font-family)',background:destination===o.id?'var(--teal)':'transparent',color:destination===o.id?'#fff':'var(--text-muted)'}}>
-                {o.label}
-              </button>
-            ))}
           </div>
         </div>
 
