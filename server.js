@@ -7293,6 +7293,12 @@ app.post("/vendor/orders/bulk-ship-csv", vendorAuth, async (req, res) => {
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', `attachment; filename="bulk-ship-${Date.now()}.csv"`);
     res.send(csv);
+
+    // Admin has no other visibility into a vendor's own courier-panel bulk
+    // upload flow (the CSV is uploaded straight to Shiprocket/Delhivery/etc,
+    // never back through us) — this download is the only signal admin gets
+    // that this vendor is actually working their pending orders right now.
+    waAdminAlert(`📑 *${req.vendor}* exported a bulk-ship CSV — ${shopifyIds.length} order${shopifyIds.length !== 1 ? 's' : ''}.`, 'bulk_shipping').catch(() => {});
   } catch (err) {
     console.error("❌ /vendor/orders/bulk-ship-csv:", err.message);
     res.status(500).json({ error: err.message });
@@ -7575,6 +7581,8 @@ app.post("/vendor/orders/bulk-ship/create", vendorAuth, async (req, res) => {
       }
     });
 
+    const okCount = results.filter(r => r.success).length;
+    waAdminAlert(`📦 *${req.vendor}* ran bulk shipping — ${okCount}/${results.length} shipment${results.length !== 1 ? 's' : ''} created.`, 'bulk_shipping').catch(() => {});
     res.json({ results });
   } catch (err) {
     console.error("❌ /vendor/orders/bulk-ship/create:", err.message);
