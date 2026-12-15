@@ -1611,12 +1611,15 @@ function calcProductCommission(rule, sellingPrice, qty, paymentType, prepaidDisc
 // Look up a product commission rule by product_id, then SKU, for a given vendor
 async function findProductRule(vendor_name, product_id, sku) {
   const col = mdb.collection('product_commission_rules');
+  // active defaults true for older rules with no field at all — only a rule
+  // explicitly paused (active: false) is skipped, falling back to whatever
+  // generic/default commission calc the caller otherwise uses.
   if (product_id) {
-    const r = await col.findOne({ vendor_name, product_id: String(product_id) }, { projection: { _id: 0 } });
+    const r = await col.findOne({ vendor_name, product_id: String(product_id), active: { $ne: false } }, { projection: { _id: 0 } });
     if (r) return r;
   }
   if (sku) {
-    const r = await col.findOne({ vendor_name, sku }, { projection: { _id: 0 } });
+    const r = await col.findOne({ vendor_name, sku, active: { $ne: false } }, { projection: { _id: 0 } });
     if (r) return r;
   }
   return null;
@@ -11049,7 +11052,7 @@ async function computeDeliveredSummary({ from, to, refresh } = {}) {
       mdb.collection('order_meta').find({}, { projection: { _id: 0 } }).toArray(),
       mdb.collection('vendor_profiles').find({}, { projection: { _id: 0 } }).toArray(),
       VC.all(),
-      mdb.collection('product_commission_rules').find({}, { projection: { _id: 0 } }).toArray(),
+      mdb.collection('product_commission_rules').find({ active: { $ne: false } }, { projection: { _id: 0 } }).toArray(),
     ]);
     const metaMap = Object.fromEntries(metas.map(m => [m.shopify_id, m]));
     const vProfileMap = Object.fromEntries(vProfiles.map(v => [v.vendor_name, v]));
@@ -11466,7 +11469,7 @@ async function buildGstVendorMap(from, to) {
     mdb.collection('order_meta').find({}, { projection: { _id: 0 } }).toArray(),
     mdb.collection('vendor_profiles').find({}, { projection: { _id: 0 } }).toArray(),
     VC.all(),
-    mdb.collection('product_commission_rules').find({}, { projection: { _id: 0 } }).toArray(),
+    mdb.collection('product_commission_rules').find({ active: { $ne: false } }, { projection: { _id: 0 } }).toArray(),
     mdb.collection('order_vendor_stage').find({}, { projection: { shopify_id: 1, vendor_name: 1, stage: 1, _id: 0 } }).toArray(),
     mdb.collection('order_price_overrides').find({}, { projection: { _id: 0 } }).toArray(),
     mdb.collection('order_penalties').find({ status: 'confirmed' }, { projection: { _id: 0 } }).toArray(),
@@ -11901,7 +11904,7 @@ app.post("/admin/gst-invoices/generate", adminAuth, async (req, res) => {
       mdb.collection('order_meta').find({}, { projection: { _id: 0 } }).toArray(),
       mdb.collection('vendor_profiles').find({}, { projection: { _id: 0 } }).toArray(),
       VC.all(),
-      mdb.collection('product_commission_rules').find({}, { projection: { _id: 0 } }).toArray(),
+      mdb.collection('product_commission_rules').find({ active: { $ne: false } }, { projection: { _id: 0 } }).toArray(),
       mdb.collection('order_vendor_stage').find({}, { projection: { shopify_id: 1, vendor_name: 1, stage: 1, _id: 0 } }).toArray(),
       mdb.collection('order_price_overrides').find({}, { projection: { _id: 0 } }).toArray(),
       mdb.collection('order_penalties').find({ status: 'confirmed' }, { projection: { _id: 0 } }).toArray(),
@@ -14918,7 +14921,7 @@ app.post("/admin/commission-rules", adminAuth, async (req, res) => {
 
 app.put("/admin/commission-rules/:id", adminAuth, async (req, res) => {
   try {
-    const { mode, flat_amount, flat_gst_inclusive, vendor_cost, margin_pct, margin_gst_inclusive, title, sku, product_id, image } = req.body || {};
+    const { mode, flat_amount, flat_gst_inclusive, vendor_cost, margin_pct, margin_gst_inclusive, title, sku, product_id, image, active } = req.body || {};
     if (mode && !['flat','margin','mixed'].includes(mode)) return res.status(400).json({ error: "Invalid mode" });
     const upd = {};
     if (mode !== undefined)                upd.mode = mode;
@@ -14931,6 +14934,10 @@ app.put("/admin/commission-rules/:id", adminAuth, async (req, res) => {
     if (vendor_cost !== undefined)         upd.vendor_cost = parseFloat(vendor_cost);
     if (margin_pct !== undefined)          upd.margin_pct = parseFloat(margin_pct);
     if (margin_gst_inclusive !== undefined) upd.margin_gst_inclusive = !!margin_gst_inclusive;
+    // Pausing a rule (instead of deleting it) falls back to the generic/
+    // default commission calc on the next invoice generation, while keeping
+    // the configured numbers on file to re-enable later.
+    if (active !== undefined)              upd.active = !!active;
     upd.updated_at = new Date().toISOString();
     await mdb.collection('product_commission_rules').updateOne({ id: parseInt(req.params.id) }, { $set: upd });
     res.json({ ok: true });

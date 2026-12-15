@@ -22781,6 +22781,18 @@
       load();
     };
 
+    // Pause instead of delete — next invoice generation falls back to the
+    // generic/default commission calc for this product, while the rule's
+    // numbers stay on file to fix and re-enable later instead of re-entering
+    // everything from scratch.
+    const toggleActive = async (r) => {
+      await fetch(`${API}/admin/commission-rules/${r.id}`, {
+        method:'PUT', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
+        body: JSON.stringify({ active: r.active === false }),
+      });
+      load();
+    };
+
     const startEdit = (r) => {
       setEditing(r.id);
       setForm({ vendor_name:r.vendor_name, product_id:r.product_id||'', sku:r.sku||'', title:r.title||'', image:r.image||'', price:0, mode:r.mode, flat_amount:r.flat_amount||'', flat_gst_inclusive:r.flat_gst_inclusive, vendor_cost:r.vendor_cost||'', margin_pct:r.margin_pct||'', margin_gst_inclusive:r.margin_gst_inclusive });
@@ -23114,7 +23126,7 @@
             {filteredRules.map(r=>{
               const isChecked = selectedRules.has(r.id);
               return (
-                <div key={r.id} style={{background:isChecked?'rgba(99,102,241,0.04)':'var(--bg-card)',border:`1px solid ${isChecked?'var(--indigo)':'var(--border)'}`,borderRadius:10,padding:'14px 18px',display:'flex',alignItems:'center',gap:14,flexWrap:'wrap',transition:'all 0.15s'}}>
+                <div key={r.id} style={{background:isChecked?'rgba(99,102,241,0.04)':'var(--bg-card)',border:`1px solid ${isChecked?'var(--indigo)':'var(--border)'}`,borderRadius:10,padding:'14px 18px',display:'flex',alignItems:'center',gap:14,flexWrap:'wrap',transition:'all 0.15s',opacity:r.active===false?0.55:1}}>
                   {/* Checkbox */}
                   <div onClick={()=>toggleRuleSelect(r.id)} style={{width:20,height:20,borderRadius:4,border:`2px solid ${isChecked?'var(--indigo)':'var(--border)'}`,background:isChecked?'var(--indigo)':'transparent',display:'flex',alignItems:'center',justifyContent:'center',cursor:'pointer',flexShrink:0,transition:'all 0.15s'}}>
                     {isChecked && <span style={{color:'#fff',fontSize:13,lineHeight:1}}>✓</span>}
@@ -23126,6 +23138,7 @@
                     <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:4}}>
                       <span style={{fontSize:13,fontWeight:700,color:'var(--text)'}}>{r.title||'—'}</span>
                       <span style={{fontSize:10,padding:'2px 8px',borderRadius:20,background:`${modeColor(r.mode)}18`,color:modeColor(r.mode),border:`1px solid ${modeColor(r.mode)}44`,fontWeight:700}}>{r.mode.toUpperCase()}</span>
+                      {r.active===false && <span style={{fontSize:10,padding:'2px 8px',borderRadius:20,background:'rgba(239,68,68,0.12)',color:'var(--red)',border:'1px solid rgba(239,68,68,0.4)',fontWeight:700}}>PAUSED — falls back to default commission</span>}
                     </div>
                     <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:4}}>
                       <strong style={{color:'var(--text)'}}>{r.vendor_name}</strong>
@@ -23139,6 +23152,9 @@
                   </div>
                   <div style={{display:'flex',gap:8,flexShrink:0}}>
                     <button className="btn btn-ghost btn-sm" onClick={()=>startEdit(r)}>✏ Edit</button>
+                    <button className="btn btn-sm" style={{background:'transparent',color: r.active===false ? 'var(--green)' : 'var(--yellow)',border:'1px solid #374151'}} onClick={()=>toggleActive(r)}>
+                      {r.active===false ? '▶ Resume' : '⏸ Pause'}
+                    </button>
                     <button className="btn btn-sm" style={{background:'transparent',color:'var(--red)',border:'1px solid #374151'}} onClick={()=>del(r.id)}>🗑</button>
                   </div>
                 </div>
