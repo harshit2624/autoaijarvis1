@@ -7411,12 +7411,126 @@ function applyAirOnlyEnforcement(perOrder, airOnlyIds) {
   );
 }
 
+// ── Vendor bulk-ship — self-serve, same engine as the admin version below ──
+// Restored alongside the admin copy (both are kept). The one difference:
+// air-only-for-Express enforcement is NOT a vendor-controlled toggle here —
+// vendors always get it applied when any selected order is Express; only
+// admin can choose to bypass it for a specific run.
+app.get("/vendor/orders/bulk-ship/known-couriers", vendorAuth, (req, res) => {
+  res.json({ couriers: KNOWN_COURIERS });
+});
+
+app.post("/vendor/orders/bulk-ship/coverage", vendorAuth, async (req, res) => {
+  try {
+    const { shopify_ids, weight = 0.5, length = 15, breadth = 12, height = 8, air_only_ids } = req.body || {};
+    if (!Array.isArray(shopify_ids) || !shopify_ids.length) return res.status(400).json({ error: "shopify_ids required" });
+    let perOrder = await gatherOrderOptions(req.vendor, shopify_ids, { weight, length, breadth, height });
+    perOrder = applyAirOnlyEnforcement(perOrder, new Set((air_only_ids || []).map(String)));
+    const options = Object.fromEntries(perOrder.map(({ sid, options }) => [sid, options]));
+    res.json({ options });
+  } catch (err) {
+    console.error("❌ /vendor/orders/bulk-ship/coverage:", err.message);
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
+  try {
+    const { shopify_ids, courier_priority, weight = 0.5, length = 15, breadth = 12, height = 8, allow_auto_assign = true, air_only_ids } = req.body || {};
+    if (!Array.isArray(shopify_ids) || !shopify_ids.length) return res.status(400).json({ error: "shopify_ids required" });
+    const priorityList = (Array.isArray(courier_priority) ? courier_priority : []).filter(Boolean);
+    if (!priorityList.length && !allow_auto_assign) return res.status(400).json({ error: "Add at least one priority courier, or turn on auto-assign." });
+
+    let perOrder = await gatherOrderOptions(req.vendor, shopify_ids, { weight, length, breadth, height });
+    perOrder = applyAirOnlyEnforcement(perOrder, new Set((air_only_ids || []).map(String)));
+
+    const assignments = [];
+    const unresolved = [];
+    for (const { sid, options } of perOrder) {
+      if (!options.length) { unresolved.push(sid); continue; }
+      let chosen = null, tier = null;
+      for (let i = 0; i < priorityList.length; i++) {
+        const matches = options.filter(o => courierMatchesPriority(o.courier_name, priorityList[i]) && bracketFitsWeight(o.bracketKg, weight));
+        if (matches.length) { chosen = matches.slice().sort((a, b) => a.charge - b.charge)[0]; tier = i + 1; break; }
+      }
+      if (chosen) {
+        assignments.push({
+          shopify_id: sid, partner: chosen.partner, tier,
+          courier_id: chosen.courier_id, courier_name: chosen.courier_name,
+          shipMode: chosen.mode, rate: chosen.charge, option_count: options.length,
+        });
+        continue;
+      }
+      if (!allow_auto_assign) { unresolved.push(sid); continue; }
+      const cheapestPartnerOption = options.slice().sort((a, b) => a.charge - b.charge)[0];
+      assignments.push({
+        shopify_id: sid, partner: cheapestPartnerOption.partner, tier: 'auto',
+        courier_id: null, courier_name: null, shipMode: null, rate: null, option_count: options.length,
+      });
+    }
+
+    res.json({ assignments, unresolved });
+  } catch (err) {
+    console.error("❌ /vendor/orders/bulk-ship/preview:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/vendor/orders/bulk-ship/create", vendorAuth, async (req, res) => {
+  try {
+    const { assignments, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface' } = req.body || {};
+    if (!Array.isArray(assignments) || !assignments.length) return res.status(400).json({ error: "assignments required" });
+
+    const results = await runBatched(assignments, 3, async (a) => {
+      try {
+        const d = await createShipmentForVendor(req.vendor, a.shopify_id, { partner: a.partner, weight, length, breadth, height, shipMode: a.shipMode || shipMode, ...(a.courier_id ? { courier_id: a.courier_id } : {}) });
+        return { shopify_id: a.shopify_id, partner: a.partner, success: true, awb: d.awb || null, courier: d.courierName || a.courier_name || null, error: null };
+      } catch (e) {
+        return { shopify_id: a.shopify_id, partner: a.partner, success: false, awb: null, courier: a.courier_name || null, error: e.message || 'Failed' };
+      }
+    });
+
+    res.json({ results });
+  } catch (err) {
+    console.error("❌ /vendor/orders/bulk-ship/create:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Saved bulk-shipment preferences — courier priority order, auto-assign
+// toggle, default box dims — so a vendor sets this once instead of
+// rebuilding the priority list every single time they do a bulk run.
+app.get("/vendor/bulk-ship/preferences", vendorAuth, async (req, res) => {
+  const p = await mdb.collection('vendor_profiles').findOne({ vendor_name: req.vendor }, { projection: { bulk_ship_prefs: 1, _id: 0 } });
+  res.json({ preferences: p?.bulk_ship_prefs || null });
+});
+
+app.put("/vendor/bulk-ship/preferences", vendorAuth, async (req, res) => {
+  const { courier_priority, allow_auto_assign, weight, length, breadth, height } = req.body || {};
+  const prefs = {
+    courier_priority: Array.isArray(courier_priority) ? courier_priority.slice(0, 10).map(String) : [],
+    allow_auto_assign: allow_auto_assign !== false,
+    weight: parseFloat(weight) || 0.5, length: parseFloat(length) || 15,
+    breadth: parseFloat(breadth) || 12, height: parseFloat(height) || 8,
+    // Air-only-for-Express is NOT vendor-controlled — always enforced on
+    // the vendor side, so this field is intentionally not accepted here.
+    enforce_air_for_express: true,
+  };
+  await mdb.collection('vendor_profiles').updateOne(
+    { vendor_name: req.vendor },
+    { $set: { bulk_ship_prefs: prefs, updated_at: new Date().toISOString() } },
+    { upsert: true }
+  );
+  res.json({ success: true, preferences: prefs });
+});
+
 // ── Admin bulk-ship — admin acts on behalf of a selected vendor ────────────
 // Mirrors the vendor-side bulk-ship tool exactly (same shared functions
 // underneath), but takes an explicit vendor_name instead of deriving the
 // vendor from the caller's own session, since admin manages many vendors.
-// Moved here per explicit request: vendors no longer get self-serve access
-// to this tool — admin creates bulk shipments on their behalf.
+// Kept alongside the vendor-side copy — admin can act on behalf of any
+// vendor from here too, with full control over the air-only-for-Express
+// toggle (which vendors cannot turn off on their own side).
 async function assertRealVendor(vendorName) {
   const list = await getVendorList();
   if (!list.includes(vendorName)) throw httpErr(400, "Unknown vendor");
