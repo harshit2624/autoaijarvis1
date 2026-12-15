@@ -29946,7 +29946,7 @@ app.post("/admin/return-requests/:id/store-credit", adminAuth, async (req, res) 
 });
 
 // ── Shared: create reverse/forward shipment for a return/exchange request ─
-async function createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode = 'Surface', warehouseId, warehouseName }) {
+async function createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode = 'Surface', warehouseId, warehouseName, courierId }) {
   // direction: 'reverse' = customer→vendor (pickup from customer)
   //            'forward' = vendor→customer (send exchange item out)
   const isReverse = direction === 'reverse';
@@ -30155,11 +30155,32 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       // ("ShipMozo order pushed (ID:undefined) but AWB not yet assigned")
       // instead of surfacing ShipMozo's real rejection reason.
       if (!smOrderId) throw new Error(push.data?.message || push.data?.data?.error || JSON.stringify(push.data));
+
+      // Admin/vendor explicitly picked a courier from the Check Availability
+      // list — skip auto-assign entirely and assign that exact courier_id.
+      if (courierId) {
+        const picked = await shipmozoAssignCourierId(smHeaders, smOrderId, courierId);
+        if (picked.awb) return { awb: picked.awb, courier: picked.courier || 'shipmozo' };
+        throw new Error(`ShipMozo return order pushed (ID:${smOrderId}) but courier assignment failed: ${picked.error}`);
+      }
+
       const assign = await safeJson(fetch('https://shipping-api.com/app/api/v1/auto-assign-order',{method:'POST',headers:smHeaders,body:JSON.stringify({order_id:smOrderId})}));
       const awbNum = assign.data?.awb_number || assign.data?.data?.awb_number || push.data?.awb_number;
       const courierName = assign.data?.courier_company || assign.data?.data?.courier_company;
       if (awbNum) return { awb: awbNum, courier: courierName || 'shipmozo' };
-      throw new Error(`ShipMozo return order pushed (ID:${smOrderId}) but AWB not yet assigned.`);
+
+      // Same safety net the forward/vendor-order flow already has — ShipMozo's
+      // panel-side Auto Assign rule can fail to match ("Courier rule not
+      // matched") even when couriers ARE genuinely serviceable on this lane.
+      // Reverse pickups never had this fallback at all, so a rule mismatch
+      // meant the whole reverse shipment failed outright with no recovery.
+      const manual = await shipmozoManualAssign(smHeaders, smOrderId, {
+        pickupPincode: pickup.zip, deliveryPincode: vendorAddr.zip,
+        paymentType: 'PREPAID', orderAmount: itemVal,
+        weightGrams: Math.round(parseFloat(weight) * 1000), length, breadth, height,
+      });
+      if (manual.awb) return { awb: manual.awb, courier: manual.courier || 'shipmozo' };
+      throw new Error(`ShipMozo return order pushed (ID:${smOrderId}) but AWB not yet assigned. Manual fallback: ${manual.error || 'failed'}.`);
     }
 
     const smPayload = {
@@ -30187,11 +30208,25 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
     // ShipMozo returns HTTP 200 even on business failures — check for a
     // real order_id, not push.ok (HTTP status alone).
     if (!smOrderId) throw new Error(push.data?.message || push.data?.data?.error || JSON.stringify(push.data));
+
+    if (courierId) {
+      const picked = await shipmozoAssignCourierId(smHeaders, smOrderId, courierId);
+      if (picked.awb) return { awb: picked.awb, courier: picked.courier || 'shipmozo' };
+      throw new Error(`ShipMozo order pushed (ID:${smOrderId}) but courier assignment failed: ${picked.error}`);
+    }
+
     const assign = await safeJson(fetch('https://shipping-api.com/app/api/v1/auto-assign-order',{method:'POST',headers:smHeaders,body:JSON.stringify({order_id:smOrderId})}));
     const awbNum = assign.data?.awb_number || assign.data?.data?.awb_number || push.data?.awb_number;
     const courierName = assign.data?.courier_company || assign.data?.data?.courier_company;
     if (awbNum) return { awb: awbNum, courier: courierName || 'shipmozo' };
-    throw new Error(`ShipMozo order pushed (ID:${smOrderId}) but AWB not yet assigned.`);
+
+    const manual = await shipmozoManualAssign(smHeaders, smOrderId, {
+      pickupPincode: vendorAddr.zip, deliveryPincode: delivery.zip,
+      paymentType: 'PREPAID', orderAmount: itemVal,
+      weightGrams: Math.round(parseFloat(weight) * 1000), length, breadth, height,
+    });
+    if (manual.awb) return { awb: manual.awb, courier: manual.courier || 'shipmozo' };
+    throw new Error(`ShipMozo order pushed (ID:${smOrderId}) but AWB not yet assigned. Manual fallback: ${manual.error || 'failed'}.`);
   }
   throw new Error('Unknown partner: ' + partner);
 }
@@ -30287,10 +30322,36 @@ app.get("/vendor/shipping/warehouses", vendorAuth, async (req, res) => {
 
 // ── Admin: create shipment for return/exchange request ─────────────────────
 // Rate check for return request shipment
+// Shared ShipMozo rate-check for a return/exchange shipment — reverse
+// (customer→vendor pickup) checks pickup=customer pincode, delivery=vendor's
+// own pincode; forward (vendor→customer) is the other way round. Lets admin/
+// vendor see every serviceable courier up front (with a courier_id each)
+// instead of trusting auto-assign blind and only finding out it failed
+// after the fact.
+async function shipmozoRateCheckForRR(creds, rr, { direction, weight, length, breadth, height }) {
+  if (!creds.public_key || !(creds.private_key || creds.api_key)) return { error: 'ShipMozo public and private keys required.' };
+  const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
+  const vendorPin = creds.return_pincode || creds.pickup_pincode || '';
+  const customerPin = rr.customer_pincode || rr.customer_zip || '';
+  const pickupPincode   = direction === 'reverse' ? customerPin : vendorPin;
+  const deliveryPincode = direction === 'reverse' ? vendorPin : customerPin;
+  const itemVal = (rr.items || []).reduce((s, it) => s + parseFloat(it.price || 0) * (it.qty || 1), 0);
+  const result = await shipmozoRateCalculator(smHeaders, {
+    pickupPincode, deliveryPincode, paymentType: 'PREPAID', orderAmount: itemVal || 500,
+    weightGrams: Math.round((parseFloat(weight) || 0.5) * 1000), length, breadth, height,
+  });
+  if (result.error) return { error: result.error };
+  return {
+    rates: result.couriers
+      .map(c => ({ courier_id: c.id, courier_name: c.name, charge: parseFloat(c.total_charges) || 0, estimated_days: c.estimated_delivery || null }))
+      .sort((a, b) => a.charge - b.charge),
+  };
+}
+
 app.post("/admin/return-requests/:id/rate-check", adminAuth, async (req, res) => {
   try {
-    const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, pickup_location, destination = 'cc' } = req.body || {};
-    const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { customer_pincode:1, vendor_name:1, _id:0 } });
+    const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, pickup_location, destination = 'cc', direction = 'reverse' } = req.body || {};
+    const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { customer_pincode:1, vendor_name:1, items:1, _id:0 } });
     if (!rr) return res.status(404).json({ error: 'Request not found' });
     const credRow = destination === 'vendor'
       ? await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: rr.vendor_name, partner, active: 1 })
@@ -30312,13 +30373,17 @@ app.post("/admin/return-requests/:id/rate-check", adminAuth, async (req, res) =>
       const rates = parseDelhiveryRates(d);
       return res.json({ rates, chargeable_weight: chargeable });
     }
-    res.json({ rates: [], message: 'Rate check only available for Delhivery' });
+    if (partner === 'shipmozo') {
+      const result = await shipmozoRateCheckForRR(creds, rr, { direction, weight, length, breadth, height });
+      return res.json(result.error ? { rates: [], error: result.error } : { rates: result.rates });
+    }
+    res.json({ rates: [], message: 'Rate check only available for Delhivery and ShipMozo' });
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
 app.post("/admin/return-requests/:id/create-shipment", adminAuth, async (req, res) => {
   try {
-    const { direction, partner, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', warehouseId, warehouseName, destination = 'cc' } = req.body || {};
+    const { direction, partner, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', warehouseId, warehouseName, destination = 'cc', courier_id } = req.body || {};
     if (!direction || !partner) return res.status(400).json({ error: 'direction and partner required' });
     if (!['reverse','forward'].includes(direction)) return res.status(400).json({ error: 'direction must be reverse or forward' });
 
@@ -30353,7 +30418,7 @@ app.post("/admin/return-requests/:id/create-shipment", adminAuth, async (req, re
       } catch {}
     }
 
-    const result = await createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode: shipMode||'Surface', warehouseId, warehouseName });
+    const result = await createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode: shipMode||'Surface', warehouseId, warehouseName, courierId: courier_id });
 
     // Save AWB to return_request doc
     const field = direction === 'reverse' ? 'reverse_shipment' : 'forward_shipment';
@@ -30414,9 +30479,9 @@ app.put("/vendor/return-requests/:id/awb", vendorAuth, async (req, res) => {
 
 app.post("/vendor/return-requests/:id/rate-check", vendorAuth, async (req, res) => {
   try {
-    const { partner, weight = 0.5, length = 15, breadth = 12, height = 8 } = req.body || {};
+    const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, direction = 'reverse' } = req.body || {};
     const vendorRegex = new RegExp('^' + req.vendor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
-    const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id, vendor_name: { $regex: vendorRegex } }, { projection: { customer_pincode:1, _id:0 } });
+    const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id, vendor_name: { $regex: vendorRegex } }, { projection: { customer_pincode:1, items:1, _id:0 } });
     if (!rr) return res.status(404).json({ error: 'Request not found' });
     const credRow = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: req.vendor, partner, active: 1 });
     if (!credRow) return res.status(404).json({ error: `${partner} not connected` });
@@ -30433,13 +30498,17 @@ app.post("/vendor/return-requests/:id/rate-check", vendorAuth, async (req, res) 
       const rates = parseDelhiveryRates(d);
       return res.json({ rates, chargeable_weight: chargeable });
     }
-    res.json({ rates: [], message: 'Rate check only available for Delhivery' });
+    if (partner === 'shipmozo') {
+      const result = await shipmozoRateCheckForRR(creds, rr, { direction, weight, length, breadth, height });
+      return res.json(result.error ? { rates: [], error: result.error } : { rates: result.rates });
+    }
+    res.json({ rates: [], message: 'Rate check only available for Delhivery and ShipMozo' });
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
 app.post("/vendor/return-requests/:id/create-shipment", vendorAuth, async (req, res) => {
   try {
-    const { direction, partner, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', warehouseId, warehouseName } = req.body || {};
+    const { direction, partner, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', warehouseId, warehouseName, courier_id } = req.body || {};
     if (!direction || !partner) return res.status(400).json({ error: 'direction and partner required' });
     if (!['reverse','forward'].includes(direction)) return res.status(400).json({ error: 'direction must be reverse or forward' });
 
@@ -30468,7 +30537,7 @@ app.post("/vendor/return-requests/:id/create-shipment", vendorAuth, async (req, 
       } catch {}
     }
 
-    const result = await createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode: shipMode||'Surface', warehouseId, warehouseName });
+    const result = await createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode: shipMode||'Surface', warehouseId, warehouseName, courierId: courier_id });
 
     const field = direction === 'reverse' ? 'reverse_shipment' : 'forward_shipment';
     await mdb.collection('return_requests').updateOne(

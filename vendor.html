@@ -3658,6 +3658,8 @@
     const [shipMode, setShipMode] = useState('Surface');
     const [rateInfo, setRateInfo] = useState(null);
     const [rateLoading, setRateLoading] = useState(false);
+    const [selectedCourierId, setSelectedCourierId] = useState('');
+    const [checkDirection, setCheckDirection] = useState('reverse');
     const [creating, setCreating] = useState('');
     const [msg, setMsg]           = useState(null);
     const [manualDir,     setManualDir]     = useState('reverse');
@@ -3696,11 +3698,11 @@
 
     const checkRates = async () => {
       if (!partner) return;
-      setRateLoading(true); setRateInfo(null);
+      setRateLoading(true); setRateInfo(null); setSelectedCourierId('');
       try {
         const r = await fetch(`${API}/vendor/return-requests/${rr.request_id}/rate-check`, {
           method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
-          body: JSON.stringify({ partner, weight:parseFloat(weight)||0.5, length:parseFloat(length)||15, breadth:parseFloat(breadth)||12, height:parseFloat(height)||8 }),
+          body: JSON.stringify({ partner, direction: checkDirection, weight:parseFloat(weight)||0.5, length:parseFloat(length)||15, breadth:parseFloat(breadth)||12, height:parseFloat(height)||8 }),
         });
         const d = await r.json();
         setRateInfo(d);
@@ -3712,13 +3714,15 @@
       if (!partner) { setMsg({type:'error',text:'Select a shipping partner first.'}); return; }
       setCreating(direction); setMsg(null);
       try {
+        const courierId = (checkDirection === direction) ? selectedCourierId : '';
         const r = await fetch(`${API}/vendor/return-requests/${rr.request_id}/create-shipment`, {
           method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
-          body: JSON.stringify({ direction, partner, weight:parseFloat(weight)||0.5, length:parseFloat(length)||15, breadth:parseFloat(breadth)||12, height:parseFloat(height)||8, shipMode, warehouseId: warehouse?.id||'', warehouseName: warehouse?.name||'' }),
+          body: JSON.stringify({ direction, partner, weight:parseFloat(weight)||0.5, length:parseFloat(length)||15, breadth:parseFloat(breadth)||12, height:parseFloat(height)||8, shipMode, warehouseId: warehouse?.id||'', warehouseName: warehouse?.name||'', courier_id: courierId||undefined }),
         });
         const d = await r.json();
         if (!r.ok) throw new Error(d.error);
-        setMsg({type:'success',text:`${direction==='reverse'?'Reverse':'Forward'} shipment created! AWB: ${d.awb}`});
+        setMsg({type:'success',text:`${direction==='reverse'?'Reverse':'Forward'} shipment created! AWB: ${d.awb}${courierId?' (your picked courier)':''}`});
+        setRateInfo(null); setSelectedCourierId('');
         onUpdated && onUpdated();
       } catch(e){ setMsg({type:'error',text:e.message}); }
       setCreating('');
@@ -3843,11 +3847,21 @@
                   </select>
                 </div>
               )}
-              {partner==='delhivery' && (
+              {isExchange && (partner==='delhivery'||partner==='shipmozo') && (
+                <div>
+                  <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Leg</div>
+                  <select value={checkDirection} onChange={e=>{setCheckDirection(e.target.value);setRateInfo(null);setSelectedCourierId('');}}
+                    style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 8px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:11,outline:'none'}}>
+                    <option value="reverse">↩ Reverse</option>
+                    <option value="forward">→ Forward</option>
+                  </select>
+                </div>
+              )}
+              {(partner==='delhivery'||partner==='shipmozo') && (
                 <div style={{display:'flex',alignItems:'flex-end'}}>
                   <button onClick={checkRates} disabled={rateLoading}
                     style={{fontSize:10,padding:'6px 10px',borderRadius:6,border:'1px solid var(--yellow)',background:'transparent',color:'var(--yellow)',cursor:'pointer',fontFamily:'var(--font-family)'}}>
-                    {rateLoading?'Checking…':'₹ Check Rate'}
+                    {rateLoading?'Checking…':'🔎 Check Availability'}
                   </button>
                 </div>
               )}
@@ -3855,7 +3869,20 @@
 
             {rateInfo && (
               <div style={{marginBottom:10,padding:'8px 12px',borderRadius:7,background:rateInfo.error?'rgba(239,68,68,0.08)':'rgba(16,185,129,0.08)',border:`1px solid ${rateInfo.error?'rgba(239,68,68,0.3)':'rgba(16,185,129,0.3)'}`,fontSize:11}}>
-                {rateInfo.error ? `❌ ${rateInfo.error}` : (
+                {rateInfo.error ? `❌ ${rateInfo.error}` : partner==='shipmozo' ? (
+                  <div style={{display:'flex',flexDirection:'column',gap:4,maxHeight:180,overflowY:'auto'}}>
+                    {(rateInfo.rates||[]).length===0 && <div style={{color:'var(--text-muted)'}}>No courier serviceable on this lane.</div>}
+                    {(rateInfo.rates||[]).map((r,i)=>(
+                      <label key={i} style={{display:'flex',alignItems:'center',gap:8,cursor:'pointer',padding:'4px 6px',borderRadius:5,background:String(selectedCourierId)===String(r.courier_id)?'rgba(16,185,129,0.12)':'transparent'}}>
+                        <input type="radio" name="rr-courier" checked={String(selectedCourierId)===String(r.courier_id)} onChange={()=>setSelectedCourierId(r.courier_id)} style={{accentColor:'var(--green)'}}/>
+                        <span style={{color:'var(--text)',flex:1}}>{r.courier_name}</span>
+                        <strong style={{color:'var(--green)'}}>₹{r.charge}</strong>
+                        {r.estimated_days&&<span style={{color:'var(--text-muted)',fontSize:10}}>{r.estimated_days}d</span>}
+                      </label>
+                    ))}
+                    {selectedCourierId && <div style={{fontSize:10,color:'var(--green)',marginTop:2}}>✓ Will book this courier for the {checkDirection==='reverse'?'Reverse Pickup':'Forward Shipment'} button below.</div>}
+                  </div>
+                ) : (
                   <div style={{display:'flex',gap:16,flexWrap:'wrap'}}>
                     {(rateInfo.rates||[]).map((r,i)=>(
                       <div key={i} style={{color:'var(--text)'}}>
