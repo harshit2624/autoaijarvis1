@@ -7584,7 +7584,8 @@
         const r = await fetch(`${API}/admin/delays/declare`, { method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify(body) });
         const d = await r.json();
         if (!r.ok) throw new Error(d.error || 'Failed');
-        setMsg({type:'success', text:`Delay logged — ${d.orders_affected_count} order${d.orders_affected_count!==1?'s':''} covered, ${d.customers_notified} customer${d.customers_notified!==1?'s':''} notified. Penalties paused until ${form.eta_date}.`});
+        const skippedNote = d.skipped_already_dispatched?.length ? ` ⚠ Skipped ${d.skipped_already_dispatched.length} already-dispatched order(s): ${d.skipped_already_dispatched.join(', ')}.` : '';
+        setMsg({type:'success', text:`Delay logged — ${d.orders_affected_count} order${d.orders_affected_count!==1?'s':''} covered, ${d.customers_notified} customer${d.customers_notified!==1?'s':''} notified. Penalties paused until ${form.eta_date}.${skippedNote}`});
         setForm({ vendor_name: '', scope: 'single', order_ids: '', product_id: '', product_title: '', reason_code: '', eta_date: '' });
         setSelected(new Set());
         load();

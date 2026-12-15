@@ -804,9 +804,27 @@ const DELAY_REASON_CODES = {
   other:            'an internal production delay',
 };
 
+// A delay is about the VENDOR not having dispatched yet — "ready" (AWB
+// already assigned, awaiting courier pickup) and anything past it is no
+// longer the vendor's dispatch delay to declare; it's the courier's pickup/
+// transit problem instead (and that order already has real tracking, so the
+// customer isn't being left in the dark the way an undispatched order is).
+const DELAY_ELIGIBLE_STAGES = ['new', 'confirmed', 'partial'];
+
 async function resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id, product_ids }) {
   if (scope === 'single' || scope === 'bulk') {
-    return [...new Set((order_ids || []).map(String))];
+    const ids = [...new Set((order_ids || []).map(String))];
+    if (!ids.length) return { eligible: [], ineligible: [] };
+    const vsRows = await mdb.collection('order_vendor_stage').find(
+      { shopify_id: { $in: ids }, vendor_name },
+      { projection: { shopify_id: 1, stage: 1, _id: 0 } }
+    ).toArray();
+    const stageById = new Map(vsRows.map(r => [r.shopify_id, r.stage]));
+    // No order_vendor_stage row at all defaults to 'new' (same default used
+    // everywhere else a stage is read) — still eligible, not rejected.
+    const eligible = ids.filter(id => DELAY_ELIGIBLE_STAGES.includes(stageById.get(id) || 'new'));
+    const ineligible = ids.filter(id => !eligible.includes(id));
+    return { eligible, ineligible: ineligible.map(id => ({ shopify_id: id, stage: stageById.get(id) || 'new' })) };
   }
   // 'products' (plural) — select-all-at-once across several flagged
   // products in one declaration, same vendor. 'product' (singular) kept for
@@ -818,14 +836,14 @@ async function resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id,
       { projection: { shopify_id: 1, _id: 0 } }
     ).toArray();
     const candidateIds = metas.map(m => m.shopify_id);
-    if (!candidateIds.length) return [];
+    if (!candidateIds.length) return { eligible: [], ineligible: [] };
     const vsRows = await mdb.collection('order_vendor_stage').find(
-      { shopify_id: { $in: candidateIds }, vendor_name, stage: { $in: ['new', 'confirmed', 'partial', 'ready'] } },
+      { shopify_id: { $in: candidateIds }, vendor_name, stage: { $in: DELAY_ELIGIBLE_STAGES } },
       { projection: { shopify_id: 1, _id: 0 } }
     ).toArray();
-    return vsRows.map(r => r.shopify_id);
+    return { eligible: vsRows.map(r => r.shopify_id), ineligible: [] };
   }
-  return [];
+  return { eligible: [], ineligible: [] };
 }
 
 // Declares a delay across 1+ orders: logs delay_remarks (feeds the existing
@@ -835,8 +853,15 @@ async function resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id,
 // admin. Shared by both the admin and vendor declare endpoints.
 async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, product_ids, reason_code, eta_date, created_by }) {
   const reasonLabel = DELAY_REASON_CODES[reason_code] || DELAY_REASON_CODES.other;
-  const shopifyIds = await resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id, product_ids });
-  if (!shopifyIds.length) return { ok: false, error: 'No matching pending orders found for that selection.' };
+  const { eligible: shopifyIds, ineligible } = await resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id, product_ids });
+  if (!shopifyIds.length) {
+    return {
+      ok: false,
+      error: ineligible?.length
+        ? `${ineligible.length} order(s) already dispatched (${ineligible.map(i => i.stage).join(', ')}) — a delay can only be declared before dispatch.`
+        : 'No matching pending orders found for that selection.',
+    };
+  }
   const productIdSet = scope === 'products' ? new Set((product_ids || []).map(Number)) : (scope === 'product' ? new Set([Number(product_id)]) : null);
 
   // AIR-shipping makeup window: dispatch ETA + 2 days (pickup/transit) to
@@ -910,7 +935,12 @@ async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id
 
   waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nDELAY DECLARED\n────────────────\nVENDOR   ${vendor_name}\nPRODUCT  ${productSummary || '—'}\nSCOPE    ${scope}\nREASON   ${reasonLabel}\nETA      ${eta_date}\nORDERS   ${shopifyIds.length} (${notified} customers notified)\n────────────────\nPenalties paused on these orders until the ETA.\n\`\`\``).catch(() => {});
 
-  return { ok: true, id: String(inserted.insertedId), orders_affected_count: shopifyIds.length, customers_notified: notified };
+  return {
+    ok: true, id: String(inserted.insertedId), orders_affected_count: shopifyIds.length, customers_notified: notified,
+    skipped_already_dispatched: ineligible?.length
+      ? ineligible.map(i => `${i.shopify_id} (${i.stage})`)
+      : undefined,
+  };
 }
 
 // Groups pending (undispatched 4+ days) orders by vendor+product so ops/
@@ -918,7 +948,7 @@ async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id
 // excludes anything already covered by an active (future-ETA) delay_remark.
 async function getAutoFlaggedDelays(vendorFilter = null) {
   const cutoff = Date.now() - 4 * 86400000;
-  const query = { stage: { $in: ['new', 'confirmed', 'partial', 'ready'] }, stage_started_at: { $gt: 0, $lt: cutoff } };
+  const query = { stage: { $in: DELAY_ELIGIBLE_STAGES }, stage_started_at: { $gt: 0, $lt: cutoff } };
   if (vendorFilter) query.vendor_name = vendorFilter;
   const rows = await mdb.collection('order_vendor_stage').find(query, { projection: { shopify_id: 1, vendor_name: 1, stage_started_at: 1, _id: 0 } }).toArray();
   if (!rows.length) return [];
