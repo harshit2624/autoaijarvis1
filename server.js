@@ -7250,20 +7250,34 @@ function dedupeByWeightBracket(options, requestedWeightKg) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push({ option: o, bracketKg });
   }
+  // Tag bracketKg onto every returned option (even single/untagged ones)
+  // so matching can tell a well-fit option (same order of magnitude as the
+  // actual parcel) from a technically-available-but-oversized one.
   const result = [];
   for (const entries of groups.values()) {
     if (entries.length === 1 || entries.every(e => e.bracketKg == null)) {
-      // No bracket info to dedupe on (e.g. Delhivery direct's Surface/
-      // Express) — keep every entry as-is.
-      entries.forEach(e => result.push(e.option));
+      entries.forEach(e => result.push({ ...e.option, bracketKg: e.bracketKg }));
       continue;
     }
     const withBracket = entries.filter(e => e.bracketKg != null);
     const fitting = withBracket.filter(e => e.bracketKg >= requestedWeightKg).sort((a, b) => a.bracketKg - b.bracketKg);
     const best = fitting[0] || withBracket.sort((a, b) => b.bracketKg - a.bracketKg)[0];
-    result.push(best.option);
+    result.push({ ...best.option, bracketKg: best.bracketKg });
   }
   return result;
+}
+
+// A courier "matches" a priority pick only if ITS bracket is a reasonably
+// close fit to the actual parcel — not just the cheapest/closest available
+// bracket of that name at any size. Without this, "Delhivery Express"
+// ranked #1 over "Delhivery Surface" #2 could win on a 2KG-bracket rate
+// card for a 0.5kg parcel (the only "Express" product ShipMozo had on that
+// lane) instead of falling through to Surface's genuine 0.5KG-bracket rate
+// — technically available, but a bad, overpriced fit the vendor never
+// wanted used ahead of a properly-sized cheaper option one rank down.
+function bracketFitsWeight(bracketKg, requestedWeightKg) {
+  if (bracketKg == null) return true; // no bracket info (e.g. Delhivery direct) — always fine
+  return bracketKg <= Math.max(requestedWeightKg * 2, requestedWeightKg + 0.5);
 }
 
 app.get("/vendor/orders/bulk-ship/known-couriers", vendorAuth, (req, res) => {
@@ -7335,7 +7349,7 @@ app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
       if (!options.length) { unresolved.push(sid); continue; }
       let chosen = null, tier = null;
       for (let i = 0; i < priorityList.length; i++) {
-        const matches = options.filter(o => courierMatchesPriority(o.courier_name, priorityList[i]));
+        const matches = options.filter(o => courierMatchesPriority(o.courier_name, priorityList[i]) && bracketFitsWeight(o.bracketKg, weight));
         if (matches.length) { chosen = matches.slice().sort((a, b) => a.charge - b.charge)[0]; tier = i + 1; break; }
       }
       if (chosen) {
