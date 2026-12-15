@@ -813,18 +813,52 @@ const DELAY_ELIGIBLE_STAGES = ['new', 'confirmed', 'partial'];
 
 async function resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id, product_ids }) {
   if (scope === 'single' || scope === 'bulk') {
-    const ids = [...new Set((order_ids || []).map(String))];
-    if (!ids.length) return { eligible: [], ineligible: [] };
+    const rawInputs = [...new Set((order_ids || []).map(String).map(s => s.trim()).filter(Boolean))];
+    if (!rawInputs.length) return { eligible: [], ineligible: [] };
+
+    // Admin/vendor types human-readable Shopify order NUMBERS here (the
+    // field's own placeholder says "Order number, e.g. 3912") — not the long
+    // internal shopify_id. This used to treat whatever was typed AS the
+    // shopify_id directly, so a typed order number never matched any real
+    // order_vendor_stage/order_meta row: the delay_remarks/OVS write still
+    // "succeeded" (against a garbage key), so the admin saw no error, but
+    // no customer lookup ever resolved — meta came back null, so the whole
+    // WA-notify step silently no-opped. Resolve via order_meta.order_name
+    // (digits-only match) first.
+    const digitsOnly = rawInputs.map(s => s.replace(/\D/g, '')).filter(Boolean);
+    const metas = digitsOnly.length
+      ? await mdb.collection('order_meta').find(
+          { order_name: { $in: digitsOnly.map(n => `#${n}`) } },
+          { projection: { shopify_id: 1, order_name: 1, _id: 0 } }
+        ).toArray()
+      : [];
+    const shopifyIdByNumber = new Map(metas.map(m => [m.order_name.replace(/\D/g, ''), m.shopify_id]));
+
+    const ids = [];
+    const unresolved = [];
+    for (const raw of rawInputs) {
+      const digits = raw.replace(/\D/g, '');
+      if (shopifyIdByNumber.has(digits)) ids.push(shopifyIdByNumber.get(digits));
+      // Not found by order number — if it's already long enough to plausibly
+      // BE a real internal shopify_id (order numbers are at most a few
+      // thousand/million; shopify_id is 13+ digits), accept it as-is for
+      // back-compat with any caller already passing a real shopify_id.
+      else if (digits.length >= 10) ids.push(digits);
+      else unresolved.push(raw);
+    }
+    const uniqueIds = [...new Set(ids)];
+    if (!uniqueIds.length) return { eligible: [], ineligible: [], unresolved };
+
     const vsRows = await mdb.collection('order_vendor_stage').find(
-      { shopify_id: { $in: ids }, vendor_name },
+      { shopify_id: { $in: uniqueIds }, vendor_name },
       { projection: { shopify_id: 1, stage: 1, _id: 0 } }
     ).toArray();
     const stageById = new Map(vsRows.map(r => [r.shopify_id, r.stage]));
     // No order_vendor_stage row at all defaults to 'new' (same default used
     // everywhere else a stage is read) — still eligible, not rejected.
-    const eligible = ids.filter(id => DELAY_ELIGIBLE_STAGES.includes(stageById.get(id) || 'new'));
-    const ineligible = ids.filter(id => !eligible.includes(id));
-    return { eligible, ineligible: ineligible.map(id => ({ shopify_id: id, stage: stageById.get(id) || 'new' })) };
+    const eligible = uniqueIds.filter(id => DELAY_ELIGIBLE_STAGES.includes(stageById.get(id) || 'new'));
+    const ineligible = uniqueIds.filter(id => !eligible.includes(id));
+    return { eligible, ineligible: ineligible.map(id => ({ shopify_id: id, stage: stageById.get(id) || 'new' })), unresolved };
   }
   // 'products' (plural) — select-all-at-once across several flagged
   // products in one declaration, same vendor. 'product' (singular) kept for
@@ -853,11 +887,13 @@ async function resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id,
 // admin. Shared by both the admin and vendor declare endpoints.
 async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, product_ids, reason_code, eta_date, created_by }) {
   const reasonLabel = DELAY_REASON_CODES[reason_code] || DELAY_REASON_CODES.other;
-  const { eligible: shopifyIds, ineligible } = await resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id, product_ids });
+  const { eligible: shopifyIds, ineligible, unresolved } = await resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id, product_ids });
   if (!shopifyIds.length) {
     return {
       ok: false,
-      error: ineligible?.length
+      error: unresolved?.length
+        ? `Couldn't find a matching order for: ${unresolved.join(', ')} — check the order number(s).`
+        : ineligible?.length
         ? `${ineligible.length} order(s) already dispatched (${ineligible.map(i => i.stage).join(', ')}) — a delay can only be declared before dispatch.`
         : 'No matching pending orders found for that selection.',
     };
@@ -940,6 +976,7 @@ async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id
     skipped_already_dispatched: ineligible?.length
       ? ineligible.map(i => `${i.shopify_id} (${i.stage})`)
       : undefined,
+    skipped_not_found: unresolved?.length ? unresolved : undefined,
   };
 }
 
