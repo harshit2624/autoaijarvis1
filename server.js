@@ -7230,6 +7230,42 @@ function courierMatchesPriority(optionName, priorityName) {
   return a.includes(b) || b.includes(a);
 }
 
+// Aggregators (ShipMozo especially) expose the SAME physical courier/mode
+// as several separate rate-card entries, one per weight bracket — "Delhivery
+// Air 0.5KG", "Delhivery Air 2KG", "Delhivery Surface 5KG" etc. Left
+// unfiltered, a priority pick of "Delhivery Surface" could match ANY of
+// those brackets and the cheapest-of-matches sort could land on a wrong,
+// oversized bracket having nothing to do with the vendor's actual parcel
+// weight. Collapse each distinct courier identity (name with the bracket
+// stripped) down to the single bracket that actually fits the shipment:
+// the smallest one at or above the requested weight, or the largest
+// available if the parcel is heavier than every bracket on offer.
+function dedupeByWeightBracket(options, requestedWeightKg) {
+  const groups = new Map(); // "partner|base name" -> [{option, bracketKg}]
+  for (const o of options) {
+    const m = (o.courier_name || '').match(/(\d+(?:\.\d+)?)\s*kg/i);
+    const bracketKg = m ? parseFloat(m[1]) : null;
+    const base = (o.courier_name || '').replace(/\s*\d+(?:\.\d+)?\s*kg\b/i, '').trim();
+    const key = o.partner + '|' + base;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ option: o, bracketKg });
+  }
+  const result = [];
+  for (const entries of groups.values()) {
+    if (entries.length === 1 || entries.every(e => e.bracketKg == null)) {
+      // No bracket info to dedupe on (e.g. Delhivery direct's Surface/
+      // Express) — keep every entry as-is.
+      entries.forEach(e => result.push(e.option));
+      continue;
+    }
+    const withBracket = entries.filter(e => e.bracketKg != null);
+    const fitting = withBracket.filter(e => e.bracketKg >= requestedWeightKg).sort((a, b) => a.bracketKg - b.bracketKg);
+    const best = fitting[0] || withBracket.sort((a, b) => b.bracketKg - a.bracketKg)[0];
+    result.push(best.option);
+  }
+  return result;
+}
+
 app.get("/vendor/orders/bulk-ship/known-couriers", vendorAuth, (req, res) => {
   res.json({ couriers: KNOWN_COURIERS });
 });
@@ -7290,7 +7326,7 @@ app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
           charge: parseFloat(r.charge) || 0,
         }));
       }));
-      return { sid, options: perPartner.flat() };
+      return { sid, options: dedupeByWeightBracket(perPartner.flat(), weight) };
     });
 
     const assignments = [];
