@@ -7420,12 +7420,30 @@ app.get("/vendor/orders/bulk-ship/known-couriers", vendorAuth, (req, res) => {
   res.json({ couriers: KNOWN_COURIERS });
 });
 
+// Server-trusted Express set for enforcement — reads the same cached
+// shipping_method order_meta already stores (see snapshotOrder), so a
+// vendor can't just omit an order's id from air_only_ids client-side to
+// dodge the lock. Only consulted when the vendor is NOT unlocked; when
+// unlocked, whatever the vendor's own UI sends is trusted as-is (same as
+// admin's copy always has been).
+async function realExpressIds(shopifyIds) {
+  const metas = await mdb.collection('order_meta').find(
+    { shopify_id: { $in: shopifyIds.map(String) } },
+    { projection: { shopify_id: 1, shipping_method: 1, _id: 0 } }
+  ).toArray();
+  return new Set(metas.filter(m => /express/i.test(m.shipping_method || '')).map(m => m.shopify_id));
+}
+async function enforcedAirOnlyIds(vendorName, shopifyIds, clientAirOnlyIds) {
+  if (await isExpressBypassUnlocked(vendorName)) return new Set((clientAirOnlyIds || []).map(String));
+  return realExpressIds(shopifyIds);
+}
+
 app.post("/vendor/orders/bulk-ship/coverage", vendorAuth, async (req, res) => {
   try {
     const { shopify_ids, weight = 0.5, length = 15, breadth = 12, height = 8, air_only_ids } = req.body || {};
     if (!Array.isArray(shopify_ids) || !shopify_ids.length) return res.status(400).json({ error: "shopify_ids required" });
     let perOrder = await gatherOrderOptions(req.vendor, shopify_ids, { weight, length, breadth, height });
-    perOrder = applyAirOnlyEnforcement(perOrder, new Set((air_only_ids || []).map(String)));
+    perOrder = applyAirOnlyEnforcement(perOrder, await enforcedAirOnlyIds(req.vendor, shopify_ids, air_only_ids));
     const options = Object.fromEntries(perOrder.map(({ sid, options }) => [sid, options]));
     res.json({ options });
   } catch (err) {
@@ -7442,7 +7460,7 @@ app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
     if (!priorityList.length && !allow_auto_assign) return res.status(400).json({ error: "Add at least one priority courier, or turn on auto-assign." });
 
     let perOrder = await gatherOrderOptions(req.vendor, shopify_ids, { weight, length, breadth, height });
-    perOrder = applyAirOnlyEnforcement(perOrder, new Set((air_only_ids || []).map(String)));
+    perOrder = applyAirOnlyEnforcement(perOrder, await enforcedAirOnlyIds(req.vendor, shopify_ids, air_only_ids));
 
     const assignments = [];
     const unresolved = [];
@@ -7535,6 +7553,55 @@ async function assertRealVendor(vendorName) {
   const list = await getVendorList();
   if (!list.includes(vendorName)) throw httpErr(400, "Unknown vendor");
 }
+
+// Fuzzy-resolve a loosely-typed vendor name (WA admin commands, "unlock
+// express for thefitcheck") against the real vendor list — exact match
+// first, then case-insensitive, then substring either direction.
+async function resolveVendorName(raw) {
+  const name = String(raw || '').trim();
+  if (!name) return null;
+  const list = await getVendorList();
+  if (list.includes(name)) return name;
+  const lower = name.toLowerCase();
+  let hit = list.find(v => v.toLowerCase() === lower);
+  if (hit) return hit;
+  hit = list.find(v => v.toLowerCase().includes(lower) || lower.includes(v.toLowerCase()));
+  return hit || null;
+}
+
+// Per-vendor override — when true, that vendor's OWN bulk-ship panel shows
+// the air-only-for-Express toggle (normally always-on, hidden) so they can
+// bypass it themselves for a run. Admin can flip this from the admin
+// bulk-ship page (per selected vendor) or via a WA command.
+async function setExpressBypassUnlocked(vendorName, unlocked) {
+  await mdb.collection('vendor_profiles').updateOne(
+    { vendor_name: vendorName },
+    { $set: { express_bypass_unlocked: !!unlocked, updated_at: new Date().toISOString() } },
+    { upsert: true }
+  );
+}
+async function isExpressBypassUnlocked(vendorName) {
+  const p = await mdb.collection('vendor_profiles').findOne({ vendor_name: vendorName }, { projection: { express_bypass_unlocked: 1, _id: 0 } });
+  return !!p?.express_bypass_unlocked;
+}
+
+app.get("/vendor/bulk-ship/express-bypass-status", vendorAuth, async (req, res) => {
+  res.json({ unlocked: await isExpressBypassUnlocked(req.vendor) });
+});
+
+app.get("/admin/bulk-ship/express-bypass-status", requirePermission('orders'), async (req, res) => {
+  const vendor_name = req.query.vendor_name;
+  if (!vendor_name) return res.status(400).json({ error: "vendor_name required" });
+  res.json({ unlocked: await isExpressBypassUnlocked(vendor_name) });
+});
+
+app.put("/admin/bulk-ship/express-bypass-status", requirePermission('orders'), async (req, res) => {
+  const { vendor_name, unlocked } = req.body || {};
+  if (!vendor_name) return res.status(400).json({ error: "vendor_name required" });
+  await assertRealVendor(vendor_name);
+  await setExpressBypassUnlocked(vendor_name, !!unlocked);
+  res.json({ success: true, unlocked: !!unlocked });
+});
 
 app.get("/admin/bulk-ship/known-couriers", requirePermission('orders'), (req, res) => {
   res.json({ couriers: KNOWN_COURIERS });
@@ -35497,6 +35564,7 @@ Supported actions:
 - waive_fee — waive the return/exchange fee for an order so the CUSTOMER can complete the return/replacement themselves on their own return page (no fee, no code to enter) — this does NOT create the request itself, just removes the fee. Triggers: "waive the fee for order X", "no fee for X", "fee waiver for X". Fields: order_id.
 - unlock_return — unlock return/exchange eligibility for an order (bypasses the window/vendor restrictions) so the customer can self-serve on their return page. Triggers: "unlock return for order X", "let them return X even though window closed". Fields: order_id.
 - send_demo — send the full customer-facing WhatsApp template demo flow (order confirmation → shipped → delivered → exchange → refund → win-back, one message every few seconds) to a phone number, for showing a prospect/client what the notifications look like. Triggers: "send demo to 9876543210", "demo flow to this number 98765 43210", "show the wa flow to 9876543210". Fields: phone (10-digit Indian mobile number, digits only, strip any +91/91 prefix or spaces).
+- unlock_express_bypass — let a specific VENDOR turn off the "Express orders must ship by air courier only" rule themselves in their own Bulk Shipping page, or lock it back so they can't. Triggers: "unlock express bypass for thefitcheck", "let sicos ship express by surface", "allow odd grab to bypass air-only for express", "lock express bypass back for starlinq", "re-lock express courier rule for elhanan". Fields: vendor_name (the vendor's name/brand as typed, don't guess spelling), enabled (true to unlock/allow bypass, false to lock/re-enforce — default true if the admin's intent is to open it up, false if they say "lock"/"re-lock"/"turn off").
 - resend_order_confirmation — resend the order-CONFIRMED message, for AFTER a payment/advance has already been collected (picks prepaid or COD-advance version automatically based on the order's actual state) — for when a customer says they never got it. Triggers: "send order confirmation to 3421", "resend confirmation for 3421", "order confirmation didn't reach 3421", "send advance collected to 3421", "advance received message didn't go to 3421", "resend the confirmed message for 3421". Fields: order_id, phone (optional — only if the admin names a DIFFERENT number to send to instead of the order's own, e.g. "...on 9950812408").
 - resend_awaiting_confirmation — resend the already-sent "please PAY ₹99 to confirm" ASK message verbatim (no new risk-flag, no track-page lock) — only when the admin says it already went out and didn't arrive. Triggers: "resend the 99 ask for 3241, they say it never arrived", "awaiting confirmation message didn't reach 3241, resend it". Fields: order_id, phone (optional, same as above).
 - send_high_risk_advance_ask — flag a SPECIFIC order as high-risk and send the "pay ₹99, shipping partner shows repeat COD rejections" ask — also locks that order's track page to the pay-₹99 screen until paid or dispatched. This is the normal way to request the ₹99 advance now (the automatic ask is off by default); use this unless the admin explicitly says a message already sent needs resending. Triggers: "send partial awaiting to 3241", "this order looks fishy, ask for 99", "flag 3241 high risk and ask for advance", "send the 99 risk ask to 3241", "chase 3241 for the advance, looks fake". Fields: order_id, phone (optional, same as above).
@@ -35507,6 +35575,7 @@ order_id is the bare Shopify order number, digits only (strip any leading #). Re
 For waive_fee/unlock_return, omit from_size/to_size: {"action":"waive_fee","order_id":"2345","reason":""}
 For issue_store_credit: {"action":"issue_store_credit","order_id":"3042","amount":2131,"reason":""} (amount 0 when none named)
 For send_demo: {"action":"send_demo","phone":"9876543210"}
+For unlock_express_bypass: {"action":"unlock_express_bypass","vendor_name":"THEFITCHECK","enabled":true}
 For resend_order_confirmation/resend_awaiting_confirmation/send_high_risk_advance_ask: {"action":"send_high_risk_advance_ask","order_id":"3421","phone":""} — leave phone empty string unless the admin explicitly named a different number to redirect to.
 
 Message: "${text.replace(/"/g, '\\"')}"`;
@@ -36054,8 +36123,9 @@ async function handleAdminWACommand(fromDigits, text) {
   }
 
   const intent = await parseAdminWACommand(text);
-  if (!intent || intent.action === 'unknown' || (!intent.order_id && intent.action !== 'send_demo')) {
-    await reply(`Didn't catch a command in that. Try things like:\n• "generate exchange of order 3321 from S to M"\n• "replace order 3345"\n• "generate return for 2231"\n• "issue store credit to 2453 for whatever they paid"\n• "issue store credit of 2131 to order 3042"\n• "waive the fee for order 2345"\n• "unlock return for order 2345"\n• "send demo to 9876543210"\n• "send order confirmation to 3421"\n• "send partial awaiting to 3241 on 9950812408"`);
+  const VENDOR_SCOPED_ACTIONS = ['send_demo', 'unlock_express_bypass'];
+  if (!intent || intent.action === 'unknown' || (!intent.order_id && !VENDOR_SCOPED_ACTIONS.includes(intent.action))) {
+    await reply(`Didn't catch a command in that. Try things like:\n• "generate exchange of order 3321 from S to M"\n• "replace order 3345"\n• "generate return for 2231"\n• "issue store credit to 2453 for whatever they paid"\n• "issue store credit of 2131 to order 3042"\n• "waive the fee for order 2345"\n• "unlock return for order 2345"\n• "send demo to 9876543210"\n• "send order confirmation to 3421"\n• "send partial awaiting to 3241 on 9950812408"\n• "unlock express bypass for thefitcheck"\n• "lock express bypass back for sicos"`);
     return;
   }
 
@@ -36069,6 +36139,22 @@ async function handleAdminWACommand(fromDigits, text) {
     } catch (e) {
       console.error('❌ Demo flow send failed:', e.message);
       await reply(`❌ Demo flow failed: ${e.message}`);
+    }
+    return;
+  }
+
+  if (intent.action === 'unlock_express_bypass') {
+    try {
+      const vendorName = await resolveVendorName(intent.vendor_name);
+      if (!vendorName) { await reply(`❌ Couldn't match "${intent.vendor_name}" to a real vendor.`); return; }
+      const enabled = intent.enabled !== false;
+      await setExpressBypassUnlocked(vendorName, enabled);
+      await reply(enabled
+        ? `✅ ${vendorName} can now turn OFF the "Express ships by air courier only" rule themselves in their Bulk Shipping page.`
+        : `🔒 ${vendorName}'s Bulk Shipping page is locked back — Express orders always ship by air courier there, no bypass option.`);
+    } catch (e) {
+      console.error('❌ unlock_express_bypass failed:', e.message);
+      await reply(`❌ Couldn't do that: ${e.message}`);
     }
     return;
   }

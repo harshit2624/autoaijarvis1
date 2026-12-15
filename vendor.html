@@ -6088,14 +6088,22 @@
     const [priorityChain,  setPriorityChain]  = useState([]); // [{courier_name, orderIds:[], items:[{shopify_id,partner,courier_id,courier_name,rate}]}]
     const [remainingIds,   setRemainingIds]   = useState(new Set());
     const [coverageAutoAssign, setCoverageAutoAssign] = useState(true);
-    // Air-only-for-Express is ALWAYS on for vendors — admin controls the
-    // bypass toggle on their own copy of this tool; vendors can't disable it.
-    const enforceAirForExpress = true;
+    // Air-only-for-Express is locked ON for vendors by default — admin can
+    // unlock it per-vendor (admin bulk-ship page, or a WA command), which
+    // lets this specific vendor flip the checkbox themselves. Server still
+    // re-enforces this independently of what gets sent when locked, so the
+    // checkbox here is purely about whether it's even offered.
+    const [bypassUnlocked, setBypassUnlocked] = useState(false);
+    const [enforceAirForExpress, setEnforceAirForExpress] = useState(true);
+    useEffect(() => {
+      fetch(`${API}/vendor/bulk-ship/express-bypass-status`, { headers: { Authorization: `Bearer ${token}` } })
+        .then(r => r.json()).then(d => setBypassUnlocked(!!d.unlocked)).catch(() => {});
+    }, [token]);
     const airOnlyIds = React.useMemo(() => {
-      if (!orders) return [];
+      if (!orders || (bypassUnlocked && !enforceAirForExpress)) return [];
       const expressSet = new Set(orders.filter(o=>o.isExpress).map(o=>o.shopifyId));
       return [...selected].filter(id => expressSet.has(id));
-    }, [orders, selected]);
+    }, [orders, selected, bypassUnlocked, enforceAirForExpress]);
 
     const checkCoverage = async () => {
       if (!selected.size) { setMsg({type:'error', text:'Select at least one order first.'}); return; }
@@ -6418,17 +6426,29 @@
               ))}
             </div>
 
-            {/* Always-on, not a vendor toggle — CROSCROW enforces this for
-                every Express order; only admin's copy of this tool can
-                bypass it for a specific run. */}
-            <div style={{display:'flex',alignItems:'center',gap:8,fontSize:12,marginBottom:16,padding:'10px 12px',borderRadius:8,background:'rgba(249,115,22,0.06)',border:'1px solid rgba(249,115,22,0.3)'}}>
-              <span style={{fontSize:14}}>🛫</span>
-              <span>
-                <b style={{color:'var(--orange)'}}>Air-only for Express orders</b>
-                <span style={{color:'var(--text-muted)'}}> — orders where the customer paid for Express/Super Express shipping are always matched to an air-capable courier only (never surface). This is enforced automatically and can't be turned off here.</span>
-                {airOnlyIds.length>0 && <span style={{color:'var(--orange)',fontWeight:700}}> · {airOnlyIds.length} of your selected orders are Express</span>}
-              </span>
-            </div>
+            {/* Locked by default — CROSCROW enforces air-only-for-Express
+                for every vendor. Admin can unlock a specific vendor (admin
+                bulk-ship page, or a WA command), which turns this into a
+                real checkbox they can flip themselves. */}
+            {bypassUnlocked ? (
+              <label style={{display:'flex',alignItems:'center',gap:8,fontSize:12,cursor:'pointer',marginBottom:16,padding:'10px 12px',borderRadius:8,background:enforceAirForExpress?'rgba(249,115,22,0.06)':'var(--bg-card2)',border:`1px solid ${enforceAirForExpress?'rgba(249,115,22,0.3)':'var(--border)'}`}}>
+                <input type="checkbox" checked={enforceAirForExpress} onChange={e=>setEnforceAirForExpress(e.target.checked)} style={{accentColor:'var(--orange)',width:14,height:14,flexShrink:0}}/>
+                <span>
+                  <b style={{color:enforceAirForExpress?'var(--orange)':'var(--text)'}}>🛫 Air-only for Express orders</b>
+                  <span style={{color:'var(--text-muted)'}}> — orders where the customer paid for Express/Super Express shipping only ever get matched to an air-capable courier (never surface). Admin unlocked this for you — uncheck to bypass for this run.</span>
+                  {airOnlyIds.length>0 && <span style={{color:'var(--orange)',fontWeight:700}}> · {airOnlyIds.length} of your selected orders are Express</span>}
+                </span>
+              </label>
+            ) : (
+              <div style={{display:'flex',alignItems:'center',gap:8,fontSize:12,marginBottom:16,padding:'10px 12px',borderRadius:8,background:'rgba(249,115,22,0.06)',border:'1px solid rgba(249,115,22,0.3)'}}>
+                <span style={{fontSize:14}}>🛫</span>
+                <span>
+                  <b style={{color:'var(--orange)'}}>Air-only for Express orders</b>
+                  <span style={{color:'var(--text-muted)'}}> — orders where the customer paid for Express/Super Express shipping are always matched to an air-capable courier only (never surface). This is enforced automatically and can't be turned off here.</span>
+                  {airOnlyIds.length>0 && <span style={{color:'var(--orange)',fontWeight:700}}> · {airOnlyIds.length} of your selected orders are Express</span>}
+                </span>
+              </div>
+            )}
 
             <div style={{display:'flex',gap:6,marginBottom:18,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:9,padding:4,width:'fit-content'}}>
               {[{id:'coverage',label:'🔎 Availability-first (new)'},{id:'priority',label:'📋 Priority-first (classic)'}].map(m=>(
@@ -6458,7 +6478,7 @@
                               <span style={{fontSize:11,fontWeight:800,color:'var(--teal)',width:16,textAlign:'center',flex:'none'}}>{i+1}</span>
                               <CourierBadge name={c.courier_name}/>
                               <span style={{fontSize:13,fontWeight:600,flex:1}}>{c.courier_name}</span>
-                              <span style={{fontSize:11,color:'var(--text-muted)'}}>{c.orderIds.length} order{c.orderIds.length!==1?'s':''} · ₹{c.items.reduce((s,it)=>s+(it.rate||0),0).toFixed(0)} total</span>
+                              <span style={{fontSize:12,fontWeight:600,color:'var(--text)'}}>{c.orderIds.length} order{c.orderIds.length!==1?'s':''} · <b style={{color:'var(--teal)',fontWeight:800}}>₹{c.items.reduce((s,it)=>s+(it.rate||0),0).toFixed(0)}</b> total</span>
                               <button onClick={()=>undoChainFrom(i)} title="Undo this and everything after it" style={{background:'none',border:'none',cursor:'pointer',color:'var(--red)',fontSize:13,padding:'3px 5px'}}>✕</button>
                             </div>
                           ))}
@@ -6479,8 +6499,8 @@
                                 <div style={{fontSize:13,fontWeight:700}}>{s.courier_name}</div>
                                 <div style={{fontSize:11,color:'var(--text-muted)'}}>via {[...s.partners].map(p=>PARTNER_LABEL[p]||p).join(', ')}</div>
                               </div>
-                              <div style={{fontSize:12,color:'var(--teal)',fontWeight:700,whiteSpace:'nowrap'}}>{s.count}/{remainingIds.size} orders</div>
-                              <div style={{fontSize:11,color:'var(--text-muted)',whiteSpace:'nowrap'}}>₹{(s.totalRate/s.count).toFixed(0)} avg · ₹{s.totalRate.toFixed(0)} total</div>
+                              <div style={{fontSize:13.5,color:'#fff',fontWeight:800,whiteSpace:'nowrap',background:'var(--teal)',padding:'3px 10px',borderRadius:999}}>{s.count}/{remainingIds.size} orders</div>
+                              <div style={{fontSize:13,fontWeight:700,color:'var(--text)',whiteSpace:'nowrap'}}><span style={{color:'var(--green)'}}>₹{(s.totalRate/s.count).toFixed(0)}</span> avg · <span style={{color:'var(--green)'}}>₹{s.totalRate.toFixed(0)}</span> total</div>
                               <button className="btn btn-green btn-sm" onClick={()=>assignCourierToChain(s.courier_name)}>Assign as #{priorityChain.length+1}</button>
                             </div>
                           ))}
@@ -6599,10 +6619,10 @@
                         <span style={{minWidth:0}}>
                           <b>{g.courier_name || 'Auto-assigned'}</b>
                           <span style={{color:'var(--text-muted)'}}> via {viaLabel} · {tierLabel(g.tier)}</span>
-                          <span style={{color:'var(--text-muted)'}}> · {g.items.length} order{g.items.length!==1?'s':''}</span>
+                          <span style={{color:'var(--text)',fontWeight:600}}> · {g.items.length} order{g.items.length!==1?'s':''}</span>
                         </span>
                       </div>
-                      {total>0 ? <div style={{fontSize:12,color:'var(--teal)',fontWeight:700,whiteSpace:'nowrap'}}>₹{avg.toFixed(0)} avg · ₹{total.toFixed(0)} total</div> : <div style={{fontSize:11,color:'var(--text-muted)',whiteSpace:'nowrap'}}>rate set at booking</div>}
+                      {total>0 ? <div style={{fontSize:13.5,fontWeight:800,whiteSpace:'nowrap'}}><span style={{color:'var(--green)'}}>₹{avg.toFixed(0)}</span> <span style={{color:'var(--text-muted)',fontWeight:600,fontSize:11}}>avg</span> · <span style={{color:'var(--green)'}}>₹{total.toFixed(0)}</span> <span style={{color:'var(--text-muted)',fontWeight:600,fontSize:11}}>total</span></div> : <div style={{fontSize:11,color:'var(--text-muted)',whiteSpace:'nowrap'}}>rate set at booking</div>}
                     </div>
                   );
                 })}
