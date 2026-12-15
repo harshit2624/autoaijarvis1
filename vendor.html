@@ -4414,31 +4414,61 @@
               <div key={d.order_ids.join(',')+d.created_at} style={{padding:'14px 18px',borderTop:'1px solid var(--border)'}}>
                 {/* Header line — reason/when, not the per-product detail */}
                 <div style={{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap',marginBottom:8}}>
-                  <span style={{width:7,height:7,borderRadius:999,background:'var(--teal)',flex:'none'}}/>
+                  <span style={{width:7,height:7,borderRadius:999,background: d.expired ? 'var(--red)' : 'var(--teal)',flex:'none'}}/>
                   <span style={{fontSize:13,fontWeight:600}}>{d.reason_label}</span>
                   <span style={{marginLeft:'auto',fontSize:11.5,color:'var(--text-muted)',whiteSpace:'nowrap'}}>
                     {d.orders_affected_count} order{d.orders_affected_count!==1?'s':''} · ETA {d.eta_date}
                   </span>
                 </div>
 
-                {/* Progress — how many of these orders have actually moved
-                    vs are still stuck where they were when declared. */}
+                {/* Expired: the committed date passed and some orders still
+                    haven't shipped — that promise failed, prompt a fresh
+                    declaration for exactly those orders instead of letting
+                    the old one silently keep covering them forever. */}
+                {d.expired && (
+                  <div style={{marginBottom:12,padding:'10px 12px',borderRadius:8,background:'var(--red-bg)',border:'1px solid var(--red)'}}>
+                    <div style={{fontSize:12,fontWeight:700,color:'var(--red)',marginBottom:6}}>
+                      ⚠ Deadline passed — {d.pendingOrders.length} order{d.pendingOrders.length!==1?'s':''} still not shipped
+                    </div>
+                    <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:8}}>
+                      Penalties resume on these from {d.eta_date}. Declare a new date so the customer gets an honest update instead of still seeing the old one.
+                    </div>
+                    <button className="btn btn-sm" style={{background:'var(--red)',borderColor:'var(--red)',color:'#fff'}} onClick={()=>{
+                      setForm(f=>({...f, scope:'bulk', order_ids: d.pendingOrders.map(o=>o.order_name.replace(/^#/,'')).join(', '), product_id:'', product_title:''}));
+                      setTimeout(()=>document.getElementById('declareDelayFormVendor')?.scrollIntoView({behavior:'smooth',block:'start'}),50);
+                    }}>Declare new delay for these {d.pendingOrders.length}</button>
+                  </div>
+                )}
+
+                {/* Progress — fulfilled on-time vs late vs still pending, and
+                    what that's actually worth: on-time avoided the ₹100/order
+                    penalty, late ones didn't. */}
                 {d.progress && d.progress.total > 0 && (() => {
-                  const { fulfilled, pending, excluded, total } = d.progress;
+                  const { onTime, late, pending, excluded, total, penalty_saved, penalty_incurred } = d.progress;
+                  const fulfilled = onTime + late;
                   const pctFulfilled = Math.round((fulfilled / total) * 100);
                   return (
                     <div style={{marginBottom:12}}>
                       <div style={{display:'flex',gap:10,alignItems:'center',fontSize:11.5,fontWeight:600,marginBottom:5,flexWrap:'wrap'}}>
-                        <span style={{color:'var(--green)'}}>✓ {fulfilled} fulfilled</span>
+                        <span style={{color:'var(--green)'}}>✓ {onTime} on time</span>
+                        {late>0 && <span style={{color:'var(--orange)'}}>⚠ {late} shipped late</span>}
                         <span style={{color: pending>0 ? 'var(--red)' : 'var(--text-muted)'}}>{pending>0?'⏳ ':''}{pending} still pending</span>
                         {excluded>0 && <span style={{color:'var(--text-muted)'}}>{excluded} cancelled/returned</span>}
                         <span style={{marginLeft:'auto',color:'var(--text-muted)'}}>{pctFulfilled}%</span>
                       </div>
                       <div style={{height:6,borderRadius:999,background:'var(--bg-card2)',overflow:'hidden',display:'flex'}}>
-                        <div style={{width:`${(fulfilled/total)*100}%`,background:'var(--green)'}}/>
+                        <div style={{width:`${(onTime/total)*100}%`,background:'var(--green)'}}/>
+                        <div style={{width:`${(late/total)*100}%`,background:'var(--orange)'}}/>
                         <div style={{width:`${(excluded/total)*100}%`,background:'var(--border-hi)'}}/>
                         <div style={{width:`${(pending/total)*100}%`,background:'var(--red)'}}/>
                       </div>
+                      {(penalty_saved>0 || penalty_incurred>0) && (
+                        <div style={{fontSize:10.5,color:'var(--text-muted)',marginTop:5}}>
+                          {penalty_saved>0 && <span style={{color:'var(--green)'}}>₹{penalty_saved} penalty avoided (on-time)</span>}
+                          {penalty_saved>0 && penalty_incurred>0 && ' · '}
+                          {penalty_incurred>0 && <span style={{color:'var(--orange)'}}>₹{penalty_incurred} penalty applied (late)</span>}
+                        </div>
+                      )}
                     </div>
                   );
                 })()}
@@ -4465,8 +4495,6 @@
                     ))}
                   </div>
                 )}
-
-                <VendorDelayReplies replies={d.replies}/>
               </div>
             ))}
         </div>

@@ -1230,6 +1230,12 @@ async function enrichDelaysWithProductBreakdown(delays) {
 // partial, ready or stuck means it genuinely hasn't progressed.
 const DELAY_PROGRESS_FULFILLED_STAGES = new Set(['transit', 'ofd', 'delivered', 'rto']);
 const DELAY_PROGRESS_EXCLUDED_STAGES = new Set(['cancelled', 'misc', 'returned']);
+// Flat per-order penalty rate used everywhere else (triggerPenalty's vendor
+// emails: "₹100 will be deducted from your next settlement") — reused here
+// only to show the vendor what declaring (and meeting) a delay is actually
+// worth, not to charge anything itself.
+const DELAY_PENALTY_PER_ORDER = 100;
+
 async function enrichDelaysWithProgress(delays) {
   if (!delays.length) return delays;
   const allShopifyIds = [...new Set(delays.flatMap(d => d.order_ids || []))];
@@ -1238,17 +1244,45 @@ async function enrichDelaysWithProgress(delays) {
     { projection: { shopify_id: 1, vendor_name: 1, stage: 1, dispatched_at: 1, _id: 0 } }
   ).toArray();
   const stageByKey = new Map(stages.map(s => [`${s.shopify_id}::${s.vendor_name}`, s]));
+  const metas = await mdb.collection('order_meta').find(
+    { shopify_id: { $in: allShopifyIds } }, { projection: { shopify_id: 1, order_name: 1, _id: 0 } }
+  ).toArray();
+  const nameById = new Map(metas.map(m => [m.shopify_id, m.order_name]));
+  const today = new Date().toISOString().slice(0, 10);
 
   return delays.map(d => {
-    let fulfilled = 0, pending = 0, excluded = 0;
+    // The committed ETA end-of-day, in ms — dispatched at or before this is
+    // on-time; after is late, whatever stage it eventually reached.
+    const etaEndMs = d.eta_date ? new Date(`${d.eta_date}T23:59:59+05:30`).getTime() : null;
+    let fulfilled = 0, onTime = 0, late = 0, pending = 0, excluded = 0;
+    const pendingOrders = [];
     for (const sid of (d.order_ids || [])) {
       const s = stageByKey.get(`${sid}::${d.vendor_name}`);
       const stage = s?.stage;
-      if (stage && DELAY_PROGRESS_EXCLUDED_STAGES.has(stage)) excluded++;
-      else if (s?.dispatched_at || (stage && DELAY_PROGRESS_FULFILLED_STAGES.has(stage))) fulfilled++;
-      else pending++;
+      if (stage && DELAY_PROGRESS_EXCLUDED_STAGES.has(stage)) { excluded++; continue; }
+      if (s?.dispatched_at || (stage && DELAY_PROGRESS_FULFILLED_STAGES.has(stage))) {
+        fulfilled++;
+        if (etaEndMs && s?.dispatched_at && s.dispatched_at <= etaEndMs) onTime++;
+        else late++;
+      } else {
+        pending++;
+        pendingOrders.push({ shopify_id: sid, order_name: nameById.get(sid) || `#${sid}` });
+      }
     }
-    return { ...d, progress: { fulfilled, pending, excluded, total: (d.order_ids||[]).length } };
+    // Expired: the committed date has passed and at least one order under
+    // this declaration still hasn't shipped — that promise has failed, and
+    // the vendor needs to make (and the customer needs to hear) a new one,
+    // not keep silently riding the old declaration's penalty-pause forever.
+    const expired = !!(d.eta_date && d.eta_date < today && pending > 0);
+    return {
+      ...d,
+      progress: {
+        fulfilled, onTime, late, pending, excluded, total: (d.order_ids||[]).length,
+        penalty_saved: onTime * DELAY_PENALTY_PER_ORDER,
+        penalty_incurred: late * DELAY_PENALTY_PER_ORDER,
+      },
+      expired, pendingOrders,
+    };
   });
 }
 
@@ -1265,7 +1299,7 @@ app.get("/admin/delays", requirePermission('orders'), async (req, res) => {
   // array, so they're guaranteed to still be in the same order — zip by
   // index instead of re-deriving a join key (order_ids+created_at), which
   // two legitimately identical declarations could collide on.
-  const delays = withReplies.map((d, i) => ({ ...d, products: withProducts[i]?.products || [], progress: withProgress[i]?.progress || null }));
+  const delays = withReplies.map((d, i) => ({ ...d, products: withProducts[i]?.products || [], progress: withProgress[i]?.progress || null, expired: withProgress[i]?.expired || false, pendingOrders: withProgress[i]?.pendingOrders || [] }));
   res.json({ delays, reason_codes: DELAY_REASON_CODES });
 });
 app.get("/vendor/delays", vendorAuth, async (req, res) => {
@@ -1279,7 +1313,7 @@ app.get("/vendor/delays", vendorAuth, async (req, res) => {
     enrichDelaysWithProductBreakdown(raw),
     enrichDelaysWithProgress(raw),
   ]);
-  const delays = withReplies.map((d, i) => ({ ...d, products: withProducts[i]?.products || [], progress: withProgress[i]?.progress || null }));
+  const delays = withReplies.map((d, i) => ({ ...d, products: withProducts[i]?.products || [], progress: withProgress[i]?.progress || null, expired: withProgress[i]?.expired || false, pendingOrders: withProgress[i]?.pendingOrders || [] }));
   res.json({ delays, reason_codes: DELAY_REASON_CODES });
 });
 
@@ -39260,8 +39294,18 @@ const WA_MENUS = {
   // public tracking page banner, so the bot doesn't contradict them.
   order_confirmed_long: (name, url, vendorShipments = []) => {
     const dr = (vendorShipments || []).find(vs => vs.delay_remark)?.delay_remark;
-    const state = dr
+    // A declared ETA can lapse with nobody ever re-declaring a new one —
+    // this template rendered that same past date forever ("expected to
+    // dispatch by Dec 7" on Dec 15), unlike scGetDelayReason's AI-bot path
+    // which already checks this. Same fix here: once the ETA is in the
+    // past, say we're following up with the vendor instead of repeating a
+    // promise that's already broken.
+    const today = new Date().toISOString().slice(0, 10);
+    const overdue = dr?.eta_date && dr.eta_date < today;
+    const state = dr && !overdue
       ? `Slight delay — ${dr.reason}. Expected to dispatch by ${new Date(dr.eta_date+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'})}.${dr.delivery_start && dr.delivery_end ? ` We're shipping it by AIR to make up for it — expect delivery between ${new Date(dr.delivery_start+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'})} and ${new Date(dr.delivery_end+'T00:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short'})}.` : ''}`
+      : dr && overdue
+      ? `This has run past the vendor's earlier estimate (${dr.reason}). We're following up with them for an updated timeline — sorry for the wait.`
       : 'Running slightly late. Flagged on our side and pushing it on priority.';
     return `${_F}\n▪ C R O S C R O W ▪\n█████░░░░░░░░░ 35%\nCONFIRMED ─ RUNNING LATE\n────────────────\nORDER  ${name}\n\nSTATE  ${state}\n\nTRACK  ${url}\n────────────────\nNOTHING NEEDED FROM YOU\n${_F}`;
   },
