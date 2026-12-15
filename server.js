@@ -23755,15 +23755,18 @@ async function rrApplyStageLogic(rr, direction, desc, descLow, latestLoc = '', s
         );
       }
       if (advanced) {
-        // Admin-created reverse shipments (the ones admin arranges directly,
-        // as opposed to a vendor's own self-service pickup) are trusted
-        // enough on courier confirmation alone to skip the manual "open it
-        // and click Mark Received" step — auto-add to CC inventory right
-        // here instead of just flagging it as arrived-but-unverified.
-        // Legacy shipments booked before created_by was tagged have none —
-        // fall back to where the courier actually delivered it: a scan at
-        // Kekri means it's Kekri-bound stock, same as an admin pickup.
-        const kekriBound = rr.reverse_shipment?.created_by === 'admin' || (!rr.reverse_shipment?.created_by && /kekri/i.test(latestLoc));
+        // Admin-created reverse shipments booked against CROSCROW's own
+        // account (destination 'cc') are trusted enough on courier
+        // confirmation alone to skip the manual "open it and click Mark
+        // Received" step — auto-add to CC inventory right here instead of
+        // just flagging it as arrived-but-unverified. An admin-created
+        // shipment explicitly booked to go to the VENDOR's own warehouse
+        // (destination 'vendor') must never auto-add to CC stock — it was
+        // never coming here. Shipments from before this field existed fall
+        // back to the old created_by/address-text guess.
+        const dest = rr.reverse_shipment?.destination;
+        const kekriBound = dest ? dest === 'cc'
+          : rr.reverse_shipment?.created_by === 'admin' || (!rr.reverse_shipment?.created_by && /kekri/i.test(latestLoc));
         if (kekriBound) {
           receiveReturnAtCC(rr, { source: 'auto' }).catch(e => console.error('❌ Auto receive-at-CC error:', e.message));
         } else {
@@ -30248,10 +30251,15 @@ async function fetchPartnerWarehouses(partner, creds) {
 }
 
 app.get("/admin/shipping/warehouses", requirePermission('orders'), async (req, res) => {
-  const { partner } = req.query;
+  const { partner, vendor_name } = req.query;
   if (!partner) return res.status(400).json({ error: 'partner required' });
   try {
-    const credRow = await mdb.collection('global_shipping_creds').findOne({ partner });
+    // A return bound for the VENDOR's own warehouse uses that vendor's own
+    // connected courier account/pickup address, not CROSCROW's — mirrors the
+    // same "admin acting on behalf of a vendor" pattern bulk-ship uses.
+    const credRow = vendor_name
+      ? await mdb.collection('vendor_shipping_partners').findOne({ vendor_name, partner, active: 1 })
+      : await mdb.collection('global_shipping_creds').findOne({ partner });
     if (!credRow) return res.status(404).json({ error: `${partner} not connected` });
     const creds = JSON.parse(credRow.credentials);
     const warehouses = await fetchPartnerWarehouses(partner, creds);
@@ -30275,11 +30283,13 @@ app.get("/vendor/shipping/warehouses", vendorAuth, async (req, res) => {
 // Rate check for return request shipment
 app.post("/admin/return-requests/:id/rate-check", adminAuth, async (req, res) => {
   try {
-    const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, pickup_location } = req.body || {};
-    const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { customer_pincode:1, _id:0 } });
+    const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, pickup_location, destination = 'cc' } = req.body || {};
+    const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { customer_pincode:1, vendor_name:1, _id:0 } });
     if (!rr) return res.status(404).json({ error: 'Request not found' });
-    const credRow = await mdb.collection('global_shipping_creds').findOne({ partner });
-    if (!credRow) return res.status(404).json({ error: `${partner} not connected` });
+    const credRow = destination === 'vendor'
+      ? await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: rr.vendor_name, partner, active: 1 })
+      : await mdb.collection('global_shipping_creds').findOne({ partner });
+    if (!credRow) return res.status(404).json({ error: `${partner} not connected${destination === 'vendor' ? ` for ${rr.vendor_name}` : ''}` });
     const creds = JSON.parse(credRow.credentials);
 
     if (partner === 'delhivery') {
@@ -30302,7 +30312,7 @@ app.post("/admin/return-requests/:id/rate-check", adminAuth, async (req, res) =>
 
 app.post("/admin/return-requests/:id/create-shipment", adminAuth, async (req, res) => {
   try {
-    const { direction, partner, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', warehouseId, warehouseName } = req.body || {};
+    const { direction, partner, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', warehouseId, warehouseName, destination = 'cc' } = req.body || {};
     if (!direction || !partner) return res.status(400).json({ error: 'direction and partner required' });
     if (!['reverse','forward'].includes(direction)) return res.status(400).json({ error: 'direction must be reverse or forward' });
 
@@ -30310,9 +30320,15 @@ app.post("/admin/return-requests/:id/create-shipment", adminAuth, async (req, re
     if (!rr) return res.status(404).json({ error: 'Request not found' });
     if (direction === 'forward' && rr.type !== 'exchange') return res.status(400).json({ error: 'Forward shipment only valid for exchange requests' });
 
-    // Get creds — admin uses global_shipping_creds
-    const credRow = await mdb.collection('global_shipping_creds').findOne({ partner });
-    if (!credRow) return res.status(404).json({ error: `${partner} not connected. Go to Shipping Settings.` });
+    // "CC Inventory" (default) books through CROSCROW's own platform account
+    // — the return physically comes back to CC's own warehouse. "Vendor
+    // Inventory" books through the VENDOR's own connected account instead,
+    // same pattern bulk-ship uses for admin acting on a vendor's behalf —
+    // the return goes straight back to the vendor, never touching CC stock.
+    const credRow = destination === 'vendor'
+      ? await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: rr.vendor_name, partner, active: 1 })
+      : await mdb.collection('global_shipping_creds').findOne({ partner });
+    if (!credRow) return res.status(404).json({ error: `${partner} not connected${destination === 'vendor' ? ` for ${rr.vendor_name}` : ''}. Go to Shipping Settings.` });
     const creds = JSON.parse(credRow.credentials);
 
     // For reverse, also pull customer address from Shopify order if not on RR doc
@@ -30337,7 +30353,7 @@ app.post("/admin/return-requests/:id/create-shipment", adminAuth, async (req, re
     const field = direction === 'reverse' ? 'reverse_shipment' : 'forward_shipment';
     await mdb.collection('return_requests').updateOne(
       { request_id: req.params.id },
-      { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'admin', created_at: new Date().toISOString() }, updated_at: new Date().toISOString() } }
+      { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'admin', destination, created_at: new Date().toISOString() }, updated_at: new Date().toISOString() } }
     );
     sendRRShipmentEmail(rr, direction, result.awb, result.courier);
     if (direction === 'reverse') {

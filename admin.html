@@ -6892,6 +6892,12 @@
   }
 
   function RRShipmentPanel({ token, rr, onUpdated }) {
+    // Where the reverse pickup physically goes: CROSCROW's own warehouse
+    // (books through admin's own platform account, auto-adds to CC
+    // inventory on courier confirmation) or the VENDOR's own warehouse
+    // (books through that vendor's own connected account, never touches CC
+    // stock). Defaults to CC — the existing, long-standing behavior.
+    const [destination, setDestination] = useState('cc');
     const [partners,   setPartners]   = useState([]);
     const [partner,    setPartner]    = useState('');
     const [warehouses, setWarehouses] = useState([]);
@@ -6948,16 +6954,25 @@
     };
 
     useEffect(()=>{
-      fetch(`${API}/admin/shipping-creds`, { headers:{ Authorization:`Bearer ${token}` } })
-        .then(r=>r.json()).then(d=>{ const ps=(d.partners||[]).map(p=>p.partner||p); setPartners(ps); if(ps.length) setPartner(ps[0]); }).catch(()=>{});
-    },[]);
+      setPartners([]); setPartner('');
+      const url = destination === 'vendor'
+        ? `${API}/admin/bulk-ship/shipping-partners?vendor_name=${encodeURIComponent(rr.vendor_name||'')}`
+        : `${API}/admin/shipping-creds`;
+      fetch(url, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>{
+          const raw = destination === 'vendor' ? (d.partners||[]).filter(p=>p.active) : (d.partners||[]);
+          const ps = raw.map(p=>p.partner||p);
+          setPartners(ps); if(ps.length) setPartner(ps[0]);
+        }).catch(()=>{});
+    },[destination]);
 
     useEffect(()=>{
       if (!partner) return;
       setWarehouses([]); setWarehouse(null); setWhLoading(true);
-      fetch(`${API}/admin/shipping/warehouses?partner=${partner}`, { headers:{ Authorization:`Bearer ${token}` } })
+      const vendorQs = destination === 'vendor' ? `&vendor_name=${encodeURIComponent(rr.vendor_name||'')}` : '';
+      fetch(`${API}/admin/shipping/warehouses?partner=${partner}${vendorQs}`, { headers:{ Authorization:`Bearer ${token}` } })
         .then(r=>r.json()).then(d=>{ const wh=d.warehouses||[]; setWarehouses(wh); setWarehouse(wh[0]||null); }).catch(()=>{}).finally(()=>setWhLoading(false));
-    },[partner]);
+    },[partner, destination]);
 
     const checkRates = async () => {
       if (!partner) return;
@@ -6965,7 +6980,7 @@
       try {
         const r = await fetch(`${API}/admin/return-requests/${rr.request_id}/rate-check`, {
           method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
-          body: JSON.stringify({ partner, weight:parseFloat(weight)||0.5, length:parseFloat(length)||15, breadth:parseFloat(breadth)||12, height:parseFloat(height)||8, pickup_location: warehouse?.name||'' }),
+          body: JSON.stringify({ partner, destination, weight:parseFloat(weight)||0.5, length:parseFloat(length)||15, breadth:parseFloat(breadth)||12, height:parseFloat(height)||8, pickup_location: warehouse?.name||'' }),
         });
         const d = await r.json();
         setRateInfo(d);
@@ -6979,7 +6994,7 @@
       try {
         const r = await fetch(`${API}/admin/return-requests/${rr.request_id}/create-shipment`, {
           method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
-          body: JSON.stringify({ direction, partner, weight:parseFloat(weight)||0.5, length:parseFloat(length)||15, breadth:parseFloat(breadth)||12, height:parseFloat(height)||8, shipMode, warehouseId: warehouse?.id||'', warehouseName: warehouse?.name||'' }),
+          body: JSON.stringify({ direction, partner, destination, weight:parseFloat(weight)||0.5, length:parseFloat(length)||15, breadth:parseFloat(breadth)||12, height:parseFloat(height)||8, shipMode, warehouseId: warehouse?.id||'', warehouseName: warehouse?.name||'' }),
         });
         const d = await r.json();
         if (!r.ok) throw new Error(d.error);
@@ -7077,8 +7092,22 @@
           </div>
         </div>
 
+        {/* Where the reverse pickup goes — CROSCROW's own account (auto-adds
+            to CC inventory on courier confirmation) or the vendor's own
+            connected account (never touches CC stock). */}
+        <div style={{marginBottom:10}}>
+          <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Ships Back To</div>
+          <div style={{display:'inline-flex',gap:4,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:7,padding:3}}>
+            {[{id:'cc',label:'📦 CC Inventory'},{id:'vendor',label:'🏭 Vendor Inventory'}].map(o=>(
+              <button key={o.id} onClick={()=>setDestination(o.id)} style={{padding:'5px 12px',borderRadius:5,border:'none',cursor:'pointer',fontSize:11,fontWeight:700,fontFamily:'var(--font-family)',background:destination===o.id?'var(--teal)':'transparent',color:destination===o.id?'#fff':'var(--text-muted)'}}>
+                {o.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {partners.length === 0 ? (
-          <div style={{fontSize:11,color:'var(--text-muted)'}}>No shipping partners connected. Go to Shipping Settings.</div>
+          <div style={{fontSize:11,color:'var(--text-muted)'}}>{destination==='vendor' ? `${rr.vendor_name||'This vendor'} hasn't connected a shipping partner yet.` : 'No shipping partners connected. Go to Shipping Settings.'}</div>
         ) : (
           <>
             {/* Controls row */}
