@@ -2278,11 +2278,22 @@ async function getAccessToken() {
 // no error surfaced anywhere — the write simply never happened. Fixed to
 // actually honor method/body while staying backward compatible with the
 // ~100 existing GET-only call sites that only ever pass `path`.
-async function shopifyREST(path, method = 'GET', body) {
+// Retries on 429 (Shopify's leaky-bucket rate limit) using the Retry-After
+// header it sends — previously a single throttled call threw immediately
+// with no retry, which under bulk/concurrent callers (e.g. bulk-ship preview
+// checking 90+ orders in parallel batches) silently turned into "this order
+// has no shipping options" wherever the caller swallowed the error, when the
+// real courier/order data was fine all along.
+async function shopifyREST(path, method = 'GET', body, _attempt = 0) {
   const token = await getAccessToken();
   const opts = { method, headers: { "X-Shopify-Access-Token": token, "Content-Type": "application/json" } };
   if (body !== undefined) opts.body = JSON.stringify(body);
   const res = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01${path}`, opts);
+  if (res.status === 429 && _attempt < 3) {
+    const retryAfter = parseFloat(res.headers.get('retry-after')) || 1;
+    await new Promise(r => setTimeout(r, Math.min(retryAfter, 5) * 1000));
+    return shopifyREST(path, method, body, _attempt + 1);
+  }
   if (!res.ok) throw new Error(`Shopify REST error ${res.status} on ${path}`);
   return res.json();
 }
@@ -7235,12 +7246,33 @@ app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
     if (!connectedPartners.length) return res.status(400).json({ error: "No shipping partner connected." });
 
     const authHeader = req.headers.authorization;
-    const rateCheck = async (sid, partner) => {
-      const r = await fetch(`http://localhost:${PORT}/vendor/orders/${sid}/rate-check`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: authHeader },
-        body: JSON.stringify({ partner, weight, length, breadth, height }),
-      });
-      return r.json().catch(() => ({ rates: [] }));
+    // A transient failure here (Shopify 429, a dropped connection) must
+    // never silently read as "this order has no courier options" — that's
+    // indistinguishable from genuine unavailability to the vendor, who then
+    // sees a real, serviceable order wrongly listed as unresolved. Retry
+    // twice with a short backoff before treating it as a real empty result.
+    const rateCheck = async (sid, partner, attempt = 0) => {
+      try {
+        const r = await fetch(`http://localhost:${PORT}/vendor/orders/${sid}/rate-check`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: authHeader },
+          body: JSON.stringify({ partner, weight, length, breadth, height }),
+        });
+        const d = await r.json();
+        // The route always 200s with {rates:[...]} on success; an {error:...}
+        // body (its own try/catch caught something, e.g. a Shopify fetch
+        // failure) is not a real "no couriers" answer — retry it.
+        if (d?.error && attempt < 2) {
+          await new Promise(res => setTimeout(res, 400 * (attempt + 1)));
+          return rateCheck(sid, partner, attempt + 1);
+        }
+        return d;
+      } catch (e) {
+        if (attempt < 2) {
+          await new Promise(res => setTimeout(res, 400 * (attempt + 1)));
+          return rateCheck(sid, partner, attempt + 1);
+        }
+        return { rates: [], error: e.message };
+      }
     };
 
     // Check every connected account for every order up front (not
