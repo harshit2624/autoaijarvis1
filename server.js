@@ -13779,6 +13779,7 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
         length:                     String(length),
         width:                      String(breadth),
         height:                     String(height),
+        type_of_package:            "SPS",
         ...(creds.warehouse_id ? { warehouse_id: creds.warehouse_id } : {}),
       };
 
@@ -14458,6 +14459,7 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
         length:                     String(length),
         width:                      String(breadth),
         height:                     String(height),
+        type_of_package:            "SPS",
         ...(creds.warehouse_id ? { warehouse_id: creds.warehouse_id } : {}),
       };
 
@@ -29517,6 +29519,7 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       cod_amount:                 '0',
       weight:                     String(Math.round(parseFloat(weight)*1000)),
       length: String(length), width: String(breadth), height: String(height),
+      type_of_package:            'SPS',
       ...(warehouseId || creds.warehouse_id ? { warehouse_id: warehouseId || creds.warehouse_id } : {}),
     };
     const push = await safeJson(fetch('https://shipping-api.com/app/api/v1/push-order',{method:'POST',headers:smHeaders,body:JSON.stringify(smPayload)}));

@@ -6244,10 +6244,18 @@
 
         {/* Create bulk shipments via a connected courier — priority list +
             box dims, preview resolves every selected order to a courier
-            tier before anything is actually booked. */}
-        {connPartners.length > 0 && (
-          <div className="card" style={{padding:'14px 18px',marginBottom:14}}>
-            <div style={{fontWeight:700,fontSize:13,marginBottom:4}}>Create bulk shipment via courier</div>
+            tier before anything is actually booked. Always rendered (not
+            gated behind connPartners.length) so a fetch/connection problem
+            shows as a clear message here instead of the section silently
+            not appearing with no explanation. */}
+        <div className="card" style={{padding:'14px 18px',marginBottom:14}}>
+          <div style={{fontWeight:700,fontSize:13,marginBottom:4}}>Create bulk shipment via courier</div>
+          {connPartners.length === 0 ? (
+            <div style={{fontSize:12,color:'var(--text-muted)'}}>
+              No shipping partner connected yet — go to <b>Shipping</b> in the sidebar and connect one (Shiprocket, Delhivery or ShipMozo) to create bulk shipments here.
+            </div>
+          ) : (
+          <>
             <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:12}}>
               Pick your preferred courier order — if 1st choice isn't serviceable for some orders, they fall to 2nd, then 3rd. Select orders above or from the product cards below first.
             </div>
@@ -6337,8 +6345,9 @@
                 ))}
               </div>
             )}
-          </div>
-        )}
+          </>
+          )}
+        </div>
 
         {/* Summary stats — orders/items/value pending, prepaid vs COD */}
         {pendingStats && pendingStats.totalOrders > 0 && (
