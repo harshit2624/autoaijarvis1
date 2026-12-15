@@ -7269,27 +7269,33 @@ function courierMatchesPriority(optionName, priorityName) {
 // the smallest one at or above the requested weight, or the largest
 // available if the parcel is heavier than every bracket on offer.
 function dedupeByWeightBracket(options, requestedWeightKg) {
+  // A bare name with NO weight suffix at all ("Delhivery Air") is a
+  // genuinely distinct rate card from its bracketed siblings ("Delhivery
+  // Air 2Kg") — not a duplicate of the same product at a different size.
+  // Stripping "2Kg" off the bracketed one made its base name collide with
+  // the bare one, which then got silently dropped entirely (the dedup
+  // logic only kept bracketed entries once a group had any bracket info
+  // at all) — exactly how "Delhivery Air" at the light/standard tier
+  // vanished from results even though ShipMozo genuinely offers it.
+  // Fix: only group entries that BOTH have a parsed bracket under the
+  // stripped base name; every bracket-less entry stays standalone,
+  // always kept, never merged away.
   const groups = new Map(); // "partner|base name" -> [{option, bracketKg}]
+  const standalone = [];
   for (const o of options) {
     const m = (o.courier_name || '').match(/(\d+(?:\.\d+)?)\s*kg/i);
     const bracketKg = m ? parseFloat(m[1]) : null;
+    if (bracketKg == null) { standalone.push({ ...o, bracketKg: null }); continue; }
     const base = (o.courier_name || '').replace(/\s*\d+(?:\.\d+)?\s*kg\b/i, '').trim();
     const key = o.partner + '|' + base;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push({ option: o, bracketKg });
   }
-  // Tag bracketKg onto every returned option (even single/untagged ones)
-  // so matching can tell a well-fit option (same order of magnitude as the
-  // actual parcel) from a technically-available-but-oversized one.
-  const result = [];
+  const result = [...standalone];
   for (const entries of groups.values()) {
-    if (entries.length === 1 || entries.every(e => e.bracketKg == null)) {
-      entries.forEach(e => result.push({ ...e.option, bracketKg: e.bracketKg }));
-      continue;
-    }
-    const withBracket = entries.filter(e => e.bracketKg != null);
-    const fitting = withBracket.filter(e => e.bracketKg >= requestedWeightKg).sort((a, b) => a.bracketKg - b.bracketKg);
-    const best = fitting[0] || withBracket.sort((a, b) => b.bracketKg - a.bracketKg)[0];
+    if (entries.length === 1) { result.push({ ...entries[0].option, bracketKg: entries[0].bracketKg }); continue; }
+    const fitting = entries.filter(e => e.bracketKg >= requestedWeightKg).sort((a, b) => a.bracketKg - b.bracketKg);
+    const best = fitting[0] || entries.slice().sort((a, b) => b.bracketKg - a.bracketKg)[0];
     result.push({ ...best.option, bracketKg: best.bracketKg });
   }
   return result;
