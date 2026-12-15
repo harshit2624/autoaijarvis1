@@ -202,11 +202,11 @@ async function startServer() {
         const orders = await fetchAllOrders("any", "2000-01-01T00:00:00Z", null);
         let saved = 0;
         for (const o of orders) {
-          const existing = await mdb.collection('order_meta').findOne({ shopify_id: String(o.id) }, { projection: { _id: 1, shipping_charge: 1, fulfillments: 1, payment_type: 1, advance_paid: 1, financial_status: 1 } });
+          const existing = await mdb.collection('order_meta').findOne({ shopify_id: String(o.id) }, { projection: { _id: 1, shipping_charge: 1, shipping_method: 1, fulfillments: 1, payment_type: 1, advance_paid: 1, financial_status: 1 } });
           if (!existing) { await snapshotOrder(o); saved++; }
           else {
             const missingPartialAdvance = o.financial_status === 'partially_paid' && !existing.advance_paid;
-            const needsPatch = !('shipping_charge' in existing) || (existing.fulfillments || []).some(f => !f.line_item_ids) || missingPartialAdvance;
+            const needsPatch = !('shipping_charge' in existing) || !('shipping_method' in existing) || (existing.fulfillments || []).some(f => !f.line_item_ids) || missingPartialAdvance;
             if (needsPatch) { await snapshotOrder(o); saved++; }
           }
         }
@@ -402,6 +402,15 @@ async function snapshotOrder(payload) {
     (payload.shipping_lines || []).reduce((s, l) => s + parseFloat(l.price || 0), 0) ||
     0
   );
+  // Shopify's own shipping_lines[].title (the official rate/method name the
+  // customer actually picked at checkout, e.g. "Express Shipping", "COD
+  // Charges" as a separate surcharge line) — NOT a tag. Needed so the
+  // wide-window order_meta stub (orderStubFromMeta, used for >60-day ranges,
+  // which is what the bulk-ship pending list runs through) can still show
+  // the real shipping method; previously unstored, so every order read
+  // through that stub silently fell back to the 'Standard' default.
+  const modeLine = (payload.shipping_lines || []).find(l => !/^cod\b/i.test(l.title || ''));
+  const shipping_method = modeLine?.title || '';
 
   // Derive payment_type and advance_paid directly from Shopify financial data
   // so partial orders are captured even without a "99 partial" tag.
@@ -438,6 +447,7 @@ async function snapshotOrder(payload) {
     vendors,
     fulfillments,
     shipping_charge,
+    shipping_method,
     ad_source: attribution.source,
     ad_campaign: attribution.campaign,
     ad_medium: attribution.medium,
@@ -491,8 +501,9 @@ function orderStubFromMeta(meta) {
       });
     })(),
     // Not stored per-shipping-line in order_meta — collapse to one synthetic
-    // line so callers that do (o.shipping_lines||[]).reduce(...) still work.
-    shipping_lines: meta.shipping_charge ? [{ price: String(meta.shipping_charge) }] : [],
+    // line (carrying the real Shopify-assigned title, not a tag) so callers
+    // that do (o.shipping_lines||[]).reduce(...) / .find(...) still work.
+    shipping_lines: (meta.shipping_charge || meta.shipping_method) ? [{ price: String(meta.shipping_charge || 0), title: meta.shipping_method || '' }] : [],
     fulfillments: (meta.fulfillments || []).map(f => ({
       id: f.id,
       status: f.status || '',
@@ -7074,15 +7085,14 @@ app.get("/vendor/orders", vendorAuth, async (req, res) => {
 // Only orders this vendor hasn't dispatched yet (no AWB on file), scoped to
 // the last 90 days — a pending-shipment list is never going to reach back
 // further than that, so this stays on the fast live-Shopify path.
-app.get("/vendor/orders/pending-shipment", vendorAuth, async (req, res) => {
-  try {
-    const vName = req.vendor.toLowerCase();
+async function pendingShipmentForVendor(vendorName) {
+    const vName = vendorName.toLowerCase();
     const since = new Date(Date.now() - 90 * 24 * 3600 * 1000).toISOString();
     const allOrders = await fetchOrdersWindow(since, null);
 
     const metas = await mdb.collection('order_meta').find({}, { projection: { _id: 0 } }).toArray();
     const metaMap = Object.fromEntries(metas.map(m => [m.shopify_id, m]));
-    const vStages = await mdb.collection('order_vendor_stage').find({ vendor_name: req.vendor }, { projection: { shopify_id: 1, awb: 1, stage: 1, _id: 0 } }).toArray();
+    const vStages = await mdb.collection('order_vendor_stage').find({ vendor_name: vendorName }, { projection: { shopify_id: 1, awb: 1, stage: 1, _id: 0 } }).toArray();
     const vStageMap = Object.fromEntries(vStages.map(r => [r.shopify_id, r]));
     // Cancelled/misc/returned/rto — nothing to ship, this vendor is done
     // with it one way or another. Previously unchecked here, so a
@@ -7092,7 +7102,7 @@ app.get("/vendor/orders/pending-shipment", vendorAuth, async (req, res) => {
 
     const candidates = allOrders.filter(o => {
       if (!(o.line_items || []).some(li => (li.vendor || "").toLowerCase() === vName)) return false;
-      if ((metaMap[String(o.id)]?.hidden_from_vendors || []).includes(req.vendor)) return false;
+      if ((metaMap[String(o.id)]?.hidden_from_vendors || []).includes(vendorName)) return false;
       if (o.cancelled_at) return false; // cancelled on Shopify itself
       const vStage = vStageMap[String(o.id)];
       if (vStage?.awb) return false; // already has an AWB on file — not pending
@@ -7144,7 +7154,13 @@ app.get("/vendor/orders/pending-shipment", vendorAuth, async (req, res) => {
       };
     }).filter(o => o.items.length > 0);
 
-    res.json({ orders, total: orders.length });
+    return { orders, total: orders.length };
+}
+
+app.get("/vendor/orders/pending-shipment", vendorAuth, async (req, res) => {
+  try {
+    const result = await pendingShipmentForVendor(req.vendor);
+    res.json(result);
   } catch (err) {
     console.error("❌ /vendor/orders/pending-shipment:", err.message);
     res.status(500).json({ error: err.message });
@@ -7223,11 +7239,10 @@ app.post("/vendor/orders/bulk-ship-csv", vendorAuth, async (req, res) => {
 // land on each courier, which ones fall through to a lower priority or have
 // none available) before committing. create then actually books each one.
 //
-// Both reuse the existing single-order /vendor/orders/:id/rate-check and
-// /vendor/orders/:id/create-shipment endpoints via an internal loopback call
-// instead of re-implementing per-partner logic — same tested behavior, one
-// place to fix bugs, at the cost of an HTTP hop per order (acceptable here;
-// this is already an inherently slower, explicitly-progress-shown bulk op).
+// Both reuse the existing single-order rateCheckForVendor/createShipmentForVendor
+// functions directly, in-process — same tested behavior, one place to fix bugs,
+// parameterized by an explicit vendor name so admin can run this on behalf of
+// any vendor, not just the one implied by the caller's own session.
 async function runBatched(items, concurrency, fn) {
   const results = new Array(items.length);
   let i = 0;
@@ -7321,20 +7336,15 @@ function bracketFitsWeight(bracketKg, requestedWeightKg) {
   return bracketKg <= Math.max(requestedWeightKg * 2, requestedWeightKg + 0.5);
 }
 
-app.get("/vendor/orders/bulk-ship/known-couriers", vendorAuth, (req, res) => {
-  res.json({ couriers: KNOWN_COURIERS });
-});
-
 // Checks every connected account for every order up front (not sequential
 // tiers by account) — gives the full set of real carrier options per order,
 // shared by both the classic priority-list preview AND the new availability-
 // first coverage endpoint below.
-async function gatherOrderOptions(req, shopify_ids, { weight, length, breadth, height }) {
-  const connRows = await mdb.collection('vendor_shipping_partners').find({ vendor_name: req.vendor, active: 1 }, { projection: { partner: 1, _id: 0 } }).toArray();
+async function gatherOrderOptions(vendorName, shopify_ids, { weight, length, breadth, height }) {
+  const connRows = await mdb.collection('vendor_shipping_partners').find({ vendor_name: vendorName, active: 1 }, { projection: { partner: 1, _id: 0 } }).toArray();
   const connectedPartners = connRows.map(r => r.partner);
   if (!connectedPartners.length) throw Object.assign(new Error("No shipping partner connected."), { status: 400 });
 
-  const authHeader = req.headers.authorization;
   // A transient failure here (Shopify 429, a dropped connection) must never
   // silently read as "this order has no courier options" — that's
   // indistinguishable from genuine unavailability to the vendor, who then
@@ -7342,11 +7352,7 @@ async function gatherOrderOptions(req, shopify_ids, { weight, length, breadth, h
   // with a short backoff before treating it as a real empty result.
   const rateCheck = async (sid, partner, attempt = 0) => {
     try {
-      const r = await fetch(`http://localhost:${PORT}/vendor/orders/${sid}/rate-check`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: authHeader },
-        body: JSON.stringify({ partner, weight, length, breadth, height }),
-      });
-      const d = await r.json();
+      const d = await rateCheckForVendor(vendorName, sid, { partner, weight, length, breadth, height });
       if (d?.error && attempt < 2) {
         await new Promise(res => setTimeout(res, 400 * (attempt + 1)));
         return rateCheck(sid, partner, attempt + 1);
@@ -7405,28 +7411,122 @@ function applyAirOnlyEnforcement(perOrder, airOnlyIds) {
   );
 }
 
-app.post("/vendor/orders/bulk-ship/coverage", vendorAuth, async (req, res) => {
+// ── Admin bulk-ship — admin acts on behalf of a selected vendor ────────────
+// Mirrors the vendor-side bulk-ship tool exactly (same shared functions
+// underneath), but takes an explicit vendor_name instead of deriving the
+// vendor from the caller's own session, since admin manages many vendors.
+// Moved here per explicit request: vendors no longer get self-serve access
+// to this tool — admin creates bulk shipments on their behalf.
+async function assertRealVendor(vendorName) {
+  const list = await getVendorList();
+  if (!list.includes(vendorName)) throw httpErr(400, "Unknown vendor");
+}
+
+app.get("/admin/bulk-ship/known-couriers", requirePermission('orders'), (req, res) => {
+  res.json({ couriers: KNOWN_COURIERS });
+});
+
+app.get("/admin/bulk-ship/pending-shipment", requirePermission('orders'), async (req, res) => {
   try {
-    const { shopify_ids, weight = 0.5, length = 15, breadth = 12, height = 8, air_only_ids } = req.body || {};
-    if (!Array.isArray(shopify_ids) || !shopify_ids.length) return res.status(400).json({ error: "shopify_ids required" });
-    let perOrder = await gatherOrderOptions(req, shopify_ids, { weight, length, breadth, height });
-    perOrder = applyAirOnlyEnforcement(perOrder, new Set((air_only_ids || []).map(String)));
-    const options = Object.fromEntries(perOrder.map(({ sid, options }) => [sid, options]));
-    res.json({ options });
+    const vendor_name = req.query.vendor_name;
+    if (!vendor_name) return res.status(400).json({ error: "vendor_name required" });
+    await assertRealVendor(vendor_name);
+    const result = await pendingShipmentForVendor(vendor_name);
+    res.json(result);
   } catch (err) {
-    console.error("❌ /vendor/orders/bulk-ship/coverage:", err.message);
+    console.error("❌ /admin/bulk-ship/pending-shipment:", err.message);
     res.status(err.status || 500).json({ error: err.message });
   }
 });
 
-app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
+app.get("/admin/bulk-ship/shipping-partners", requirePermission('orders'), async (req, res) => {
   try {
-    const { shopify_ids, courier_priority, weight = 0.5, length = 15, breadth = 12, height = 8, allow_auto_assign = true, air_only_ids } = req.body || {};
+    const vendor_name = req.query.vendor_name;
+    if (!vendor_name) return res.status(400).json({ error: "vendor_name required" });
+    await assertRealVendor(vendor_name);
+    const rows = await mdb.collection('vendor_shipping_partners').find({ vendor_name }, { projection: { partner: 1, active: 1, connected_at: 1, _id: 0 } }).toArray();
+    res.json({ partners: rows });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+app.get("/admin/bulk-ship/box-presets", requirePermission('orders'), async (req, res) => {
+  const vendor_name = req.query.vendor_name;
+  if (!vendor_name) return res.status(400).json({ error: "vendor_name required" });
+  const p = await mdb.collection('vendor_profiles').findOne({ vendor_name }, { projection: { box_presets: 1, _id: 0 } });
+  res.json({ presets: p?.box_presets || [] });
+});
+
+app.put("/admin/bulk-ship/box-presets", requirePermission('orders'), async (req, res) => {
+  const { vendor_name, presets } = req.body || {};
+  if (!vendor_name) return res.status(400).json({ error: "vendor_name required" });
+  if (!Array.isArray(presets)) return res.status(400).json({ error: "presets array required" });
+  const clean = presets.filter(p => p.name && p.length > 0 && p.breadth > 0 && p.height > 0).map(p => ({
+    name:    String(p.name).slice(0, 40),
+    length:  parseFloat(p.length)  || 1,
+    breadth: parseFloat(p.breadth) || 1,
+    height:  parseFloat(p.height)  || 1,
+  }));
+  await mdb.collection('vendor_profiles').updateOne(
+    { vendor_name },
+    { $set: { box_presets: clean, updated_at: new Date().toISOString() } },
+    { upsert: true }
+  );
+  res.json({ success: true, presets: clean });
+});
+
+app.get("/admin/bulk-ship/preferences", requirePermission('orders'), async (req, res) => {
+  const vendor_name = req.query.vendor_name;
+  if (!vendor_name) return res.status(400).json({ error: "vendor_name required" });
+  const p = await mdb.collection('vendor_profiles').findOne({ vendor_name }, { projection: { bulk_ship_prefs: 1, _id: 0 } });
+  res.json({ preferences: p?.bulk_ship_prefs || null });
+});
+
+app.put("/admin/bulk-ship/preferences", requirePermission('orders'), async (req, res) => {
+  const { vendor_name, courier_priority, allow_auto_assign, weight, length, breadth, height, enforce_air_for_express } = req.body || {};
+  if (!vendor_name) return res.status(400).json({ error: "vendor_name required" });
+  const prefs = {
+    courier_priority: Array.isArray(courier_priority) ? courier_priority.slice(0, 10).map(String) : [],
+    allow_auto_assign: allow_auto_assign !== false,
+    weight: parseFloat(weight) || 0.5, length: parseFloat(length) || 15,
+    breadth: parseFloat(breadth) || 12, height: parseFloat(height) || 8,
+    enforce_air_for_express: enforce_air_for_express !== false,
+  };
+  await mdb.collection('vendor_profiles').updateOne(
+    { vendor_name },
+    { $set: { bulk_ship_prefs: prefs, updated_at: new Date().toISOString() } },
+    { upsert: true }
+  );
+  res.json({ success: true, preferences: prefs });
+});
+
+app.post("/admin/bulk-ship/coverage", requirePermission('orders'), async (req, res) => {
+  try {
+    const { vendor_name, shopify_ids, weight = 0.5, length = 15, breadth = 12, height = 8, air_only_ids } = req.body || {};
+    if (!vendor_name) return res.status(400).json({ error: "vendor_name required" });
     if (!Array.isArray(shopify_ids) || !shopify_ids.length) return res.status(400).json({ error: "shopify_ids required" });
+    await assertRealVendor(vendor_name);
+    let perOrder = await gatherOrderOptions(vendor_name, shopify_ids, { weight, length, breadth, height });
+    perOrder = applyAirOnlyEnforcement(perOrder, new Set((air_only_ids || []).map(String)));
+    const options = Object.fromEntries(perOrder.map(({ sid, options }) => [sid, options]));
+    res.json({ options });
+  } catch (err) {
+    console.error("❌ /admin/bulk-ship/coverage:", err.message);
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+app.post("/admin/bulk-ship/preview", requirePermission('orders'), async (req, res) => {
+  try {
+    const { vendor_name, shopify_ids, courier_priority, weight = 0.5, length = 15, breadth = 12, height = 8, allow_auto_assign = true, air_only_ids } = req.body || {};
+    if (!vendor_name) return res.status(400).json({ error: "vendor_name required" });
+    if (!Array.isArray(shopify_ids) || !shopify_ids.length) return res.status(400).json({ error: "shopify_ids required" });
+    await assertRealVendor(vendor_name);
     const priorityList = (Array.isArray(courier_priority) ? courier_priority : []).filter(Boolean);
     if (!priorityList.length && !allow_auto_assign) return res.status(400).json({ error: "Add at least one priority courier, or turn on auto-assign." });
 
-    let perOrder = await gatherOrderOptions(req, shopify_ids, { weight, length, breadth, height });
+    let perOrder = await gatherOrderOptions(vendor_name, shopify_ids, { weight, length, breadth, height });
     perOrder = applyAirOnlyEnforcement(perOrder, new Set((air_only_ids || []).map(String)));
 
     const assignments = [];
@@ -7447,12 +7547,6 @@ app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
         continue;
       }
       if (!allow_auto_assign) { unresolved.push(sid); continue; }
-      // None of the priority picks matched — defer to whichever connected
-      // account is cheapest for this order and let THAT platform's own
-      // auto-assign rule choose the actual courier (courier_id left null),
-      // rather than us silently re-implementing "pick cheapest" ourselves.
-      // create-shipment's existing auto-assign → manual-fallback chain
-      // handles this exactly the same way a single-order shipment would.
       const cheapestPartnerOption = options.slice().sort((a, b) => a.charge - b.charge)[0];
       assignments.push({
         shopify_id: sid, partner: cheapestPartnerOption.partner, tier: 'auto',
@@ -7462,32 +7556,30 @@ app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
 
     res.json({ assignments, unresolved });
   } catch (err) {
-    console.error("❌ /vendor/orders/bulk-ship/preview:", err.message);
-    res.status(500).json({ error: err.message });
+    console.error("❌ /admin/bulk-ship/preview:", err.message);
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 
-app.post("/vendor/orders/bulk-ship/create", vendorAuth, async (req, res) => {
+app.post("/admin/bulk-ship/create", requirePermission('orders'), async (req, res) => {
   try {
-    const { assignments, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface' } = req.body || {};
+    const { vendor_name, assignments, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface' } = req.body || {};
+    if (!vendor_name) return res.status(400).json({ error: "vendor_name required" });
     if (!Array.isArray(assignments) || !assignments.length) return res.status(400).json({ error: "assignments required" });
+    await assertRealVendor(vendor_name);
 
-    const authHeader = req.headers.authorization;
     const results = await runBatched(assignments, 3, async (a) => {
-      const r = await fetch(`http://localhost:${PORT}/vendor/orders/${a.shopify_id}/create-shipment`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: authHeader },
-        // a.shipMode carries the vendor's Delhivery Surface/Express pick
-        // (or whatever was resolved per order) — falls back to the request-
-        // level default for partners that don't use a mode (Shiprocket/ShipMozo).
-        body: JSON.stringify({ partner: a.partner, weight, length, breadth, height, shipMode: a.shipMode || shipMode, ...(a.courier_id ? { courier_id: a.courier_id } : {}) }),
-      });
-      const d = await r.json().catch(() => ({}));
-      return { shopify_id: a.shopify_id, partner: a.partner, success: r.ok, awb: d.awb || null, courier: d.courierName || a.courier_name || null, error: r.ok ? null : (d.error || 'Failed') };
+      try {
+        const d = await createShipmentForVendor(vendor_name, a.shopify_id, { partner: a.partner, weight, length, breadth, height, shipMode: a.shipMode || shipMode, ...(a.courier_id ? { courier_id: a.courier_id } : {}) });
+        return { shopify_id: a.shopify_id, partner: a.partner, success: true, awb: d.awb || null, courier: d.courierName || a.courier_name || null, error: null };
+      } catch (e) {
+        return { shopify_id: a.shopify_id, partner: a.partner, success: false, awb: null, courier: a.courier_name || null, error: e.message || 'Failed' };
+      }
     });
 
     res.json({ results });
   } catch (err) {
-    console.error("❌ /vendor/orders/bulk-ship/create:", err.message);
+    console.error("❌ /admin/bulk-ship/create:", err.message);
     res.status(500).json({ error: err.message });
   }
 });
@@ -13466,58 +13558,6 @@ app.put("/vendor/profile", vendorAuth, async (req, res) => {
   res.json({ success:true });
 });
 
-// ── GET/PUT /vendor/box-presets ───────────────────────────────────────────
-app.get("/vendor/box-presets", vendorAuth, async (req, res) => {
-  const p = await mdb.collection('vendor_profiles').findOne({ vendor_name: req.vendor }, { projection: { box_presets: 1, _id: 0 } });
-  res.json({ presets: p?.box_presets || [] });
-});
-
-app.put("/vendor/box-presets", vendorAuth, async (req, res) => {
-  const { presets } = req.body || {};
-  if (!Array.isArray(presets)) return res.status(400).json({ error: "presets array required" });
-  // Validate each preset
-  const clean = presets.filter(p => p.name && p.length > 0 && p.breadth > 0 && p.height > 0).map(p => ({
-    name:    String(p.name).slice(0, 40),
-    length:  parseFloat(p.length)  || 1,
-    breadth: parseFloat(p.breadth) || 1,
-    height:  parseFloat(p.height)  || 1,
-  }));
-  await mdb.collection('vendor_profiles').updateOne(
-    { vendor_name: req.vendor },
-    { $set: { box_presets: clean, updated_at: new Date().toISOString() } },
-    { upsert: true }
-  );
-  res.json({ success: true, presets: clean });
-});
-
-// Saved bulk-shipment preferences — courier priority order, auto-assign
-// toggle, default box dims — so a vendor sets this once instead of
-// rebuilding the priority list every single time they do a bulk run.
-app.get("/vendor/bulk-ship/preferences", vendorAuth, async (req, res) => {
-  const p = await mdb.collection('vendor_profiles').findOne({ vendor_name: req.vendor }, { projection: { bulk_ship_prefs: 1, _id: 0 } });
-  res.json({ preferences: p?.bulk_ship_prefs || null });
-});
-
-app.put("/vendor/bulk-ship/preferences", vendorAuth, async (req, res) => {
-  const { courier_priority, allow_auto_assign, weight, length, breadth, height, enforce_air_for_express } = req.body || {};
-  const prefs = {
-    courier_priority: Array.isArray(courier_priority) ? courier_priority.slice(0, 10).map(String) : [],
-    allow_auto_assign: allow_auto_assign !== false,
-    weight: parseFloat(weight) || 0.5, length: parseFloat(length) || 15,
-    breadth: parseFloat(breadth) || 12, height: parseFloat(height) || 8,
-    // Default ON — an Express order silently slipping onto a surface
-    // courier is a real breach of what the customer paid for, not just a
-    // minor inefficiency. Vendor can switch it off per-run when they
-    // deliberately want to bypass (e.g. no air option left at all).
-    enforce_air_for_express: enforce_air_for_express !== false,
-  };
-  await mdb.collection('vendor_profiles').updateOne(
-    { vendor_name: req.vendor },
-    { $set: { bulk_ship_prefs: prefs, updated_at: new Date().toISOString() } },
-    { upsert: true }
-  );
-  res.json({ success: true, preferences: prefs });
-});
 
 app.get("/vendor/wallet", vendorAuth, async (req, res) => {
   const txs = await mdb.collection('wallet_tx').find({ vendor_name: req.vendor }, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
@@ -13672,16 +13712,16 @@ function parseDelhiveryRates(d) {
   })).filter(x => parseFloat(x.charge) > 0);
 }
 
+function httpErr(status, message) { const e = new Error(message); e.status = status; return e; }
+
 // POST /vendor/orders/:shopifyId/rate-check — check shipping rates for an order
-app.post("/vendor/orders/:shopifyId/rate-check", vendorAuth, async (req, res) => {
-  try {
-    const { partner, weight = 0.5, length = 15, breadth = 12, height = 8 } = req.body || {};
-    const row = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: req.vendor, partner, active: 1 }, { projection: { credentials: 1, _id: 0 } });
-    if (!row) return res.status(404).json({ error: 'Partner not connected' });
+async function rateCheckForVendor(vendorName, shopifyId, { partner, weight = 0.5, length = 15, breadth = 12, height = 8 } = {}) {
+    const row = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: vendorName, partner, active: 1 }, { projection: { credentials: 1, _id: 0 } });
+    if (!row) { const e = new Error('Partner not connected'); e.status = 404; throw e; }
     const creds = JSON.parse(row.credentials);
 
     // Get dest pincode + payment status from order
-    const orderData = await shopifyREST(`/orders/${req.params.shopifyId}.json?fields=shipping_address,financial_status`);
+    const orderData = await shopifyREST(`/orders/${shopifyId}.json?fields=shipping_address,financial_status`);
     const destPin = orderData?.order?.shipping_address?.zip || '';
     const originPin = creds.return_pincode || creds.pickup_pincode || '';
     const isCod = orderData?.order?.financial_status !== 'paid';
@@ -13700,7 +13740,7 @@ app.post("/vendor/orders/:shopifyId/rate-check", vendorAuth, async (req, res) =>
         surfRes?.[0] ? { mode: 'Surface', charge: surfRes[0].total_amount, estimated_days: surfRes[0].etd || null } : null,
         exprRes?.[0] ? { mode: 'Express', charge: exprRes[0].total_amount, estimated_days: exprRes[0].etd || null } : null,
       ].filter(Boolean);
-      return res.json({ rates, chargeable_weight: chargeable });
+      return { rates, chargeable_weight: chargeable };
     }
 
     if (partner === 'shiprocket') {
@@ -13708,7 +13748,7 @@ app.post("/vendor/orders/:shopifyId/rate-check", vendorAuth, async (req, res) =>
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: creds.email, password: creds.password }),
       }).then(r => r.json());
-      if (!authRes.token) return res.status(400).json({ error: 'Shiprocket auth failed. Check credentials.' });
+      if (!authRes.token) { const e = new Error('Shiprocket auth failed. Check credentials.'); e.status = 400; throw e; }
 
       // Shiprocket credentials only store the pickup location NAME, not its
       // pincode — look it up live from Shiprocket's own registered addresses
@@ -13743,11 +13783,11 @@ app.post("/vendor/orders/:shopifyId/rate-check", vendorAuth, async (req, res) =>
           cod_available: !!c.cod,
         }))
         .sort((a, b) => parseFloat(a.charge) - parseFloat(b.charge));
-      return res.json({ rates, source: 'shiprocket' });
+      return { rates, source: 'shiprocket' };
     }
 
     if (partner === 'shipmozo') {
-      if (!creds.public_key || !(creds.private_key || creds.api_key)) return res.status(400).json({ error: 'ShipMozo public and private keys required.' });
+      if (!creds.public_key || !(creds.private_key || creds.api_key)) { const e = new Error('ShipMozo public and private keys required.'); e.status = 400; throw e; }
       const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
       let pickupPincode = creds.return_pincode || creds.pickup_pincode;
       // Vendor creds only store a warehouse_id, not its pincode — look it up
@@ -13758,26 +13798,32 @@ app.post("/vendor/orders/:shopifyId/rate-check", vendorAuth, async (req, res) =>
         const match = Array.isArray(whList) ? whList.find(w => String(w.id) === String(creds.warehouse_id)) : null;
         pickupPincode = match?.pin_code || match?.pincode;
       }
-      if (!pickupPincode) return res.status(400).json({ error: 'No pickup pincode found — add a Warehouse ID in Shipping Settings, or save a Return Pincode.' });
-      if (!destPin) return res.status(400).json({ error: 'No delivery pincode on this order.' });
+      if (!pickupPincode) { const e = new Error('No pickup pincode found — add a Warehouse ID in Shipping Settings, or save a Return Pincode.'); e.status = 400; throw e; }
+      if (!destPin) { const e = new Error('No delivery pincode on this order.'); e.status = 400; throw e; }
 
-      const orderValRes = await shopifyREST(`/orders/${req.params.shopifyId}.json?fields=total_price`).catch(() => null);
+      const orderValRes = await shopifyREST(`/orders/${shopifyId}.json?fields=total_price`).catch(() => null);
       const orderAmount = parseFloat(orderValRes?.order?.total_price || 500);
       const result = await shipmozoRateCalculator(smHeaders, {
         pickupPincode, deliveryPincode: destPin,
         paymentType: isCod ? 'COD' : 'PREPAID', codAmount: isCod ? orderAmount : 0, orderAmount,
         weightGrams: Math.round((parseFloat(weight) || 0.5) * 1000), length, breadth, height,
       });
-      if (result.error) return res.json({ rates: [], source: 'shiprocket', error: result.error });
+      if (result.error) return { rates: [], source: 'shiprocket', error: result.error };
       const rates = result.couriers
         .map(c => ({ courier_id: c.id, courier_name: c.name, charge: c.total_charges, estimated_days: c.estimated_delivery || null }))
         .sort((a, b) => parseFloat(a.charge) - parseFloat(b.charge));
       // Reuses the shiprocket radio-select courier-list UI as-is — same shape.
-      return res.json({ rates, source: 'shiprocket' });
+      return { rates, source: 'shiprocket' };
     }
 
-    res.json({ rates: [], message: 'Rate check only available for Delhivery, Shiprocket and ShipMozo' });
-  } catch(e) { res.status(500).json({ error: e.message }); }
+    return { rates: [], message: 'Rate check only available for Delhivery, Shiprocket and ShipMozo' };
+}
+
+app.post("/vendor/orders/:shopifyId/rate-check", vendorAuth, async (req, res) => {
+  try {
+    const result = await rateCheckForVendor(req.vendor, req.params.shopifyId, req.body || {});
+    res.json(result);
+  } catch(e) { res.status(e.status || 500).json({ error: e.message }); }
 });
 
 // Shiprocket's /orders/create/adhoc does NOT reliably return an AWB on its
@@ -13809,25 +13855,24 @@ async function shiprocketAssignAwb(srToken, shipmentId, courierId) {
 }
 
 // POST /vendor/orders/:shopifyId/create-shipment — create shipment via connected partner
-app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, res) => {
-  try {
-    if (await isHiddenFromVendor(req.params.shopifyId, req.vendor)) return res.status(404).json({ error: "Order not found." });
-    const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', items: selectedItems, courier_id: chosenCourierId } = req.body || {};
-    if (!partner) return res.status(400).json({ error: "partner required" });
+async function createShipmentForVendor(vendorName, shopifyId, body) {
+    if (await isHiddenFromVendor(shopifyId, vendorName)) throw httpErr(404, "Order not found.");
+    const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', items: selectedItems, courier_id: chosenCourierId } = body || {};
+    if (!partner) throw httpErr(400, "partner required");
 
-    const row = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: req.vendor, partner, active: 1 }, { projection: { credentials: 1, _id: 0 } });
-    if (!row) return res.status(404).json({ error: "Partner not connected. Go to Shipping Settings to connect." });
+    const row = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: vendorName, partner, active: 1 }, { projection: { credentials: 1, _id: 0 } });
+    if (!row) throw httpErr(404, "Partner not connected. Go to Shipping Settings to connect.");
 
     const creds = JSON.parse(row.credentials);
 
     // Fetch order from Shopify
-    const { order: shopifyOrder } = await shopifyREST(`/orders/${req.params.shopifyId}.json`);
+    const { order: shopifyOrder } = await shopifyREST(`/orders/${shopifyId}.json`);
 
-    if (!shopifyOrder) return res.status(404).json({ error: "Order not found on Shopify" });
+    if (!shopifyOrder) throw httpErr(404, "Order not found on Shopify");
 
     const addr      = shopifyOrder.shipping_address || {};
     const sid       = String(shopifyOrder.id);
-    const allVendorItems = (shopifyOrder.line_items || []).filter(li => (li.vendor || "").toLowerCase() === req.vendor.toLowerCase());
+    const allVendorItems = (shopifyOrder.line_items || []).filter(li => (li.vendor || "").toLowerCase() === vendorName.toLowerCase());
     const cod       = shopifyOrder.financial_status !== "paid";
 
     // Live fulfillable quantities — exclude items already shipped (e.g. by admin)
@@ -13863,7 +13908,7 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
     }
 
     if (!items.length) {
-      return res.status(400).json({ error: selectedItems ? "No available items selected to ship." : "All your items in this order have already been fulfilled." });
+      throw httpErr(400, selectedItems ? "No available items selected to ship." : "All your items in this order have already been fulfilled.");
     }
 
     // Calculate this vendor's correct COD amount (based only on the items being shipped now)
@@ -13888,7 +13933,7 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
 
     const vendorTotal     = parseFloat((vendorSubtotal + vendorShipping).toFixed(2));
     const codAmt          = cod ? parseFloat(Math.max(0, vendorTotal - advancePaid).toFixed(2)) : 0;
-    const orderRef        = buildOrderRef(shopifyOrder, req.vendor);
+    const orderRef        = buildOrderRef(shopifyOrder, vendorName);
 
     let result;
 
@@ -13899,7 +13944,7 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: creds.email, password: creds.password }),
       }).then(r => r.json());
-      if (!authRes.token) return res.status(400).json({ error: "Shiprocket auth failed. Check credentials." });
+      if (!authRes.token) throw httpErr(400, "Shiprocket auth failed. Check credentials.");
 
       const srToken = authRes.token;
       const payload = {
@@ -13948,12 +13993,12 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
             awb = assigned.awb;
             courierName = assigned.courierName;
           } catch (e) {
-            return res.status(400).json({ error: `Order created on Shiprocket but AWB assignment failed: ${e.message}` });
+            throw httpErr(400, `Order created on Shiprocket but AWB assignment failed: ${e.message}`);
           }
         }
         result = { success: true, orderId: srRes.order_id, shipmentId: srRes.shipment_id, awb, courierName };
       } else {
-        return res.status(400).json({ error: srRes.message || JSON.stringify(srRes) });
+        throw httpErr(400, srRes.message || JSON.stringify(srRes));
       }
 
     } else if (partner === "delhivery") {
@@ -13964,7 +14009,7 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
       const orderDateStr = (shopifyOrder.created_at || new Date().toISOString())
         .replace("T", " ").replace(/\.\d+Z$/, "").replace("Z", "");
 
-      const retInfo = resolveDelhiveryReturnInfo({ ...creds, company_name: creds.company_name || req.vendor }, creds.pickup_location || "Primary");
+      const retInfo = resolveDelhiveryReturnInfo({ ...creds, company_name: creds.company_name || vendorName }, creds.pickup_location || "Primary");
       const hasReturnInfo = !!(retInfo.pincode && retInfo.city);
       const shipData = {
         pickup_location: { name: creds.pickup_location || "Primary" },
@@ -14025,13 +14070,13 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
         const errMsg = dlRes.packages?.[0]?.remarks
           || dlRes.rmk
           || (typeof dlRes === "string" ? dlRes : JSON.stringify(dlRes));
-        return res.status(400).json({ error: errMsg });
+        throw httpErr(400, errMsg);
       }
     } else if (partner === "shipmozo") {
       // ShipMozo — base: https://shipping-api.com, auth via public-key + private-key headers
       const smPublicKey  = creds.public_key  || "";
       const smPrivateKey = creds.private_key || creds.api_key || "";
-      if (!smPublicKey || !smPrivateKey) return res.status(400).json({ error: "ShipMozo public and private keys required. Go to Shipping Settings." });
+      if (!smPublicKey || !smPrivateKey) throw httpErr(400, "ShipMozo public and private keys required. Go to Shipping Settings.");
 
       const smHeaders = { "Content-Type": "application/json", "public-key": smPublicKey, "private-key": smPrivateKey };
       const safeJson = async (fetchPromise) => {
@@ -14083,7 +14128,7 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
       }));
 
       if (!pushResult.data) {
-        return res.status(500).json({ error: `ShipMozo returned non-JSON (HTTP ${pushResult.status}): ${pushResult.raw}` });
+        throw httpErr(500, `ShipMozo returned non-JSON (HTTP ${pushResult.status}): ${pushResult.raw}`);
       }
       console.log(`[ShipMozo] push-order response:`, JSON.stringify(pushResult.data).slice(0, 300));
 
@@ -14093,7 +14138,7 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
       // order_id was silently falling through to auto-assign with
       // order_id:undefined instead of surfacing the real error.
       if (!smOrderId) {
-        return res.status(400).json({ error: pushResult.data?.message || pushResult.data?.data?.error || JSON.stringify(pushResult.data) });
+        throw httpErr(400, pushResult.data?.message || pushResult.data?.data?.error || JSON.stringify(pushResult.data));
       }
 
       // Vendor explicitly picked a courier from the Check Couriers & Rates
@@ -14103,7 +14148,7 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
         if (picked.awb) {
           result = { success: true, awb: picked.awb, courierName: picked.courier };
         } else {
-          return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but courier assignment failed: ${picked.error}` });
+          throw httpErr(400, `ShipMozo order pushed (ID: ${smOrderId}) but courier assignment failed: ${picked.error}`);
         }
       } else {
       // Auto-assign courier to generate AWB
@@ -14146,7 +14191,7 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
           result = { success: true, awb: manual.awb, courierName: manual.courier };
         } else {
           const smMsg = assignResult.data?.message || pushResult.data?.message || "";
-          return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but AWB not yet assigned. ${smMsg}. Manual fallback: ${manual.error || 'failed'}. Check ShipMozo panel.` });
+          throw httpErr(400, `ShipMozo order pushed (ID: ${smOrderId}) but AWB not yet assigned. ${smMsg}. Manual fallback: ${manual.error || 'failed'}. Check ShipMozo panel.`);
         }
       }
       }
@@ -14161,14 +14206,14 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
       // forever. Use the REAL courier each one assigned (e.g. "Delhivery
       // Surface", "Ekart") instead, captured from the AWB-assign step above.
       const realCourier = (['shiprocket', 'shipmozo'].includes(partner) && result.courierName) ? result.courierName : partner;
-      await OVS.upsert(sid, req.vendor, { awb: result.awb, courier: realCourier, stage: 'ready', updated_at: new Date().toISOString() });
+      await OVS.upsert(sid, vendorName, { awb: result.awb, courier: realCourier, stage: 'ready', updated_at: new Date().toISOString() });
       if (partner === 'delhivery') {
         schedulePickupIfNeeded(creds, creds.pickup_location || 'Primary').catch(() => {});
         fetchDelhiveryLabelPdfWithRetry(creds.api_token, result.awb)
-          .then(pdf => sendShipmentLabelToVendorWA(req.vendor, pdf, result.awb, shopifyOrder.name))
+          .then(pdf => sendShipmentLabelToVendorWA(vendorName, pdf, result.awb, shopifyOrder.name))
           .catch(e => {
             console.error('Label fetch/send failed:', e.message);
-            waAdminAlert(`⚠️ Shipping label send failed\nOrder: ${shopifyOrder.name}\nAWB: ${result.awb}\nVendor: ${req.vendor}\nError: ${e.message}`).catch(() => {});
+            waAdminAlert(`⚠️ Shipping label send failed\nOrder: ${shopifyOrder.name}\nAWB: ${result.awb}\nVendor: ${vendorName}\nError: ${e.message}`).catch(() => {});
           });
       }
 
@@ -14245,8 +14290,8 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
             const adsStrip = await getEmailAdsStrip();
             await sendEmail({
               to: shopifyOrder.email,
-              subject: `Your Items from ${req.vendor} Have Shipped! 🚚`,
-              html: templateVendorShipped({ order: shopifyOrder, vendorName: req.vendor, items, awb: result.awb, courier: courierName, trackingUrl: trackUrl, adsStrip }),
+              subject: `Your Items from ${vendorName} Have Shipped! 🚚`,
+              html: templateVendorShipped({ order: shopifyOrder, vendorName: vendorName, items, awb: result.awb, courier: courierName, trackingUrl: trackUrl, adsStrip }),
               shopifyId: sid, trigger: 'vendor_shipped',
             });
           }
@@ -14257,10 +14302,16 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
       }
     }
 
+    return result;
+}
+
+app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, res) => {
+  try {
+    const result = await createShipmentForVendor(req.vendor, req.params.shopifyId, req.body || {});
     res.json(result);
   } catch (err) {
     console.error("❌ /create-shipment:", err.message);
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 
