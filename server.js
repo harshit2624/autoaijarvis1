@@ -7164,12 +7164,41 @@ async function runBatched(items, concurrency, fn) {
 
 const PARTNER_LABEL_SERVER = { shiprocket: 'Shiprocket', delhivery: 'Delhivery', shipmozo: 'ShipMozo' };
 
+// Common carrier names across Indian aggregators — offered as the priority
+// picklist. Shiprocket/ShipMozo each surface several of these through ONE
+// connected account; a vendor's "priority" is which CARRIER they want, not
+// which of our connected platform accounts to try first — the same carrier
+// can be reachable through more than one connected account, and the cheapest
+// of those wins automatically.
+const KNOWN_COURIERS = ['Delhivery', 'Delhivery Surface', 'Delhivery Express', 'Bluedart', 'Ekart', 'Xpressbees', 'Shadowfax', 'DTDC', 'Ecom Express', 'India Post', 'Amazon Shipping'];
+
+// Fuzzy match a real courier name returned by an API ("Delhivery Surface
+// 0.5kg", "Ekart Air") against a vendor's priority pick ("Delhivery",
+// "Ekart"). Surface/Express picks require that word specifically so picking
+// "Delhivery Express" never silently matches a Surface rate.
+function courierMatchesPriority(optionName, priorityName) {
+  const a = (optionName || '').toLowerCase();
+  const b = (priorityName || '').toLowerCase();
+  if (!a || !b) return false;
+  if (b === 'delhivery surface') return a.includes('delhivery') && a.includes('surface');
+  if (b === 'delhivery express') return a.includes('delhivery') && (a.includes('express') || a.includes('air'));
+  return a.includes(b) || b.includes(a);
+}
+
+app.get("/vendor/orders/bulk-ship/known-couriers", vendorAuth, (req, res) => {
+  res.json({ couriers: KNOWN_COURIERS });
+});
+
 app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
   try {
-    const { shopify_ids, priority, weight = 0.5, length = 15, breadth = 12, height = 8, allow_auto_assign = true } = req.body || {};
+    const { shopify_ids, courier_priority, weight = 0.5, length = 15, breadth = 12, height = 8, allow_auto_assign = true } = req.body || {};
     if (!Array.isArray(shopify_ids) || !shopify_ids.length) return res.status(400).json({ error: "shopify_ids required" });
-    const priorityList = (Array.isArray(priority) ? priority : []).filter(Boolean);
-    if (!priorityList.length) return res.status(400).json({ error: "At least one priority courier required" });
+    const priorityList = (Array.isArray(courier_priority) ? courier_priority : []).filter(Boolean);
+    if (!priorityList.length && !allow_auto_assign) return res.status(400).json({ error: "Add at least one priority courier, or turn on auto-assign." });
+
+    const connRows = await mdb.collection('vendor_shipping_partners').find({ vendor_name: req.vendor, active: 1 }, { projection: { partner: 1, _id: 0 } }).toArray();
+    const connectedPartners = connRows.map(r => r.partner);
+    if (!connectedPartners.length) return res.status(400).json({ error: "No shipping partner connected." });
 
     const authHeader = req.headers.authorization;
     const rateCheck = async (sid, partner) => {
@@ -7180,49 +7209,43 @@ app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
       return r.json().catch(() => ({ rates: [] }));
     };
 
-    // Delhivery has no courier choice (one network) but DOES have a Surface
-    // vs Express mode choice, each its own rate — a structurally different
-    // selection than Shiprocket/ShipMozo's real multi-courier list. Rather
-    // than force every partner through the same "pick cheapest" shape, keep
-    // the raw per-order `rates` array on every assignment so the frontend
-    // can render each partner the way it actually works: a mode toggle with
-    // a Surface/Express total for Delhivery, a real courier-by-courier
-    // breakdown for Shiprocket/ShipMozo. `courier_id`/`courier_name`/`rate`
-    // below are still set to the cheapest option, as a sane default for
-    // orders the vendor never touches the controls for.
-    let remaining = shopify_ids.map(String);
-    const assignments = [];
-    for (let tierIdx = 0; tierIdx < priorityList.length && remaining.length; tierIdx++) {
-      const partner = priorityList[tierIdx];
-      const results = await runBatched(remaining, 5, async (sid) => ({ sid, d: await rateCheck(sid, partner) }));
-      const stillRemaining = [];
-      for (const { sid, d } of results) {
-        const rates = d?.rates || [];
-        if (!rates.length) { stillRemaining.push(sid); continue; }
-        const cheapest = rates.slice().sort((a, b) => parseFloat(a.charge) - parseFloat(b.charge))[0];
-        assignments.push({
-          shopify_id: sid, partner, tier: tierIdx + 1, rates,
-          courier_id: cheapest.courier_id || null, courier_name: cheapest.courier_name || (cheapest.mode ? `${PARTNER_LABEL_SERVER[partner]||partner} (${cheapest.mode})` : partner),
-          shipMode: cheapest.mode || null,
-          rate: parseFloat(cheapest.charge) || 0,
-        });
-      }
-      remaining = stillRemaining;
-    }
+    // Check every connected account for every order up front (not
+    // sequential tiers by account) — we need the FULL set of real carrier
+    // options per order before priority ranking can mean anything, since
+    // the same carrier may be reachable through more than one account.
+    const perOrder = await runBatched(shopify_ids.map(String), 5, async (sid) => {
+      const perPartner = await Promise.all(connectedPartners.map(async partner => {
+        const d = await rateCheck(sid, partner);
+        return (d.rates || []).map(r => ({
+          partner,
+          courier_id: r.courier_id || null,
+          courier_name: r.courier_name || (r.mode ? `Delhivery (${r.mode})` : (PARTNER_LABEL_SERVER[partner] || partner)),
+          mode: r.mode || null,
+          charge: parseFloat(r.charge) || 0,
+        }));
+      }));
+      return { sid, options: perPartner.flat() };
+    });
 
+    const assignments = [];
     const unresolved = [];
-    if (remaining.length) {
-      if (allow_auto_assign) {
-        // Fall back to the 1st-choice partner with no courier_id — its own
-        // create-shipment auto-assign logic gets one more real attempt
-        // (rate-calculator previews and actual booking availability aren't
-        // always 100% identical on ShipMozo/Shiprocket's side).
-        for (const sid of remaining) {
-          assignments.push({ shopify_id: sid, partner: priorityList[0], tier: 'auto', rates: [], courier_id: null, courier_name: null, shipMode: null, rate: null });
-        }
-      } else {
-        unresolved.push(...remaining);
+    for (const { sid, options } of perOrder) {
+      if (!options.length) { unresolved.push(sid); continue; }
+      let chosen = null, tier = null;
+      for (let i = 0; i < priorityList.length; i++) {
+        const matches = options.filter(o => courierMatchesPriority(o.courier_name, priorityList[i]));
+        if (matches.length) { chosen = matches.slice().sort((a, b) => a.charge - b.charge)[0]; tier = i + 1; break; }
       }
+      if (!chosen) {
+        if (!allow_auto_assign) { unresolved.push(sid); continue; }
+        chosen = options.slice().sort((a, b) => a.charge - b.charge)[0];
+        tier = 'auto';
+      }
+      assignments.push({
+        shopify_id: sid, partner: chosen.partner, tier,
+        courier_id: chosen.courier_id, courier_name: chosen.courier_name,
+        shipMode: chosen.mode, rate: chosen.charge, option_count: options.length,
+      });
     }
 
     res.json({ assignments, unresolved });

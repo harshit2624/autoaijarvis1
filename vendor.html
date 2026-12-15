@@ -6020,9 +6020,15 @@
     const [msg,      setMsg]      = useState(null);
     const [downloading, setDownloading] = useState(false);
 
-    // Bulk create-via-courier: priority list + box dims + preview/create flow
-    const [connPartners,   setConnPartners]   = useState([]); // [{partner}]
-    const [priority,       setPriority]       = useState(['', '', '']);
+    // Bulk create-via-courier: a priority list of actual CARRIERS (Delhivery,
+    // Bluedart, Ekart...) checked across every connected account at once —
+    // not a priority of which connected account to try first. The same
+    // carrier is often reachable through more than one account; whichever
+    // connected source offers it cheapest wins automatically.
+    const [connPartners,   setConnPartners]   = useState([]); // ['shipmozo', ...]
+    const [knownCouriers,  setKnownCouriers]  = useState([]);
+    const [courierPriority,setCourierPriority]= useState([]); // ordered ['Delhivery', 'Bluedart', ...]
+    const [addCourierPick, setAddCourierPick] = useState('');
     const [allowAutoAssign,setAllowAutoAssign]= useState(true);
     const [bulkWeight,     setBulkWeight]     = useState('0.5');
     const [bulkLength,     setBulkLength]     = useState('15');
@@ -6033,21 +6039,6 @@
     const [preview,        setPreview]        = useState(null); // {assignments, unresolved}
     const [creating,       setCreating]       = useState(false);
     const [createResults,  setCreateResults]  = useState(null); // [{shopify_id,success,awb,...}]
-    const [delhiveryMode,  setDelhiveryMode]  = useState('Surface'); // Delhivery has no courier choice, just Surface/Express
-
-    // Delhivery assignments carry both mode rates — resolve which one to
-    // actually use (the vendor's Surface/Express toggle) without another API
-    // call; falls back to whichever mode IS available if the chosen one
-    // isn't serviceable for a specific order. Shiprocket/ShipMozo assignments
-    // pass through unchanged — they already resolved to a specific courier.
-    const resolvedAssignments = React.useMemo(() => {
-      if (!preview) return [];
-      return preview.assignments.map(a => {
-        if (a.partner !== 'delhivery' || !a.rates?.length) return a;
-        const want = a.rates.find(r => r.mode === delhiveryMode) || a.rates[0];
-        return { ...a, rate: parseFloat(want.charge) || 0, shipMode: want.mode, courier_name: `Delhivery (${want.mode})`, modeFallback: want.mode !== delhiveryMode };
-      });
-    }, [preview, delhiveryMode]);
 
     const load = () => {
       setOrders(null);
@@ -6056,11 +6047,10 @@
         .then(d => setOrders(d.orders || []))
         .catch(() => { setOrders([]); setMsg({ type:'error', text:'Failed to load pending orders.' }); });
       fetch(`${API}/vendor/shipping/partners`, { headers: { Authorization: `Bearer ${token}` } })
-        .then(r => r.json()).then(d => {
-          const active = (d.partners || []).filter(p => p.active).map(p => p.partner);
-          setConnPartners(active);
-          setPriority(pr => pr.some(Boolean) ? pr : [active[0] || '', active[1] || '', active[2] || '']);
-        }).catch(() => {});
+        .then(r => r.json()).then(d => setConnPartners((d.partners || []).filter(p => p.active).map(p => p.partner)))
+        .catch(() => {});
+      fetch(`${API}/vendor/orders/bulk-ship/known-couriers`, { headers: { Authorization: `Bearer ${token}` } })
+        .then(r => r.json()).then(d => setKnownCouriers(d.couriers || [])).catch(() => {});
       fetch(`${API}/vendor/box-presets`, { headers: { Authorization: `Bearer ${token}` } })
         .then(r => r.json()).then(d => setBoxPresets(d.presets || [])).catch(() => {});
     };
@@ -6068,16 +6058,28 @@
 
     const PARTNER_LABEL = { shiprocket: 'Shiprocket', delhivery: 'Delhivery', shipmozo: 'ShipMozo' };
 
+    const addPriorityCourier = () => {
+      if (!addCourierPick || courierPriority.includes(addCourierPick)) return;
+      setCourierPriority(p => [...p, addCourierPick]);
+      setAddCourierPick('');
+    };
+    const removePriorityCourier = (c) => setCourierPriority(p => p.filter(x => x !== c));
+    const movePriorityCourier = (i, dir) => setCourierPriority(p => {
+      const n = [...p]; const j = i + dir;
+      if (j < 0 || j >= n.length) return p;
+      [n[i], n[j]] = [n[j], n[i]];
+      return n;
+    });
+
     const checkAvailability = async () => {
-      const priorityList = priority.filter(Boolean);
-      if (!priorityList.length) { setMsg({type:'error', text:'Pick at least one priority courier.'}); return; }
+      if (!courierPriority.length && !allowAutoAssign) { setMsg({type:'error', text:'Add at least one priority courier, or turn on auto-assign.'}); return; }
       if (!selected.size) { setMsg({type:'error', text:'Select at least one order first.'}); return; }
       setPreviewLoading(true); setPreview(null); setCreateResults(null); setMsg(null);
       try {
         const r = await fetch(`${API}/vendor/orders/bulk-ship/preview`, {
           method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
           body: JSON.stringify({
-            shopify_ids: [...selected], priority: priorityList,
+            shopify_ids: [...selected], courier_priority: courierPriority,
             weight: parseFloat(bulkWeight)||0.5, length: parseFloat(bulkLength)||15,
             breadth: parseFloat(bulkBreadth)||12, height: parseFloat(bulkHeight)||8,
             allow_auto_assign: allowAutoAssign,
@@ -6097,7 +6099,7 @@
         const r = await fetch(`${API}/vendor/orders/bulk-ship/create`, {
           method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
           body: JSON.stringify({
-            assignments: resolvedAssignments,
+            assignments: preview.assignments,
             weight: parseFloat(bulkWeight)||0.5, length: parseFloat(bulkLength)||15,
             breadth: parseFloat(bulkBreadth)||12, height: parseFloat(bulkHeight)||8,
           }),
@@ -6272,23 +6274,35 @@
           ) : (
           <>
             <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:12}}>
-              Pick your preferred courier order — if 1st choice isn't serviceable for some orders, they fall to 2nd, then 3rd. Select orders above or from the product cards below first.
+              Rank the actual carriers you prefer — checked across every connected account at once (the same carrier can be reachable through more than one; the cheapest wins). If none of your picks are serviceable for an order, it falls to auto-assign or is flagged for review. Select orders above or from the product cards below first.
             </div>
 
-            <div style={{display:'flex',gap:16,flexWrap:'wrap',marginBottom:12}}>
+            {/* Priority courier list — ordered chips with reorder/remove */}
+            <div style={{marginBottom:10}}>
+              {courierPriority.length > 0 && (
+                <div style={{display:'flex',flexDirection:'column',gap:5,marginBottom:8}}>
+                  {courierPriority.map((c,i) => (
+                    <div key={c} style={{display:'flex',alignItems:'center',gap:8,padding:'6px 10px',borderRadius:7,background:'var(--teal-dim, rgba(20,184,166,0.08))',border:'1px solid var(--teal)'}}>
+                      <span style={{fontSize:11,fontWeight:700,color:'var(--teal)',width:16,textAlign:'center'}}>{i+1}</span>
+                      <span style={{fontSize:12,fontWeight:600,flex:1}}>{c}</span>
+                      <button onClick={()=>movePriorityCourier(i,-1)} disabled={i===0} style={{background:'none',border:'none',cursor:i===0?'default':'pointer',opacity:i===0?0.3:1,color:'var(--text-muted)',fontSize:12,padding:'2px 4px'}}>↑</button>
+                      <button onClick={()=>movePriorityCourier(i,1)} disabled={i===courierPriority.length-1} style={{background:'none',border:'none',cursor:i===courierPriority.length-1?'default':'pointer',opacity:i===courierPriority.length-1?0.3:1,color:'var(--text-muted)',fontSize:12,padding:'2px 4px'}}>↓</button>
+                      <button onClick={()=>removePriorityCourier(c)} style={{background:'none',border:'none',cursor:'pointer',color:'var(--red)',fontSize:13,padding:'2px 4px'}}>✕</button>
+                    </div>
+                  ))}
+                </div>
+              )}
               <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
-                {[0,1,2].map(i => (
-                  <select key={i} className="form-select" style={{fontSize:12,padding:'6px 10px',width:140}}
-                    value={priority[i]} onChange={e=>setPriority(p=>p.map((v,j)=>j===i?e.target.value:v))}>
-                    <option value="">{i===0?'1st choice':i===1?'2nd choice (fallback)':'3rd choice (fallback)'}</option>
-                    {connPartners.map(p => <option key={p} value={p}>{PARTNER_LABEL[p]||p}</option>)}
-                  </select>
-                ))}
+                <select className="form-select" style={{fontSize:12,padding:'6px 10px',width:180}} value={addCourierPick} onChange={e=>setAddCourierPick(e.target.value)}>
+                  <option value="">+ Add a priority courier…</option>
+                  {knownCouriers.filter(c=>!courierPriority.includes(c)).map(c => <option key={c} value={c}>{c}</option>)}
+                </select>
+                <button className="btn btn-ghost btn-sm" disabled={!addCourierPick} onClick={addPriorityCourier}>Add</button>
+                <label style={{display:'flex',alignItems:'center',gap:6,fontSize:11.5,color:'var(--text-muted)',cursor:'pointer',marginLeft:8}}>
+                  <input type="checkbox" checked={allowAutoAssign} onChange={e=>setAllowAutoAssign(e.target.checked)} style={{accentColor:'var(--teal)'}}/>
+                  Auto-assign cheapest if none of the above are available
+                </label>
               </div>
-              <label style={{display:'flex',alignItems:'center',gap:6,fontSize:11.5,color:'var(--text-muted)',cursor:'pointer'}}>
-                <input type="checkbox" checked={allowAutoAssign} onChange={e=>setAllowAutoAssign(e.target.checked)} style={{accentColor:'var(--teal)'}}/>
-                Auto-assign if none of the above are available
-              </label>
             </div>
 
             <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',marginBottom:12}}>
@@ -6314,64 +6328,31 @@
             </button>
 
             {preview && (() => {
-              const tierLabel = t => t==='auto' ? 'auto-assign fallback' : `${t===1?'1st':t===2?'2nd':'3rd'} choice`;
-              const delhiveryAssignments = resolvedAssignments.filter(a => a.partner==='delhivery' && a.tier!=='auto');
-              const otherAssignments     = resolvedAssignments.filter(a => a.partner!=='delhivery' && a.tier!=='auto');
-              const autoAssignments      = resolvedAssignments.filter(a => a.tier==='auto');
-              // Real per-courier breakdown for Shiprocket/ShipMozo — each
-              // order independently picked its own cheapest courier from
-              // that partner's full list, so group by the ACTUAL courier
-              // used, not just "Shiprocket" as one lump.
-              const courierGroups = {};
-              otherAssignments.forEach(a => {
-                const key = a.partner+'|'+a.tier+'|'+(a.courier_name||'auto');
-                if (!courierGroups[key]) courierGroups[key] = { partner:a.partner, tier:a.tier, courier_name:a.courier_name, items:[] };
-                courierGroups[key].items.push(a);
+              const tierLabel = t => t==='auto' ? 'auto-assign' : `priority #${t}`;
+              // Group by the ACTUAL resolved carrier, not by connected
+              // account — two orders both landing on "Delhivery Surface"
+              // belong together even if one went through our direct
+              // Delhivery account and the other through ShipMozo.
+              const groups = {};
+              preview.assignments.forEach(a => {
+                const key = (a.courier_name || 'Auto-assigned') + '|' + a.tier;
+                if (!groups[key]) groups[key] = { courier_name: a.courier_name, tier: a.tier, partners: new Set(), items: [] };
+                groups[key].partners.add(a.partner);
+                groups[key].items.push(a);
               });
+              const sorted = Object.values(groups).sort((a,b)=>(a.tier==='auto'?99:a.tier)-(b.tier==='auto'?99:b.tier));
 
               return (
               <div style={{marginTop:14}}>
-                {/* Delhivery — single network, no courier choice, just a
-                    Surface vs Express mode with its own batch total for each,
-                    so the vendor picks a mode after seeing both costs. */}
-                {delhiveryAssignments.length > 0 && (() => {
-                  const surfaceOrders = delhiveryAssignments.filter(a => a.rates.some(r=>r.mode==='Surface'));
-                  const expressOrders = delhiveryAssignments.filter(a => a.rates.some(r=>r.mode==='Express'));
-                  const sumFor = (mode) => delhiveryAssignments.reduce((s,a)=>{ const r=a.rates.find(x=>x.mode===mode); return s+(r?parseFloat(r.charge)||0:0); },0);
-                  const fallbackCount = delhiveryAssignments.filter(a=>a.modeFallback).length;
-                  return (
-                    <div style={{padding:'10px 12px',borderRadius:8,background:'var(--bg-card2)',border:'1px solid var(--border)',marginBottom:8}}>
-                      <div style={{fontSize:12.5,marginBottom:8}}>
-                        <b>Delhivery</b> <span style={{color:'var(--text-muted)'}}>({tierLabel(delhiveryAssignments[0].tier)}) · {delhiveryAssignments.length} order{delhiveryAssignments.length!==1?'s':''}</span>
-                      </div>
-                      <div style={{display:'flex',gap:8,marginBottom:6}}>
-                        {['Surface','Express'].map(mode => {
-                          const count = mode==='Surface'?surfaceOrders.length:expressOrders.length;
-                          const total = sumFor(mode);
-                          const active = delhiveryMode===mode;
-                          return (
-                            <label key={mode} style={{flex:1,cursor:count?'pointer':'not-allowed',opacity:count?1:0.5,padding:'8px 10px',borderRadius:7,border:`1.5px solid ${active?'var(--teal)':'var(--border)'}`,background:active?'var(--teal-dim, rgba(20,184,166,0.08))':'var(--bg-card)'}}>
-                              <input type="radio" name="delhivery-mode" checked={active} disabled={!count} onChange={()=>setDelhiveryMode(mode)} style={{marginRight:6,accentColor:'var(--teal)'}}/>
-                              <span style={{fontSize:12,fontWeight:700}}>{mode}</span>
-                              <div style={{fontSize:11,color:'var(--text-muted)',marginTop:2}}>{count} serviceable · ₹{total.toFixed(0)} total</div>
-                            </label>
-                          );
-                        })}
-                      </div>
-                      {fallbackCount>0 && <div style={{fontSize:10.5,color:'var(--orange)'}}>⚠ {fallbackCount} order{fallbackCount!==1?'s':''} will use the other mode instead — {delhiveryMode} isn't serviceable for them.</div>}
-                    </div>
-                  );
-                })()}
-
-                {/* Shiprocket / ShipMozo — real courier-by-courier breakdown */}
-                {Object.values(courierGroups).sort((a,b)=>(a.tier==='auto'?99:a.tier)-(b.tier==='auto'?99:b.tier)).map((g,i) => {
+                {sorted.map((g,i) => {
                   const total = g.items.reduce((s,x)=>s+(x.rate||0),0);
                   const avg = g.items.length ? total/g.items.length : 0;
+                  const viaLabel = [...g.partners].map(p=>PARTNER_LABEL[p]||p).join(', ');
                   return (
                     <div key={i} style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'10px 12px',borderRadius:8,background:'var(--bg-card2)',border:'1px solid var(--border)',marginBottom:6}}>
                       <div style={{fontSize:12.5}}>
-                        <b>{g.courier_name || PARTNER_LABEL[g.partner]||g.partner}</b>
-                        <span style={{color:'var(--text-muted)'}}> via {PARTNER_LABEL[g.partner]||g.partner} · {tierLabel(g.tier)}</span>
+                        <b>{g.courier_name || 'Auto-assigned'}</b>
+                        <span style={{color:'var(--text-muted)'}}> via {viaLabel} · {tierLabel(g.tier)}</span>
                         <span style={{color:'var(--text-muted)'}}> · {g.items.length} order{g.items.length!==1?'s':''}</span>
                       </div>
                       {total>0 && <div style={{fontSize:12,color:'var(--teal)',fontWeight:700}}>₹{avg.toFixed(0)} avg · ₹{total.toFixed(0)} total</div>}
@@ -6379,21 +6360,14 @@
                   );
                 })}
 
-                {autoAssignments.length > 0 && (
-                  <div style={{padding:'10px 12px',borderRadius:8,background:'var(--bg-card2)',border:'1px solid var(--border)',marginBottom:6,fontSize:12.5}}>
-                    <b>{PARTNER_LABEL[autoAssignments[0].partner]||autoAssignments[0].partner}</b>
-                    <span style={{color:'var(--text-muted)'}}> (auto-assign fallback — none of your priority couriers showed availability, letting the partner's own system try) · {autoAssignments.length} order{autoAssignments.length!==1?'s':''}</span>
-                  </div>
-                )}
-
                 {preview.unresolved.length > 0 && (
                   <div style={{padding:'10px 12px',borderRadius:8,background:'var(--red-bg)',border:'1px solid var(--red)',fontSize:12,color:'var(--red)',marginBottom:6}}>
-                    ⚠ {preview.unresolved.length} order{preview.unresolved.length!==1?'s':''} unserviceable by any priority courier — order{preview.unresolved.length!==1?'s':''}: {preview.unresolved.map(sid=>orders.find(o=>o.shopifyId===sid)?.id||sid).join(', ')}. Review these individually, try a different courier, or ship manually — they're excluded from the batch below.
+                    ⚠ {preview.unresolved.length} order{preview.unresolved.length!==1?'s':''} unserviceable by any connected courier — order{preview.unresolved.length!==1?'s':''}: {preview.unresolved.map(sid=>orders.find(o=>o.shopifyId===sid)?.id||sid).join(', ')}. Review these individually, try a different courier, or ship manually — they're excluded from the batch below.
                   </div>
                 )}
 
-                <button className="btn btn-green btn-sm" disabled={creating || !resolvedAssignments.length} onClick={createBulkShipments} style={{marginTop:6}}>
-                  {creating ? 'Creating shipments…' : `Create ${resolvedAssignments.length} Shipment${resolvedAssignments.length!==1?'s':''}`}
+                <button className="btn btn-green btn-sm" disabled={creating || !preview.assignments.length} onClick={createBulkShipments} style={{marginTop:6}}>
+                  {creating ? 'Creating shipments…' : `Create ${preview.assignments.length} Shipment${preview.assignments.length!==1?'s':''}`}
                 </button>
               </div>
               );
