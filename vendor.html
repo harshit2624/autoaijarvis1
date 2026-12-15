@@ -6066,6 +6066,23 @@
 
     const [qtyDraft, setQtyDraft] = useState({}); // key: `${product}|${variant}` -> typed string
 
+    // Top summary stats — prepaid/COD split by order count, items, and value
+    // pending. "COD to collect" uses remainingCOD (what's actually owed),
+    // not the full order value, since that's the number that matters here.
+    const pendingStats = React.useMemo(() => {
+      if (!orders) return null;
+      const s = { totalOrders: orders.length, prepaidOrders: 0, codOrders: 0, totalItems: 0, prepaidValue: 0, codValue: 0 };
+      for (const o of orders) {
+        const isPrepaid = o.paymentType === 'prepaid';
+        if (isPrepaid) s.prepaidOrders++; else s.codOrders++;
+        const itemQty = o.items.reduce((sum, it) => sum + (it.quantity || 0), 0);
+        s.totalItems += itemQty;
+        if (isPrepaid) s.prepaidValue += o.items.reduce((sum, it) => sum + (it.price || 0) * (it.quantity || 0), 0);
+        else s.codValue += (o.remainingCOD || 0);
+      }
+      return s;
+    }, [orders]);
+
     const downloadCsv = async () => {
       if (!selected.size) return;
       setDownloading(true); setMsg(null);
@@ -6109,30 +6126,61 @@
 
         {msg && <div className={`alert alert-${msg.type}`} style={{marginBottom:12}}>{msg.type==='success'?'✓':'⚠'} {msg.text}</div>}
 
+        {/* Summary stats — orders/items/value pending, prepaid vs COD */}
+        {pendingStats && pendingStats.totalOrders > 0 && (
+          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(140px, 1fr))',gap:10,marginBottom:16}}>
+            {[
+              { label:'Orders pending', value: pendingStats.totalOrders, sub: `${pendingStats.prepaidOrders} prepaid · ${pendingStats.codOrders} COD` },
+              { label:'Items pending', value: pendingStats.totalItems },
+              { label:'Prepaid value', value: fmtCur(pendingStats.prepaidValue, orders[0]?.currency), sub:`${pendingStats.prepaidOrders} orders` },
+              { label:'COD to collect', value: fmtCur(pendingStats.codValue, orders[0]?.currency), sub:`${pendingStats.codOrders} orders` },
+            ].map((s,i) => (
+              <div key={i} className="card" style={{padding:'12px 14px'}}>
+                <div style={{fontSize:10.5,color:'var(--text-muted)',fontWeight:600,textTransform:'uppercase',letterSpacing:0.3,marginBottom:4}}>{s.label}</div>
+                <div style={{fontSize:19,fontWeight:700,color:'var(--text)'}}>{s.value}</div>
+                {s.sub && <div style={{fontSize:10.5,color:'var(--text-muted)',marginTop:2}}>{s.sub}</div>}
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Product-wise overview — photo, total pending, size breakdown.
-            Click the product to select every pending order for it. Each size
-            shows how many of its orders are currently selected and lets you
-            type an exact quantity instead of all-or-nothing — prepaid orders
-            and older orders are always prioritized first within a size. */}
+            Tick the product checkbox to select every pending order for it;
+            tick a size checkbox for just that size, or type an exact
+            quantity — prepaid orders and older orders are always
+            prioritized first within a size. */}
         {productSummary.length > 0 && (
           <div style={{marginBottom:16}}>
             <div style={{fontSize:12,fontWeight:600,marginBottom:10,color:'var(--text-muted)'}}>
-              Pending by product — select a product, a size, or an exact quantity
+              Create or export a bulk shipment — tick a product or size below
             </div>
             <div style={{display:'flex',gap:12,overflowX:'auto',WebkitOverflowScrolling:'touch',paddingBottom:6}}>
               {productSummary.map(p => {
                 const selCount = p.orderIds.filter(id => selected.has(id)).length;
                 const allSelected = p.orderIds.length > 0 && selCount === p.orderIds.length;
+                const partialSelected = selCount > 0 && !allSelected;
                 return (
                   <div key={p.title} style={{
                     flex:'0 0 auto',width:200,borderRadius:10,overflow:'hidden',
                     border:`1px solid ${allSelected?'var(--teal)':'var(--border)'}`,
                     background:'var(--bg-card)',transition:'border-color .12s',
                   }}>
-                    <div style={{position:'relative',cursor:'pointer'}} onClick={()=>toggleOrderSet(p.orderIds)}>
+                    <div style={{position:'relative'}}>
                       {p.image
                         ? <img src={p.image} style={{width:'100%',aspectRatio:'1/1',objectFit:'cover',display:'block',background:'var(--bg-card2)'}}/>
                         : <div style={{width:'100%',aspectRatio:'1/1',background:'var(--bg-card2)'}}/>}
+                      <label style={{
+                        position:'absolute',top:8,left:8,width:22,height:22,borderRadius:6,cursor:'pointer',
+                        display:'flex',alignItems:'center',justifyContent:'center',
+                        background: allSelected ? 'var(--teal)' : 'rgba(255,255,255,0.92)',
+                        border: `1.5px solid ${allSelected?'var(--teal)':'#fff'}`,
+                      }}>
+                        <input type="checkbox" checked={allSelected} ref={el=>{ if(el) el.indeterminate = partialSelected; }}
+                          onChange={()=>toggleOrderSet(p.orderIds)}
+                          style={{position:'absolute',opacity:0,width:22,height:22,margin:0,cursor:'pointer'}}/>
+                        {allSelected && <span style={{color:'#fff',fontSize:13,fontWeight:900,lineHeight:1}}>✓</span>}
+                        {partialSelected && <span style={{width:10,height:2,background:'var(--teal)',borderRadius:1}}/>}
+                      </label>
                       <div style={{
                         position:'absolute',top:8,right:8,fontSize:10.5,fontWeight:700,padding:'2px 8px',borderRadius:999,
                         background: selCount>0 ? 'var(--teal)' : 'rgba(0,0,0,0.55)', color:'#fff',
@@ -6147,9 +6195,11 @@
                         display:'-webkit-box',WebkitLineClamp:2,WebkitBoxOrient:'vertical',overflow:'hidden',
                       }}>{p.title}</div>
 
-                      <div style={{display:'flex',flexDirection:'column',gap:5}}>
+                      <div style={{display:'flex',flexDirection:'column',gap:4}}>
                         {p.variants.map(v => {
                           const vSelCount = v.orderIds.filter(id => selected.has(id)).length;
+                          const vAllSelected = v.orderIds.length > 0 && vSelCount === v.orderIds.length;
+                          const vPartial = vSelCount > 0 && !vAllSelected;
                           const draftKey = p.title + '|' + v.variant_title;
                           const draftVal = qtyDraft[draftKey] ?? String(vSelCount || v.orderIds.length);
                           const applyQty = () => {
@@ -6160,27 +6210,32 @@
                           return (
                             <div key={v.variant_title} style={{
                               display:'flex',alignItems:'center',justifyContent:'space-between',gap:6,
-                              padding:'4px 6px',borderRadius:6,
+                              padding:'3px 6px',borderRadius:6,
                               background: vSelCount>0 ? 'var(--teal-dim, rgba(20,184,166,0.08))' : 'transparent',
                             }}>
-                              <span onClick={()=>toggleOrderSet(v.orderIds)} style={{
-                                fontSize:11.5,fontWeight:600,cursor:'pointer',color:vSelCount>0?'var(--teal)':'var(--text-muted)',
-                              }}>{v.variant_title}</span>
-                              <span style={{display:'flex',alignItems:'center',gap:4}}>
+                              <label style={{display:'flex',alignItems:'center',gap:6,cursor:'pointer',minWidth:0}}>
+                                <input type="checkbox" checked={vAllSelected} ref={el=>{ if(el) el.indeterminate = vPartial; }}
+                                  onChange={()=>toggleOrderSet(v.orderIds)}
+                                  style={{width:13,height:13,margin:0,cursor:'pointer',accentColor:'var(--teal)',flex:'none'}}/>
+                                <span style={{
+                                  fontSize:11.5,fontWeight:600,color:vSelCount>0?'var(--teal)':'var(--text-muted)',
+                                  overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',
+                                }}>{v.variant_title}</span>
+                              </label>
+                              <span style={{display:'flex',alignItems:'center',gap:4,flex:'none'}}>
                                 <input
                                   type="number" min="0" max={v.orderIds.length}
                                   value={draftVal}
                                   onChange={e=>setQtyDraft(q=>({...q,[draftKey]:e.target.value}))}
                                   onBlur={applyQty}
                                   onKeyDown={e=>{ if(e.key==='Enter'){ e.currentTarget.blur(); } }}
-                                  onClick={e=>e.stopPropagation()}
                                   style={{
-                                    width:36,fontSize:11,textAlign:'center',padding:'2px 2px',borderRadius:5,
+                                    width:34,fontSize:11,textAlign:'center',padding:'2px 2px',borderRadius:5,
                                     border:'1px solid var(--border)',background:'var(--bg-card2)',color:'var(--text)',
                                     fontFamily:'var(--font-family)',
                                   }}
                                 />
-                                <span style={{fontSize:10.5,color:'var(--text-muted)'}}>/ {v.orderIds.length}</span>
+                                <span style={{fontSize:10.5,color:'var(--text-muted)'}}>/{v.orderIds.length}</span>
                               </span>
                             </div>
                           );
