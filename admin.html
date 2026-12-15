@@ -21797,7 +21797,11 @@
           <div className="card" style={{padding:30,textAlign:'center',color:'var(--text-muted)'}}>No pending orders to ship for {vendorName} 🎉</div>
         ) : (() => {
           const expressCount = orders.filter(o=>o.isExpress).length;
-          const tableOrders = tableTab==='express' ? orders.filter(o=>o.isExpress) : orders;
+          // Express/Super Express orders need to go out first — surface them
+          // at the top of the "All Orders" view instead of making someone
+          // switch tabs or scroll to find them.
+          const tableOrders = (tableTab==='express' ? orders.filter(o=>o.isExpress) : orders)
+            .slice().sort((a,b)=> (b.isExpress?1:0) - (a.isExpress?1:0));
           return (
           <div>
             {expressCount>0 && (
