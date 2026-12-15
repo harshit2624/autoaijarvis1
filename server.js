@@ -20114,8 +20114,26 @@ app.post("/track/razorpay-order", async (req, res) => {
       amount: Math.round(amount * 100), // paise
       currency: 'INR',
       receipt: `rr_${order_name}_${Date.now()}`.slice(0, 40),
-      notes: { order_name: order_name || '', vendor: vendor_name || '', customer: customer_name || '', fee, price_diff_total: priceDiffTotal },
+      notes: { order_name: order_name || '', vendor: vendor_name || '', customer: customer_name || '', fee, price_diff_total: priceDiffTotal, type: 'return_exchange' },
     });
+
+    // Stash the vendor's full submission (same shape /track/request needs)
+    // keyed by this Razorpay order — the webhook fallback below uses this
+    // to recreate the request if the customer's browser never calls back
+    // after payment (tab closed, network drop, app backgrounded), same
+    // failure class already fixed once for order-confirmation payments.
+    // Razorpay's own `notes` field is too small/unreliable for the full
+    // items+photos payload, so it's kept here instead and only looked up
+    // by razorpay_order_id from the webhook.
+    const { full_request_payload } = req.body || {};
+    if (full_request_payload && typeof full_request_payload === 'object') {
+      await mdb.collection('pending_rr_payments').updateOne(
+        { razorpay_order_id: order.id },
+        { $set: { razorpay_order_id: order.id, payload: full_request_payload, created_at: new Date().toISOString() } },
+        { upsert: true }
+      );
+    }
+
     res.json({ order_id: order.id, amount, fee, price_diff_total: priceDiffTotal, key: process.env.RAZORPAY_KEY_ID });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -21453,9 +21471,27 @@ app.post('/webhooks/razorpay', async (req, res) => {
     let notes = payment.notes || {};
     // Notes aren't always copied onto the payment entity — fall back to
     // fetching the order directly when they're missing.
-    if (!notes.shopify_order_id && payment.order_id) {
+    if (!notes.type && payment.order_id) {
       try { notes = (await getRzp().orders.fetch(payment.order_id))?.notes || {}; } catch (e) { console.error('Razorpay webhook order fetch error:', e.message); }
     }
+
+    if (notes.type === 'return_exchange') {
+      // Same silently-dropped-callback failure as order confirmation, for
+      // the return/exchange fee flow — the full submission (items, reason,
+      // photos) was stashed at /track/razorpay-order time since Razorpay's
+      // own notes can't hold it reliably.
+      const pending = await mdb.collection('pending_rr_payments').findOne({ razorpay_order_id: payment.order_id });
+      if (!pending?.payload) { console.error(`❌ Razorpay webhook: no pending RR payload for order ${payment.order_id}`); return; }
+      try {
+        const result = await createReturnRequestsFromPayload({ ...pending.payload, payment_id: payment.id, razorpay_order_id: payment.order_id });
+        console.log(`💳 Razorpay webhook (RR): order ${notes.order_name || payment.order_id} — ${result.alreadyProcessed ? 'already processed (client path succeeded first)' : `recorded via webhook (client-side callback never arrived) — ${result.created.map(c=>c.request_id).join(', ')}`}`);
+      } catch (e) {
+        console.error('❌ Razorpay webhook (RR) creation failed:', e.message);
+        waAdminAlert(`⚠️ Razorpay captured a return/exchange fee but creating the request failed — order ${notes.order_name || payment.order_id}, payment ${payment.id}. Error: ${e.message}. Needs manual follow-up.`).catch(() => {});
+      }
+      return;
+    }
+
     if (!notes.shopify_order_id || !['order_confirmation', 'order_convert_prepaid'].includes(notes.type)) return;
 
     const mode = notes.type === 'order_convert_prepaid' ? 'prepaid' : undefined;
@@ -27902,16 +27938,29 @@ app.post('/webhooks/inventory-levels', async (req, res) => {
 });
 
 // ── Public: submit return/exchange request ────────────────────────────────
-app.post("/track/request", async (req, res) => {
-  try {
-    const { shopify_order_id, order_name, customer_email, customer_name, customer_phone, type, items, reason, vendor_name, payment_id, razorpay_order_id, admin_code, image_urls, new_address } = req.body;
+// Shared core for creating return/exchange request(s) — used by the normal
+// client-side /track/request call AND by the Razorpay webhook fallback (see
+// that webhook's comment for why a fallback exists at all: the client's own
+// post-payment call can silently never arrive even though Razorpay DID
+// capture the money — same failure class already fixed once for order
+// confirmation on #3341). Idempotent on payment_id: if a request already
+// exists for this payment (the client path got there first, or Razorpay
+// retried an already-processed webhook), returns the existing one instead
+// of creating a duplicate charge-matched request.
+async function createReturnRequestsFromPayload(payload) {
+  const { shopify_order_id, order_name, customer_email, customer_name, customer_phone, type, items, reason, vendor_name, payment_id, razorpay_order_id, admin_code, image_urls, new_address } = payload;
 
-    if (!shopify_order_id || !type || !items?.length || !reason) {
-      return res.status(400).json({ error: "Missing required fields" });
-    }
-    if (!['return', 'exchange'].includes(type)) {
-      return res.status(400).json({ error: "type must be 'return' or 'exchange'" });
-    }
+  if (!shopify_order_id || !type || !items?.length || !reason) {
+    throw Object.assign(new Error('Missing required fields'), { status: 400 });
+  }
+  if (!['return', 'exchange'].includes(type)) {
+    throw Object.assign(new Error("type must be 'return' or 'exchange'"), { status: 400 });
+  }
+
+  if (payment_id) {
+    const existing = await mdb.collection('return_requests').find({ payment_id }, { projection: { request_id: 1, _id: 0 } }).toArray();
+    if (existing.length) return { created: existing.map(d => ({ request_id: d.request_id })), alreadyProcessed: true };
+  }
 
     // Exchange only — the replacement item's forward shipment goes here
     // instead of the original order address. Return flow has nothing to
@@ -27941,7 +27990,7 @@ app.post("/track/request", async (req, res) => {
       const vendorCfgDoc = await mdb.collection('return_configs').findOne({ vendor_name });
       const fee = vendorCfgDoc?.rr_fee ?? 199;
       if (fee > 0) {
-        return res.status(400).json({ error: "Payment required for this request" });
+        throw Object.assign(new Error('Payment required for this request'), { status: 400 });
       }
     }
 
@@ -28036,10 +28085,16 @@ app.post("/track/request", async (req, res) => {
     mdb.collection('return_requests').createIndex({ vendor_name: 1, status: 1 }).catch(() => {});
     mdb.collection('return_requests').createIndex({ customer_email: 1 }).catch(() => {});
 
-    res.json({ success: true, request_id: created[0].request_id, request_ids: created.map(d => d.request_id) });
+  return { created, alreadyProcessed: false };
+}
+
+app.post("/track/request", async (req, res) => {
+  try {
+    const result = await createReturnRequestsFromPayload(req.body);
+    res.json({ success: true, request_id: result.created[0].request_id, request_ids: result.created.map(d => d.request_id) });
   } catch (err) {
     console.error("❌ /track/request:", err.message);
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 
@@ -28059,6 +28114,43 @@ app.get("/admin/return-requests/counts", adminAuth, async (req, res) => {
       mdb.collection('return_requests').countDocuments({ status: { $in: ['approved', 'pickup_scheduled'] }, approved_at: { $lt: ago48 } }),
     ]);
     res.json({ pending, overdue });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── GET /admin/return-requests/orphaned-payments — historical cleanup ──────
+// Finds RR-fee Razorpay payments that were captured BEFORE the webhook
+// fallback existed (or where it still somehow failed) and have no matching
+// return_requests doc — i.e. the customer was charged but no request was
+// ever created. We don't have the original items/reason for these (they
+// predate full_request_payload being stashed), so this can only surface
+// them for manual follow-up, not silently recreate a request — admin needs
+// to actually see the customer and reason out what request they intended.
+app.get("/admin/return-requests/orphaned-payments", adminAuth, async (req, res) => {
+  try {
+    const days = parseInt(req.query.days) || 60;
+    const from = Math.floor((Date.now() - days * 86400000) / 1000);
+    let all = [];
+    let skip = 0;
+    while (true) {
+      const page = await getRzp().payments.all({ from, count: 100, skip });
+      all = all.concat(page.items);
+      if (page.items.length < 100) break;
+      skip += 100;
+      if (skip > 2000) break; // sane upper bound
+    }
+    const existingIds = new Set(
+      (await mdb.collection('return_requests').find({ payment_id: { $exists: true, $ne: null } }, { projection: { payment_id: 1, _id: 0 } }).toArray())
+        .map(d => d.payment_id)
+    );
+    const orphans = all
+      .filter(p => p.status === 'captured')
+      .filter(p => { const n = p.notes || {}; return n.type === 'return_exchange' || (n.fee !== undefined && !n.shopify_order_id); })
+      .filter(p => !existingIds.has(p.id))
+      .map(p => ({
+        payment_id: p.id, order_name: p.notes?.order_name || '', vendor: p.notes?.vendor || '',
+        customer: p.notes?.customer || '', amount: p.amount / 100, created_at: new Date(p.created_at * 1000).toISOString(),
+      }));
+    res.json({ orphans, scanned: all.length });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 

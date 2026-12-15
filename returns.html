@@ -2072,15 +2072,72 @@ async function handleSubmit() {
   else { await submitRequest(null, null); }
 }
 
+// The exact body /track/request needs — built once and reused both to stash
+// as the webhook's fallback payload (sent alongside /track/razorpay-order,
+// before checkout even opens) and as the final submission after payment
+// verifies. Keeping these in sync in one place is what makes the webhook
+// fallback actually reconstruct the real request, not a stale guess.
+function buildFullRequestPayload(paymentId, rzOrderId) {
+  const items = orderData?.items || [];
+  const reqItems = Object.entries(selectedItems).map(([idx, sel]) => {
+    const it = items[idx];
+    return {
+      title: it.title, variant_title: it.variant_title || '', quantity: sel.qty,
+      sku: it.sku || '', price: it.price, image_url: it.image_url || null,
+      vendor: it.vendor || '',
+      ...(flowType === 'exchange' && sel.exchange_for ? { exchange_for: sel.exchange_for, exchange_size_label: sel.exchange_for, exchange_variant_id: sel.exchange_variant_id || null } : {}),
+      ...(sel.swap_product_id ? {
+        swap_product_id: sel.swap_product_id, swap_product_title: sel.swap_product_title,
+        swap_variant_id: sel.swap_variant_id, swap_variant_title: sel.swap_variant_title || '',
+        swap_image_url: sel.swap_image_url || null, swap_price: sel.swap_price,
+      } : {})
+    };
+  });
+  const note = document.getElementById('reason-note')?.value?.trim() || '';
+  const reasonFull = note ? `${selectedReason} — ${note}` : selectedReason;
+  const vendorName = orderData?.vendor_shipments?.[0]?.vendor_name || '';
+  const adminCode = document.getElementById('admin-code-inp')?.value?.trim() || '';
+  return {
+    shopify_order_id: orderData?.shopify_order_id,
+    order_name: orderData?.order_name,
+    customer_email: orderData?.customer_email || document.getElementById('inp-contact')?.value?.trim() || '',
+    customer_name: orderData?.customer_name || '',
+    customer_phone: orderData?.customer_phone || '',
+    type: flowType,
+    items: reqItems,
+    reason: reasonFull,
+    vendor_name: vendorName,
+    payment_id: paymentId || undefined,
+    razorpay_order_id: rzOrderId || undefined,
+    admin_code: adminCode || undefined,
+    image_urls: uploadedPhotoUrls,
+    ...(flowType === 'exchange' && wantsNewAddress ? { new_address: {
+      name: newAddress.name.trim(), phone: newAddress.phone.replace(/\D/g,'').slice(-10),
+      address1: newAddress.address1.trim(), address2: newAddress.address2.trim(),
+      city: newAddress.city.trim(), state: newAddress.state.trim(), pincode: newAddress.pincode.trim(),
+    } } : {}),
+  };
+}
+
 async function payAndSubmit() {
   submitting = true;
   const btn = document.getElementById('submit-btn');
   btn.disabled = true;
   try {
     const vendorName = orderData?.vendor_shipments?.[0]?.vendor_name || '';
+    // full_request_payload: a server-side safety net. Razorpay can capture
+    // payment and the browser can still never get back to us (tab closed,
+    // network drop, app backgrounded mid-redirect) — sending the complete
+    // submission now, before checkout even opens, means the Razorpay
+    // webhook can recreate the request on its own if our own post-payment
+    // call below never arrives, instead of the customer being charged with
+    // no return/exchange request ever created.
     const r = await fetch(`${API}/track/razorpay-order`, {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ vendor_name: vendorName, order_name: orderData?.order_name, customer_name: orderData?.customer_name, items: buildSwapItemsPayload() })
+      body: JSON.stringify({
+        vendor_name: vendorName, order_name: orderData?.order_name, customer_name: orderData?.customer_name,
+        items: buildSwapItemsPayload(), full_request_payload: buildFullRequestPayload(null, null),
+      })
     });
     const rz = await r.json();
     if (!r.ok) throw new Error(rz.error || 'Payment error');
@@ -2108,49 +2165,10 @@ async function payAndSubmit() {
 async function submitRequest(paymentId, rzOrderId) {
   const btn = document.getElementById('submit-btn');
   btn.disabled = true;
-  const items = orderData?.items || [];
-  const reqItems = Object.entries(selectedItems).map(([idx, sel]) => {
-    const it = items[idx];
-    return {
-      title: it.title, variant_title: it.variant_title || '', quantity: sel.qty,
-      sku: it.sku || '', price: it.price, image_url: it.image_url || null,
-      vendor: it.vendor || '',
-      ...(flowType === 'exchange' && sel.exchange_for ? { exchange_for: sel.exchange_for, exchange_size_label: sel.exchange_for, exchange_variant_id: sel.exchange_variant_id || null } : {}),
-      ...(sel.swap_product_id ? {
-        swap_product_id: sel.swap_product_id, swap_product_title: sel.swap_product_title,
-        swap_variant_id: sel.swap_variant_id, swap_variant_title: sel.swap_variant_title || '',
-        swap_image_url: sel.swap_image_url || null, swap_price: sel.swap_price,
-      } : {})
-    };
-  });
-  const note = document.getElementById('reason-note')?.value?.trim() || '';
-  const reasonFull = note ? `${selectedReason} — ${note}` : selectedReason;
-  const vendorName = orderData?.vendor_shipments?.[0]?.vendor_name || '';
-  const adminCode = document.getElementById('admin-code-inp')?.value?.trim() || '';
-
   try {
     const r = await fetch(`${API}/track/request`, {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({
-        shopify_order_id: orderData?.shopify_order_id,
-        order_name: orderData?.order_name,
-        customer_email: orderData?.customer_email || document.getElementById('inp-contact')?.value?.trim() || '',
-        customer_name: orderData?.customer_name || '',
-        customer_phone: orderData?.customer_phone || '',
-        type: flowType,
-        items: reqItems,
-        reason: reasonFull,
-        vendor_name: vendorName,
-        payment_id: paymentId || undefined,
-        razorpay_order_id: rzOrderId || undefined,
-        admin_code: adminCode || undefined,
-        image_urls: uploadedPhotoUrls,
-        ...(flowType === 'exchange' && wantsNewAddress ? { new_address: {
-          name: newAddress.name.trim(), phone: newAddress.phone.replace(/\D/g,'').slice(-10),
-          address1: newAddress.address1.trim(), address2: newAddress.address2.trim(),
-          city: newAddress.city.trim(), state: newAddress.state.trim(), pincode: newAddress.pincode.trim(),
-        } } : {}),
-      })
+      body: JSON.stringify(buildFullRequestPayload(paymentId, rzOrderId))
     });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || 'Submission failed');
