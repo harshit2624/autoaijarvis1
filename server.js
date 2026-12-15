@@ -7270,15 +7270,25 @@ app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
         const matches = options.filter(o => courierMatchesPriority(o.courier_name, priorityList[i]));
         if (matches.length) { chosen = matches.slice().sort((a, b) => a.charge - b.charge)[0]; tier = i + 1; break; }
       }
-      if (!chosen) {
-        if (!allow_auto_assign) { unresolved.push(sid); continue; }
-        chosen = options.slice().sort((a, b) => a.charge - b.charge)[0];
-        tier = 'auto';
+      if (chosen) {
+        assignments.push({
+          shopify_id: sid, partner: chosen.partner, tier,
+          courier_id: chosen.courier_id, courier_name: chosen.courier_name,
+          shipMode: chosen.mode, rate: chosen.charge, option_count: options.length,
+        });
+        continue;
       }
+      if (!allow_auto_assign) { unresolved.push(sid); continue; }
+      // None of the priority picks matched — defer to whichever connected
+      // account is cheapest for this order and let THAT platform's own
+      // auto-assign rule choose the actual courier (courier_id left null),
+      // rather than us silently re-implementing "pick cheapest" ourselves.
+      // create-shipment's existing auto-assign → manual-fallback chain
+      // handles this exactly the same way a single-order shipment would.
+      const cheapestPartnerOption = options.slice().sort((a, b) => a.charge - b.charge)[0];
       assignments.push({
-        shopify_id: sid, partner: chosen.partner, tier,
-        courier_id: chosen.courier_id, courier_name: chosen.courier_name,
-        shipMode: chosen.mode, rate: chosen.charge, option_count: options.length,
+        shopify_id: sid, partner: cheapestPartnerOption.partner, tier: 'auto',
+        courier_id: null, courier_name: null, shipMode: null, rate: null, option_count: options.length,
       });
     }
 
@@ -13310,6 +13320,30 @@ app.put("/vendor/box-presets", vendorAuth, async (req, res) => {
     { upsert: true }
   );
   res.json({ success: true, presets: clean });
+});
+
+// Saved bulk-shipment preferences — courier priority order, auto-assign
+// toggle, default box dims — so a vendor sets this once instead of
+// rebuilding the priority list every single time they do a bulk run.
+app.get("/vendor/bulk-ship/preferences", vendorAuth, async (req, res) => {
+  const p = await mdb.collection('vendor_profiles').findOne({ vendor_name: req.vendor }, { projection: { bulk_ship_prefs: 1, _id: 0 } });
+  res.json({ preferences: p?.bulk_ship_prefs || null });
+});
+
+app.put("/vendor/bulk-ship/preferences", vendorAuth, async (req, res) => {
+  const { courier_priority, allow_auto_assign, weight, length, breadth, height } = req.body || {};
+  const prefs = {
+    courier_priority: Array.isArray(courier_priority) ? courier_priority.slice(0, 10).map(String) : [],
+    allow_auto_assign: allow_auto_assign !== false,
+    weight: parseFloat(weight) || 0.5, length: parseFloat(length) || 15,
+    breadth: parseFloat(breadth) || 12, height: parseFloat(height) || 8,
+  };
+  await mdb.collection('vendor_profiles').updateOne(
+    { vendor_name: req.vendor },
+    { $set: { bulk_ship_prefs: prefs, updated_at: new Date().toISOString() } },
+    { upsert: true }
+  );
+  res.json({ success: true, preferences: prefs });
 });
 
 app.get("/vendor/wallet", vendorAuth, async (req, res) => {
