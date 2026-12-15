@@ -6020,14 +6020,83 @@
     const [msg,      setMsg]      = useState(null);
     const [downloading, setDownloading] = useState(false);
 
+    // Bulk create-via-courier: priority list + box dims + preview/create flow
+    const [connPartners,   setConnPartners]   = useState([]); // [{partner}]
+    const [priority,       setPriority]       = useState(['', '', '']);
+    const [allowAutoAssign,setAllowAutoAssign]= useState(true);
+    const [bulkWeight,     setBulkWeight]     = useState('0.5');
+    const [bulkLength,     setBulkLength]     = useState('15');
+    const [bulkBreadth,    setBulkBreadth]    = useState('12');
+    const [bulkHeight,     setBulkHeight]     = useState('8');
+    const [boxPresets,     setBoxPresets]     = useState([]);
+    const [previewLoading, setPreviewLoading] = useState(false);
+    const [preview,        setPreview]        = useState(null); // {assignments, unresolved}
+    const [creating,       setCreating]       = useState(false);
+    const [createResults,  setCreateResults]  = useState(null); // [{shopify_id,success,awb,...}]
+
     const load = () => {
       setOrders(null);
       fetch(`${API}/vendor/orders/pending-shipment`, { headers: { Authorization: `Bearer ${token}` } })
         .then(r => r.json())
         .then(d => setOrders(d.orders || []))
         .catch(() => { setOrders([]); setMsg({ type:'error', text:'Failed to load pending orders.' }); });
+      fetch(`${API}/vendor/shipping/partners`, { headers: { Authorization: `Bearer ${token}` } })
+        .then(r => r.json()).then(d => {
+          const active = (d.partners || []).filter(p => p.active).map(p => p.partner);
+          setConnPartners(active);
+          setPriority(pr => pr.some(Boolean) ? pr : [active[0] || '', active[1] || '', active[2] || '']);
+        }).catch(() => {});
+      fetch(`${API}/vendor/box-presets`, { headers: { Authorization: `Bearer ${token}` } })
+        .then(r => r.json()).then(d => setBoxPresets(d.presets || [])).catch(() => {});
     };
     useEffect(load, [token]);
+
+    const PARTNER_LABEL = { shiprocket: 'Shiprocket', delhivery: 'Delhivery', shipmozo: 'ShipMozo' };
+
+    const checkAvailability = async () => {
+      const priorityList = priority.filter(Boolean);
+      if (!priorityList.length) { setMsg({type:'error', text:'Pick at least one priority courier.'}); return; }
+      if (!selected.size) { setMsg({type:'error', text:'Select at least one order first.'}); return; }
+      setPreviewLoading(true); setPreview(null); setCreateResults(null); setMsg(null);
+      try {
+        const r = await fetch(`${API}/vendor/orders/bulk-ship/preview`, {
+          method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
+          body: JSON.stringify({
+            shopify_ids: [...selected], priority: priorityList,
+            weight: parseFloat(bulkWeight)||0.5, length: parseFloat(bulkLength)||15,
+            breadth: parseFloat(bulkBreadth)||12, height: parseFloat(bulkHeight)||8,
+            allow_auto_assign: allowAutoAssign,
+          }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setPreview(d);
+      } catch(e) { setMsg({type:'error', text:e.message}); }
+      setPreviewLoading(false);
+    };
+
+    const createBulkShipments = async () => {
+      if (!preview?.assignments?.length) return;
+      setCreating(true); setMsg(null);
+      try {
+        const r = await fetch(`${API}/vendor/orders/bulk-ship/create`, {
+          method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
+          body: JSON.stringify({
+            assignments: preview.assignments,
+            weight: parseFloat(bulkWeight)||0.5, length: parseFloat(bulkLength)||15,
+            breadth: parseFloat(bulkBreadth)||12, height: parseFloat(bulkHeight)||8,
+          }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setCreateResults(d.results);
+        const okCount = d.results.filter(x=>x.success).length;
+        setMsg({ type: okCount===d.results.length?'success':'error', text:`${okCount}/${d.results.length} shipments created.` });
+        setSelected(new Set()); setPreview(null);
+        load();
+      } catch(e) { setMsg({type:'error', text:e.message}); }
+      setCreating(false);
+    };
 
     const toggle = (shopifyId) => {
       setSelected(prev => {
@@ -6172,6 +6241,104 @@
         </div>
 
         {msg && <div className={`alert alert-${msg.type}`} style={{marginBottom:12}}>{msg.type==='success'?'✓':'⚠'} {msg.text}</div>}
+
+        {/* Create bulk shipments via a connected courier — priority list +
+            box dims, preview resolves every selected order to a courier
+            tier before anything is actually booked. */}
+        {connPartners.length > 0 && (
+          <div className="card" style={{padding:'14px 18px',marginBottom:14}}>
+            <div style={{fontWeight:700,fontSize:13,marginBottom:4}}>Create bulk shipment via courier</div>
+            <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:12}}>
+              Pick your preferred courier order — if 1st choice isn't serviceable for some orders, they fall to 2nd, then 3rd. Select orders above or from the product cards below first.
+            </div>
+
+            <div style={{display:'flex',gap:16,flexWrap:'wrap',marginBottom:12}}>
+              <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+                {[0,1,2].map(i => (
+                  <select key={i} className="form-select" style={{fontSize:12,padding:'6px 10px',width:140}}
+                    value={priority[i]} onChange={e=>setPriority(p=>p.map((v,j)=>j===i?e.target.value:v))}>
+                    <option value="">{i===0?'1st choice':i===1?'2nd choice (fallback)':'3rd choice (fallback)'}</option>
+                    {connPartners.map(p => <option key={p} value={p}>{PARTNER_LABEL[p]||p}</option>)}
+                  </select>
+                ))}
+              </div>
+              <label style={{display:'flex',alignItems:'center',gap:6,fontSize:11.5,color:'var(--text-muted)',cursor:'pointer'}}>
+                <input type="checkbox" checked={allowAutoAssign} onChange={e=>setAllowAutoAssign(e.target.checked)} style={{accentColor:'var(--teal)'}}/>
+                Auto-assign if none of the above are available
+              </label>
+            </div>
+
+            <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',marginBottom:12}}>
+              <span style={{fontSize:11,color:'var(--text-muted)'}}>Box:</span>
+              {boxPresets.length>0 && (
+                <select className="form-select" style={{fontSize:11.5,padding:'5px 8px',width:140}} onChange={e=>{
+                  const p = boxPresets.find(x=>x.name===e.target.value); if(!p) return;
+                  setBulkLength(String(p.length)); setBulkBreadth(String(p.breadth)); setBulkHeight(String(p.height));
+                }}>
+                  <option value="">— preset —</option>
+                  {boxPresets.map(p=><option key={p.name} value={p.name}>{p.name}</option>)}
+                </select>
+              )}
+              <input type="number" step="0.1" min="0" value={bulkWeight} onChange={e=>setBulkWeight(e.target.value)} placeholder="kg" style={{width:60,fontSize:11.5,padding:'5px 8px',borderRadius:6,border:'1px solid var(--border)',background:'var(--bg-card2)',color:'var(--text)'}}/>
+              <input type="number" min="0" value={bulkLength} onChange={e=>setBulkLength(e.target.value)} placeholder="L" style={{width:50,fontSize:11.5,padding:'5px 8px',borderRadius:6,border:'1px solid var(--border)',background:'var(--bg-card2)',color:'var(--text)'}}/>
+              <input type="number" min="0" value={bulkBreadth} onChange={e=>setBulkBreadth(e.target.value)} placeholder="W" style={{width:50,fontSize:11.5,padding:'5px 8px',borderRadius:6,border:'1px solid var(--border)',background:'var(--bg-card2)',color:'var(--text)'}}/>
+              <input type="number" min="0" value={bulkHeight} onChange={e=>setBulkHeight(e.target.value)} placeholder="H" style={{width:50,fontSize:11.5,padding:'5px 8px',borderRadius:6,border:'1px solid var(--border)',background:'var(--bg-card2)',color:'var(--text)'}}/>
+              <span style={{fontSize:10.5,color:'var(--text-muted)'}}>kg · cm</span>
+            </div>
+
+            <button className="btn btn-sm" disabled={!selected.size || previewLoading} onClick={checkAvailability}>
+              {previewLoading ? `Checking ${selected.size} orders…` : `Check Availability (${selected.size} selected)`}
+            </button>
+
+            {preview && (
+              <div style={{marginTop:14}}>
+                {(() => {
+                  const groups = {};
+                  preview.assignments.forEach(a => {
+                    const key = a.partner + '|' + a.tier;
+                    if (!groups[key]) groups[key] = { partner: a.partner, tier: a.tier, items: [] };
+                    groups[key].items.push(a);
+                  });
+                  return Object.values(groups).sort((a,b)=> (a.tier==='auto'?99:a.tier) - (b.tier==='auto'?99:b.tier)).map((g,i) => {
+                    const total = g.items.reduce((s,x)=>s+(x.rate||0),0);
+                    const avg = g.items.length ? total/g.items.length : 0;
+                    return (
+                      <div key={i} style={{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'10px 12px',borderRadius:8,background:'var(--bg-card2)',border:'1px solid var(--border)',marginBottom:6}}>
+                        <div style={{fontSize:12.5}}>
+                          <b>{PARTNER_LABEL[g.partner]||g.partner}</b>
+                          <span style={{color:'var(--text-muted)'}}> {g.tier==='auto'?'(auto-assign fallback)':`(${g.tier===1?'1st':g.tier===2?'2nd':'3rd'} choice)`}</span>
+                          <span style={{color:'var(--text-muted)'}}> · {g.items.length} order{g.items.length!==1?'s':''}</span>
+                        </div>
+                        {total>0 && <div style={{fontSize:12,color:'var(--teal)',fontWeight:700}}>₹{avg.toFixed(0)} avg · ₹{total.toFixed(0)} total</div>}
+                      </div>
+                    );
+                  });
+                })()}
+                {preview.unresolved.length > 0 && (
+                  <div style={{padding:'10px 12px',borderRadius:8,background:'var(--red-bg)',border:'1px solid var(--red)',fontSize:12,color:'var(--red)',marginBottom:6}}>
+                    ⚠ {preview.unresolved.length} order{preview.unresolved.length!==1?'s':''} unresolved — no priority courier available and auto-assign is off. These will be skipped.
+                  </div>
+                )}
+                <button className="btn btn-green btn-sm" disabled={creating || !preview.assignments.length} onClick={createBulkShipments} style={{marginTop:6}}>
+                  {creating ? 'Creating shipments…' : `Create ${preview.assignments.length} Shipment${preview.assignments.length!==1?'s':''}`}
+                </button>
+              </div>
+            )}
+
+            {createResults && (
+              <div style={{marginTop:14,maxHeight:260,overflowY:'auto',border:'1px solid var(--border)',borderRadius:8}}>
+                {createResults.map((r,i) => (
+                  <div key={i} style={{display:'flex',justifyContent:'space-between',padding:'7px 12px',fontSize:11.5,borderTop:i?'1px solid var(--border)':'none',background: r.success ? 'transparent' : 'var(--red-bg)'}}>
+                    <span>{orders.find(o=>o.shopifyId===r.shopify_id)?.id || r.shopify_id}</span>
+                    {r.success
+                      ? <span style={{color:'var(--green)'}}>✓ {r.courier} — {r.awb}</span>
+                      : <span style={{color:'var(--red)'}}>✕ {r.error}</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Summary stats — orders/items/value pending, prepaid vs COD */}
         {pendingStats && pendingStats.totalOrders > 0 && (

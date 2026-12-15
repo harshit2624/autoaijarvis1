@@ -7136,6 +7136,111 @@ app.post("/vendor/orders/bulk-ship-csv", vendorAuth, async (req, res) => {
   }
 });
 
+// ── Bulk shipment creation via a connected courier partner ─────────────────
+// Two-step flow: preview resolves every selected order to a courier using a
+// priority list (1st choice, 2nd, 3rd, then auto-assign), without booking
+// anything — so the vendor can see exactly what will happen (how many orders
+// land on each courier, which ones fall through to a lower priority or have
+// none available) before committing. create then actually books each one.
+//
+// Both reuse the existing single-order /vendor/orders/:id/rate-check and
+// /vendor/orders/:id/create-shipment endpoints via an internal loopback call
+// instead of re-implementing per-partner logic — same tested behavior, one
+// place to fix bugs, at the cost of an HTTP hop per order (acceptable here;
+// this is already an inherently slower, explicitly-progress-shown bulk op).
+async function runBatched(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let i = 0;
+  async function worker() {
+    while (i < items.length) {
+      const idx = i++;
+      try { results[idx] = await fn(items[idx], idx); }
+      catch (e) { results[idx] = { error: e.message }; }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+  return results;
+}
+
+app.post("/vendor/orders/bulk-ship/preview", vendorAuth, async (req, res) => {
+  try {
+    const { shopify_ids, priority, weight = 0.5, length = 15, breadth = 12, height = 8, allow_auto_assign = true } = req.body || {};
+    if (!Array.isArray(shopify_ids) || !shopify_ids.length) return res.status(400).json({ error: "shopify_ids required" });
+    const priorityList = (Array.isArray(priority) ? priority : []).filter(Boolean);
+    if (!priorityList.length) return res.status(400).json({ error: "At least one priority courier required" });
+
+    const authHeader = req.headers.authorization;
+    const rateCheck = async (sid, partner) => {
+      const r = await fetch(`http://localhost:${PORT}/vendor/orders/${sid}/rate-check`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: authHeader },
+        body: JSON.stringify({ partner, weight, length, breadth, height }),
+      });
+      return r.json().catch(() => ({ rates: [] }));
+    };
+
+    let remaining = shopify_ids.map(String);
+    const assignments = [];
+    for (let tierIdx = 0; tierIdx < priorityList.length && remaining.length; tierIdx++) {
+      const partner = priorityList[tierIdx];
+      const results = await runBatched(remaining, 5, async (sid) => ({ sid, d: await rateCheck(sid, partner) }));
+      const stillRemaining = [];
+      for (const { sid, d } of results) {
+        const rates = d?.rates || [];
+        if (!rates.length) { stillRemaining.push(sid); continue; }
+        const cheapest = rates.slice().sort((a, b) => parseFloat(a.charge) - parseFloat(b.charge))[0];
+        assignments.push({
+          shopify_id: sid, partner, tier: tierIdx + 1,
+          courier_id: cheapest.courier_id || null, courier_name: cheapest.courier_name || partner,
+          rate: parseFloat(cheapest.charge) || 0,
+        });
+      }
+      remaining = stillRemaining;
+    }
+
+    const unresolved = [];
+    if (remaining.length) {
+      if (allow_auto_assign) {
+        // Fall back to the 1st-choice partner with no courier_id — its own
+        // create-shipment auto-assign logic gets one more real attempt
+        // (rate-calculator previews and actual booking availability aren't
+        // always 100% identical on ShipMozo/Shiprocket's side).
+        for (const sid of remaining) {
+          assignments.push({ shopify_id: sid, partner: priorityList[0], tier: 'auto', courier_id: null, courier_name: null, rate: null });
+        }
+      } else {
+        unresolved.push(...remaining);
+      }
+    }
+
+    res.json({ assignments, unresolved });
+  } catch (err) {
+    console.error("❌ /vendor/orders/bulk-ship/preview:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/vendor/orders/bulk-ship/create", vendorAuth, async (req, res) => {
+  try {
+    const { assignments, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface' } = req.body || {};
+    if (!Array.isArray(assignments) || !assignments.length) return res.status(400).json({ error: "assignments required" });
+
+    const authHeader = req.headers.authorization;
+    const results = await runBatched(assignments, 3, async (a) => {
+      const r = await fetch(`http://localhost:${PORT}/vendor/orders/${a.shopify_id}/create-shipment`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: authHeader },
+        body: JSON.stringify({ partner: a.partner, weight, length, breadth, height, shipMode, ...(a.courier_id ? { courier_id: a.courier_id } : {}) }),
+      });
+      const d = await r.json().catch(() => ({}));
+      return { shopify_id: a.shopify_id, partner: a.partner, success: r.ok, awb: d.awb || null, courier: d.courierName || a.courier_name || null, error: r.ok ? null : (d.error || 'Failed') };
+    });
+
+    res.json({ results });
+  } catch (err) {
+    console.error("❌ /vendor/orders/bulk-ship/create:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ── Vendor performance report — order list + dispatch/delivery metrics ───
 const REPORT_DISPATCHED_STAGES = new Set(['ready', 'pickup', 'transit', 'ofd', 'delivered', 'rto']);
 const REPORT_PENDING_STAGES    = new Set(['new', 'confirmed', 'partial', 'hold']);
