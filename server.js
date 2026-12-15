@@ -30331,8 +30331,29 @@ app.get("/vendor/shipping/warehouses", vendorAuth, async (req, res) => {
 async function shipmozoRateCheckForRR(creds, rr, { direction, weight, length, breadth, height }) {
   if (!creds.public_key || !(creds.private_key || creds.api_key)) return { error: 'ShipMozo public and private keys required.' };
   const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
-  const vendorPin = creds.return_pincode || creds.pickup_pincode || '';
-  const customerPin = rr.customer_pincode || rr.customer_zip || '';
+  // Creds often only store a warehouse_id, not its pincode directly — look
+  // it up from ShipMozo's own warehouse list when there's no saved pincode
+  // (same fallback the regular per-order rate-check already relies on).
+  let vendorPin = creds.return_pincode || creds.pickup_pincode || '';
+  if (!vendorPin && creds.warehouse_id) {
+    const whRes = await smSafeJson(fetch('https://shipping-api.com/app/api/v1/get-warehouses', { headers: smHeaders }));
+    const whList = whRes.data?.data || (Array.isArray(whRes.data) ? whRes.data : []);
+    const match = Array.isArray(whList) ? whList.find(w => String(w.id) === String(creds.warehouse_id)) : null;
+    vendorPin = match?.pin_code || match?.pincode || '';
+  }
+  // customer_pincode is never actually persisted on the RR doc at creation
+  // time (only create-shipment's own handler back-fills it in-memory from a
+  // live Shopify fetch, right before booking) — rate-check never did that
+  // same fallback, so it always saw an empty customer pincode and failed
+  // with "No pickup/delivery pincode available" even on a fully resolvable
+  // order.
+  let customerPin = rr.customer_pincode || rr.customer_zip || '';
+  if (!customerPin && rr.shopify_order_id) {
+    try {
+      const { order } = await shopifyREST(`/orders/${rr.shopify_order_id}.json?fields=id,shipping_address,billing_address`);
+      customerPin = order?.shipping_address?.zip || order?.billing_address?.zip || '';
+    } catch {}
+  }
   const pickupPincode   = direction === 'reverse' ? customerPin : vendorPin;
   const deliveryPincode = direction === 'reverse' ? vendorPin : customerPin;
   const itemVal = (rr.items || []).reduce((s, it) => s + parseFloat(it.price || 0) * (it.qty || 1), 0);
@@ -30351,7 +30372,7 @@ async function shipmozoRateCheckForRR(creds, rr, { direction, weight, length, br
 app.post("/admin/return-requests/:id/rate-check", adminAuth, async (req, res) => {
   try {
     const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, pickup_location, destination = 'cc', direction = 'reverse' } = req.body || {};
-    const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { customer_pincode:1, vendor_name:1, items:1, _id:0 } });
+    const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { customer_pincode:1, vendor_name:1, items:1, shopify_order_id:1, _id:0 } });
     if (!rr) return res.status(404).json({ error: 'Request not found' });
     const credRow = destination === 'vendor'
       ? await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: rr.vendor_name, partner, active: 1 })
@@ -30481,7 +30502,7 @@ app.post("/vendor/return-requests/:id/rate-check", vendorAuth, async (req, res) 
   try {
     const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, direction = 'reverse' } = req.body || {};
     const vendorRegex = new RegExp('^' + req.vendor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
-    const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id, vendor_name: { $regex: vendorRegex } }, { projection: { customer_pincode:1, items:1, _id:0 } });
+    const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id, vendor_name: { $regex: vendorRegex } }, { projection: { customer_pincode:1, items:1, shopify_order_id:1, _id:0 } });
     if (!rr) return res.status(404).json({ error: 'Request not found' });
     const credRow = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: req.vendor, partner, active: 1 });
     if (!credRow) return res.status(404).json({ error: `${partner} not connected` });
