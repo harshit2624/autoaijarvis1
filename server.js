@@ -27650,8 +27650,23 @@ async function shipmozoManualAssign(smHeaders, smOrderId, opts) {
   if (rc.error) return { error: rc.error };
   const cheapest = rc.couriers.slice().sort((a, b) => parseFloat(a.total_charges || 1e9) - parseFloat(b.total_charges || 1e9))[0];
   return shipmozoAssignCourierId(smHeaders, smOrderId, cheapest.id, cheapest.name);
-  if (awb) return { awb, courier };
-  return { error: 'Courier assigned but AWB not yet available on get-order-detail — check ShipMozo panel.' };
+}
+
+// Creds often only store a warehouse_id, not its pincode directly — resolve
+// it from ShipMozo's own warehouse list. Shared by the per-order rate-check,
+// the RR rate-check, and the RR manual-assign fallback — previously each
+// only checked return_pincode/pickup_pincode directly and silently failed
+// with "No pickup/delivery pincode available" for any account set up with
+// just a warehouse_id (the normal setup — see Shipping Settings).
+async function shipmozoResolvePincode(smHeaders, creds) {
+  let pin = creds.return_pincode || creds.pickup_pincode || '';
+  if (!pin && creds.warehouse_id) {
+    const whRes = await smSafeJson(fetch('https://shipping-api.com/app/api/v1/get-warehouses', { headers: smHeaders }));
+    const whList = whRes.data?.data || (Array.isArray(whRes.data) ? whRes.data : []);
+    const match = Array.isArray(whList) ? whList.find(w => String(w.id) === String(creds.warehouse_id)) : null;
+    pin = match?.pin_code || match?.pincode || '';
+  }
+  return pin;
 }
 
 // Courier-facing order id: CROSCROW-<orderNumber>, or CROSCROW-<VENDORCODE>-<orderNumber>
@@ -30175,7 +30190,7 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       // Reverse pickups never had this fallback at all, so a rule mismatch
       // meant the whole reverse shipment failed outright with no recovery.
       const manual = await shipmozoManualAssign(smHeaders, smOrderId, {
-        pickupPincode: pickup.zip, deliveryPincode: vendorAddr.zip,
+        pickupPincode: pickup.zip, deliveryPincode: await shipmozoResolvePincode(smHeaders, creds),
         paymentType: 'PREPAID', orderAmount: itemVal,
         weightGrams: Math.round(parseFloat(weight) * 1000), length, breadth, height,
       });
@@ -30221,7 +30236,7 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
     if (awbNum) return { awb: awbNum, courier: courierName || 'shipmozo' };
 
     const manual = await shipmozoManualAssign(smHeaders, smOrderId, {
-      pickupPincode: vendorAddr.zip, deliveryPincode: delivery.zip,
+      pickupPincode: await shipmozoResolvePincode(smHeaders, creds), deliveryPincode: delivery.zip,
       paymentType: 'PREPAID', orderAmount: itemVal,
       weightGrams: Math.round(parseFloat(weight) * 1000), length, breadth, height,
     });
@@ -30331,16 +30346,7 @@ app.get("/vendor/shipping/warehouses", vendorAuth, async (req, res) => {
 async function shipmozoRateCheckForRR(creds, rr, { direction, weight, length, breadth, height }) {
   if (!creds.public_key || !(creds.private_key || creds.api_key)) return { error: 'ShipMozo public and private keys required.' };
   const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
-  // Creds often only store a warehouse_id, not its pincode directly — look
-  // it up from ShipMozo's own warehouse list when there's no saved pincode
-  // (same fallback the regular per-order rate-check already relies on).
-  let vendorPin = creds.return_pincode || creds.pickup_pincode || '';
-  if (!vendorPin && creds.warehouse_id) {
-    const whRes = await smSafeJson(fetch('https://shipping-api.com/app/api/v1/get-warehouses', { headers: smHeaders }));
-    const whList = whRes.data?.data || (Array.isArray(whRes.data) ? whRes.data : []);
-    const match = Array.isArray(whList) ? whList.find(w => String(w.id) === String(creds.warehouse_id)) : null;
-    vendorPin = match?.pin_code || match?.pincode || '';
-  }
+  const vendorPin = await shipmozoResolvePincode(smHeaders, creds);
   // customer_pincode is never actually persisted on the RR doc at creation
   // time (only create-shipment's own handler back-fills it in-memory from a
   // live Shopify fetch, right before booking) — rate-check never did that
