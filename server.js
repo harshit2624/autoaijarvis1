@@ -13688,8 +13688,12 @@ app.post("/vendor/orders/:shopifyId/create-shipment", vendorAuth, async (req, re
       console.log(`[ShipMozo] push-order response:`, JSON.stringify(pushResult.data).slice(0, 300));
 
       const smOrderId = pushResult.data?.order_id || pushResult.data?.data?.order_id;
-      if (!smOrderId && !pushResult.ok) {
-        return res.status(400).json({ error: pushResult.data?.message || JSON.stringify(pushResult.data) });
+      // ShipMozo returns HTTP 200 even on business failures (result:"0") —
+      // pushResult.ok reflects only HTTP status, so a failed push with no
+      // order_id was silently falling through to auto-assign with
+      // order_id:undefined instead of surfacing the real error.
+      if (!smOrderId) {
+        return res.status(400).json({ error: pushResult.data?.message || pushResult.data?.data?.error || JSON.stringify(pushResult.data) });
       }
 
       // Vendor explicitly picked a courier from the Check Couriers & Rates
@@ -14358,7 +14362,9 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
       if (!pushResult.data) return res.status(500).json({ error: `ShipMozo returned non-JSON (HTTP ${pushResult.status}): ${pushResult.raw}` });
 
       const smOrderId = pushResult.data?.order_id || pushResult.data?.data?.order_id;
-      if (!smOrderId && !pushResult.ok) return res.status(400).json({ error: pushResult.data?.message || JSON.stringify(pushResult.data) });
+      // ShipMozo returns HTTP 200 even on business failures — don't rely on
+      // pushResult.ok (HTTP status alone), check for a real order_id.
+      if (!smOrderId) return res.status(400).json({ error: pushResult.data?.message || pushResult.data?.data?.error || JSON.stringify(pushResult.data) });
 
       // Admin explicitly picked a courier from the Check Rates UI — skip
       // auto-assign entirely and assign that exact courier_id.
@@ -29377,7 +29383,12 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       const push = await safeJson(fetch('https://shipping-api.com/app/api/v1/push-return-order', {method:'POST', headers:smHeaders, body: JSON.stringify(smPayload)}));
       if (!push.data) throw new Error('ShipMozo non-JSON: '+(push.raw||''));
       const smOrderId = push.data?.order_id || push.data?.data?.order_id;
-      if (!smOrderId && !push.ok) throw new Error(push.data?.message || JSON.stringify(push.data));
+      // ShipMozo returns HTTP 200 even on business failures (result:"0") —
+      // push.ok reflects only HTTP status, so a failed push with no order_id
+      // was silently continuing to auto-assign with order_id:undefined
+      // ("ShipMozo order pushed (ID:undefined) but AWB not yet assigned")
+      // instead of surfacing ShipMozo's real rejection reason.
+      if (!smOrderId) throw new Error(push.data?.message || push.data?.data?.error || JSON.stringify(push.data));
       const assign = await safeJson(fetch('https://shipping-api.com/app/api/v1/auto-assign-order',{method:'POST',headers:smHeaders,body:JSON.stringify({order_id:smOrderId})}));
       const awbNum = assign.data?.awb_number || assign.data?.data?.awb_number || push.data?.awb_number;
       const courierName = assign.data?.courier_company || assign.data?.data?.courier_company;
@@ -29406,7 +29417,9 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
     const push = await safeJson(fetch('https://shipping-api.com/app/api/v1/push-order',{method:'POST',headers:smHeaders,body:JSON.stringify(smPayload)}));
     if (!push.data) throw new Error('ShipMozo non-JSON: '+(push.raw||''));
     const smOrderId = push.data?.order_id || push.data?.data?.order_id;
-    if (!smOrderId && !push.ok) throw new Error(push.data?.message || JSON.stringify(push.data));
+    // ShipMozo returns HTTP 200 even on business failures — check for a
+    // real order_id, not push.ok (HTTP status alone).
+    if (!smOrderId) throw new Error(push.data?.message || push.data?.data?.error || JSON.stringify(push.data));
     const assign = await safeJson(fetch('https://shipping-api.com/app/api/v1/auto-assign-order',{method:'POST',headers:smHeaders,body:JSON.stringify({order_id:smOrderId})}));
     const awbNum = assign.data?.awb_number || assign.data?.data?.awb_number || push.data?.awb_number;
     const courierName = assign.data?.courier_company || assign.data?.data?.courier_company;
