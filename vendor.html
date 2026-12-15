@@ -314,6 +314,8 @@
     .sc-yellow::after { background: var(--yellow); }
     .sc-red::after    { background: var(--red); }
     .sc-purple::after { background: var(--purple); }
+    .sc-orange::after { background: var(--orange); }
+    .sc-blue::after   { background: var(--blue, #60a5fa); }
     .stat-icon  { position:absolute; top:12px; right:12px; font-size:16px; opacity:0.2; }
     .stat-label { font-size:9px; letter-spacing:2px; text-transform:uppercase; color:var(--text-muted); margin-bottom:6px; }
     .stat-val   { font-size:22px; font-weight:700; line-height:1; margin-bottom:4px; }
@@ -323,6 +325,8 @@
     .sc-yellow .stat-val { color: var(--yellow); }
     .sc-red    .stat-val { color: var(--red); }
     .sc-purple .stat-val { color: var(--purple); }
+    .sc-orange .stat-val { color: var(--orange); }
+    .sc-blue   .stat-val { color: var(--blue, #60a5fa); }
 
     /* ── Cards / tables ── */
     .card {
@@ -3451,6 +3455,10 @@
               <StatCard color="yellow" icon="%" label="Commissionable Sale"         value={delLoading?'…':fmt(d.commissionableSale)} sub={d.prepaidDiscount>0?`after ₹${(d.prepaidDiscount||0).toFixed(2)} prepaid disc`:`Comm: ${d.commissionPct||20}%`}/>
               <StatCard color="orange" icon="~" label="Commission + GST"            value={delLoading?'…':`${fmt(d.commission)} + ${fmt(d.gst)}`} sub="18% GST on commission"/>
             </div>
+            <div className="stats-grid" style={{gridTemplateColumns:'repeat(2,1fr)',marginBottom:16}}>
+              <StatCard color="blue"   icon="↓" label="Prepaid Collected by CROSCROW" value={delLoading?'…':fmt(d.prepaidCollected)} sub={`${d.prepaidOrders||0} prepaid orders — already in CROSCROW's hands, owed to you`}/>
+              <StatCard color="orange" icon="↑" label="COD Collected by You"          value={delLoading?'…':fmt(d.codCollected)}     sub={`${d.codOrders||0} COD orders — already in your hands, owed to CROSCROW`}/>
+            </div>
             <div className="stats-grid" style={{gridTemplateColumns:'repeat(3,1fr)',marginBottom:20}}>
               <StatCard color="green"  icon="−" label="Advance Adjusted"            value={delLoading?'…':fmt(d.advance)}           sub="deducted from payable"/>
               <StatCard color="green"  icon="✓" label="Total Settled"               value={delLoading?'…':fmt(d.totalSettled)}      sub="from paid invoices"/>
@@ -3470,6 +3478,8 @@
                   <div style={{display:'flex',flexDirection:'column',gap:10}}>
                     {[
                       {label:'Gross Sales (MRP)',        val:`₹${(d.gross||0).toFixed(2)}`,             color:'var(--teal)'},
+                      {label:`→ Prepaid, collected by CROSCROW (${d.prepaidOrders||0} orders)`, val:`₹${(d.prepaidCollected||0).toFixed(2)}`, color:'var(--blue, #60a5fa)'},
+                      {label:`→ COD, collected by you (${d.codOrders||0} orders)`,               val:`₹${(d.codCollected||0).toFixed(2)}`,     color:'var(--orange)'},
                       d.prepaidDiscount>0 && {label:'Prepaid Discount (10%)', val:`−₹${(d.prepaidDiscount||0).toFixed(2)}`, color:'var(--orange)'},
                       {label:'Commissionable Sale',      val:`₹${(d.commissionableSale||0).toFixed(2)}`,color:'var(--text)', bold:true},
                       {label:`Commission (${d.commissionPct||20}%)`,val:`₹${(d.commission||0).toFixed(2)}`,color:'var(--yellow)'},

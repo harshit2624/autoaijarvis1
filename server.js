@@ -13464,6 +13464,14 @@ app.get("/vendor/delivered-summary", vendorAuth, async (req, res) => {
     };
 
     let totalOrders = 0, gross = 0, prepaidDiscount = 0, commission = 0, gst = 0, advance = 0, shipping = 0, net = 0;
+    // Prepaid = money CROSCROW already collected from the customer at
+    // checkout (what the vendor is OWED out of). COD = money the vendor
+    // collects directly from the customer at delivery (what they already
+    // HAVE in hand, owed to CROSCROW out of). Conflating these into one
+    // "gross sales" number is exactly what made the settlement page
+    // confusing — a vendor can't tell how much CROSCROW is sitting on vs.
+    // how much they're sitting on without this split.
+    let prepaidCollected = 0, codCollected = 0, prepaidOrders = 0, codOrders = 0;
 
     allOrders.forEach(o => {
       const meta = metaMap[String(o.id)] || {};
@@ -13477,15 +13485,19 @@ app.get("/vendor/delivered-summary", vendorAuth, async (req, res) => {
       const orderShipping = (o.shipping_lines || []).reduce((s, l) => s + parseFloat(l.price || 0), 0);
       const shippingSplit = isCod && ordVendors.size > 0 ? orderShipping / ordVendors.size : 0;
 
+      let orderItemRev = 0, orderPrepaidBase = 0;
       myItems.forEach(li => {
         const itemRev = undiscountedPrice(li) * (li.quantity || 1);
         const calc = calcCommission(itemRev, payType, commPct, 0, ppDisc);
         gross += itemRev;
-        if (!isCod) prepaidDiscount += (itemRev - calc.base);
+        orderItemRev += itemRev;
+        if (!isCod) { prepaidDiscount += (itemRev - calc.base); orderPrepaidBase += calc.base; }
         commission += calc.commission;
         gst += calc.gst;
         net += calc.net;
       });
+      if (isCod) { codCollected += orderItemRev + shippingSplit; codOrders++; }
+      else { prepaidCollected += orderPrepaidBase; prepaidOrders++; }
       if ((meta.advance_paid || 0) > 0) advance += (meta.advance_paid || 0) / ordVendors.size;
       if (isCod && shippingSplit > 0) { shipping += shippingSplit; net += shippingSplit; }
     });
@@ -13502,6 +13514,8 @@ app.get("/vendor/delivered-summary", vendorAuth, async (req, res) => {
       shipping: parseFloat(shipping.toFixed(2)),
       netPayable,
       totalSettled: parseFloat(totalSettled.toFixed(2)), pendingSettlement,
+      prepaidCollected: parseFloat(prepaidCollected.toFixed(2)), prepaidOrders,
+      codCollected: parseFloat(codCollected.toFixed(2)), codOrders,
     });
   } catch (err) {
     console.error("❌ /vendor/delivered-summary:", err.message);
