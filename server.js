@@ -14389,7 +14389,7 @@ async function createShipmentForVendor(vendorName, shopifyId, body) {
         // gets created at all.
         product_detail:             items.map(li => ({
           name:        shipmentItemDesc(li),
-          sku_number:  li.sku || li.variant_id ? String(li.sku || li.variant_id).slice(0, 40) : (li.title || '').slice(0, 40),
+          sku_number:  li.sku || li.variant_id ? String(li.sku || li.variant_id).slice(0, 20) : (li.title || '').slice(0, 20),
           quantity:    li.quantity || 1,
           unit_price:  parseFloat(li.price || 0) || 1,
         })),
@@ -15075,7 +15075,7 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
         // create-shipment for the full explanation).
         product_detail:             selected.map(it => ({
           name:        shipmentItemDesc(it),
-          sku_number:  it.sku || it.variant_id ? String(it.sku || it.variant_id).slice(0, 40) : (it.title || '').slice(0, 40),
+          sku_number:  it.sku || it.variant_id ? String(it.sku || it.variant_id).slice(0, 20) : (it.title || '').slice(0, 20),
           quantity:    it.quantity || 1,
           unit_price:  parseFloat(it.price || 0) || 1,
         })),
@@ -27734,8 +27734,21 @@ async function shipmozoAssignCourierId(smHeaders, smOrderId, courierId, fallback
 async function shipmozoManualAssign(smHeaders, smOrderId, opts) {
   const rc = await shipmozoRateCalculator(smHeaders, opts);
   if (rc.error) return { error: rc.error };
-  const cheapest = rc.couriers.slice().sort((a, b) => parseFloat(a.total_charges || 1e9) - parseFloat(b.total_charges || 1e9))[0];
-  return shipmozoAssignCourierId(smHeaders, smOrderId, cheapest.id, cheapest.name);
+  // The single cheapest courier is often transiently rejected by ShipMozo
+  // ("Courier service not available, Please try later") even though it was
+  // just listed as serviceable by rate-calculator a second earlier — confirmed
+  // live (XpressBees failed, Shadowfax on the same lane succeeded immediately
+  // after). Previously this stopped at the first failure and surfaced that
+  // courier's rejection as the whole shipment's error. Now walks down the
+  // sorted-by-price list (cheapest first) until one actually assigns.
+  const sorted = rc.couriers.slice().sort((a, b) => parseFloat(a.total_charges || 1e9) - parseFloat(b.total_charges || 1e9));
+  let lastError = 'No courier could be assigned.';
+  for (const c of sorted.slice(0, 5)) {
+    const result = await shipmozoAssignCourierId(smHeaders, smOrderId, c.id, c.name);
+    if (result.awb) return result;
+    lastError = result.error || lastError;
+  }
+  return { error: lastError };
 }
 
 // Creds often only store a warehouse_id, not its pincode directly — resolve
@@ -30242,9 +30255,14 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
         pickup_state:              pickup.state || '',
         return_reason_id:          returnReasonId,
         customer_request:          rr.type === 'exchange' ? 'EXCHANGE' : 'REFUND',
+        // ShipMozo rejects push-return-order with a generic "Error" (real
+        // reason buried in data.error: "The payment type field is required.")
+        // without this — push-order (forward) already sends it, this leg
+        // simply never did.
+        payment_type:              'PREPAID',
         weight:                    String(Math.round(parseFloat(weight)*1000)) || '500',
         length: String(length), width: String(breadth), height: String(height),
-        product_detail:            (rr.items||[]).map(it => ({ name: shipmentItemDesc(it), sku_number: it.line_item_id || (it.title||'').slice(0,40), quantity: it.qty || 1, unit_price: parseFloat(it.price||0) })),
+        product_detail:            (rr.items||[]).map(it => ({ name: shipmentItemDesc(it), sku_number: String(it.sku || it.line_item_id || it.title || '').slice(0,20), quantity: it.qty || 1, unit_price: parseFloat(it.price||0) })),
         ...(warehouseId || creds.warehouse_id ? { warehouse_id: warehouseId || creds.warehouse_id } : {}),
       };
       const push = await safeJson(fetch('https://shipping-api.com/app/api/v1/push-return-order', {method:'POST', headers:smHeaders, body: JSON.stringify(smPayload)}));
@@ -30254,8 +30272,10 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       // push.ok reflects only HTTP status, so a failed push with no order_id
       // was silently continuing to auto-assign with order_id:undefined
       // ("ShipMozo order pushed (ID:undefined) but AWB not yet assigned")
-      // instead of surfacing ShipMozo's real rejection reason.
-      if (!smOrderId) throw new Error(push.data?.message || push.data?.data?.error || JSON.stringify(push.data));
+      // instead of surfacing ShipMozo's real rejection reason. Also: ShipMozo's
+      // top-level `message` is often a USELESS generic "Error" — the real
+      // reason sits in the nested data.error, so prefer that first.
+      if (!smOrderId) throw new Error(push.data?.data?.error || push.data?.error || (push.data?.message && push.data.message !== 'Error' ? push.data.message : null) || JSON.stringify(push.data));
 
       // Admin/vendor explicitly picked a courier from the Check Availability
       // list — skip auto-assign entirely and assign that exact courier_id.
@@ -30295,7 +30315,7 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       consignee_pin_code:         String(delivery.zip||''),
       consignee_city:             delivery.city  || '',
       consignee_state:            delivery.state || '',
-      product_detail:             (rr.items||[]).map(it => ({ name: shipmentItemDesc(it), sku_number: it.line_item_id || (it.title||'').slice(0,40), quantity: it.qty || 1, unit_price: parseFloat(it.price||0) || 1 })),
+      product_detail:             (rr.items||[]).map(it => ({ name: shipmentItemDesc(it), sku_number: String(it.sku || it.line_item_id || it.title || '').slice(0,20), quantity: it.qty || 1, unit_price: parseFloat(it.price||0) || 1 })),
       payment_type:               'PREPAID',
       cod_amount:                 '0',
       weight:                     String(Math.round(parseFloat(weight)*1000)),
@@ -30308,7 +30328,7 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
     const smOrderId = push.data?.order_id || push.data?.data?.order_id;
     // ShipMozo returns HTTP 200 even on business failures — check for a
     // real order_id, not push.ok (HTTP status alone).
-    if (!smOrderId) throw new Error(push.data?.message || push.data?.data?.error || JSON.stringify(push.data));
+    if (!smOrderId) throw new Error(push.data?.data?.error || push.data?.error || (push.data?.message && push.data.message !== 'Error' ? push.data.message : null) || JSON.stringify(push.data));
 
     if (courierId) {
       const picked = await shipmozoAssignCourierId(smHeaders, smOrderId, courierId);
