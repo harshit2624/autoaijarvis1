@@ -30551,7 +30551,8 @@ app.post("/admin/return-requests/:id/create-shipment", adminAuth, async (req, re
     res.json({ success: true, awb: result.awb, courier: result.courier });
   } catch (err) {
     console.error('❌ admin create-shipment RR:', err.message);
-    res.status(500).json({ error: err.message });
+    waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nRR SHIPMENT CREATE FAILED\n────────────────\nREQUEST ${req.params.id}\nREASON  ${err.message || 'Unknown error (no message) — check server logs.'}\n\`\`\``).catch(() => {});
+    res.status(500).json({ error: err.message || 'Shipment creation failed — see admin WhatsApp alert for the exact reason.' });
   }
 });
 
@@ -30668,7 +30669,8 @@ app.post("/vendor/return-requests/:id/create-shipment", vendorAuth, async (req, 
     res.json({ success: true, awb: result.awb, courier: result.courier });
   } catch (err) {
     console.error('❌ vendor create-shipment RR:', err.message);
-    res.status(500).json({ error: err.message });
+    waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nRR SHIPMENT CREATE FAILED\n(vendor: ${req.vendor})\n────────────────\nREQUEST ${req.params.id}\nREASON  ${err.message || 'Unknown error (no message) — check server logs.'}\n\`\`\``).catch(() => {});
+    res.status(500).json({ error: err.message || 'Shipment creation failed — see admin WhatsApp alert for the exact reason.' });
   }
 });
 

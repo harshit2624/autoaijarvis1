@@ -3704,9 +3704,10 @@
           method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
           body: JSON.stringify({ partner, direction: checkDirection, weight:parseFloat(weight)||0.5, length:parseFloat(length)||15, breadth:parseFloat(breadth)||12, height:parseFloat(height)||8 }),
         });
-        const d = await r.json();
+        const t = await r.text();
+        let d; try { d = JSON.parse(t); } catch { d = { error: t.slice(0,300) || `Server returned HTTP ${r.status} with no body` }; }
         setRateInfo(d);
-      } catch(e) { setRateInfo({error:e.message}); }
+      } catch(e) { setRateInfo({error: e.message || 'Network error — request never reached the server.'}); }
       setRateLoading(false);
     };
 
@@ -3719,12 +3720,13 @@
           method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
           body: JSON.stringify({ direction, partner, weight:parseFloat(weight)||0.5, length:parseFloat(length)||15, breadth:parseFloat(breadth)||12, height:parseFloat(height)||8, shipMode, warehouseId: warehouse?.id||'', warehouseName: warehouse?.name||'', courier_id: courierId||undefined }),
         });
-        const d = await r.json();
-        if (!r.ok) throw new Error(d.error);
+        const t = await r.text();
+        let d; try { d = JSON.parse(t); } catch { d = { error: t.slice(0,300) || `Server returned HTTP ${r.status} with no body` }; }
+        if (!r.ok) throw new Error(d.error || d.message || `Server rejected the request (HTTP ${r.status}) with no reason given.`);
         setMsg({type:'success',text:`${direction==='reverse'?'Reverse':'Forward'} shipment created! AWB: ${d.awb}${courierId?' (your picked courier)':''}`});
         setRateInfo(null); setSelectedCourierId('');
         onUpdated && onUpdated();
-      } catch(e){ setMsg({type:'error',text:e.message}); }
+      } catch(e){ setMsg({type:'error',text: e.message || 'Network error — request never reached the server. Check your connection and try again.'}); }
       setCreating('');
     };
 
