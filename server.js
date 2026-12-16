@@ -11487,7 +11487,20 @@ async function computeDeliveredSummary({ from, to, refresh } = {}) {
       mdb.collection('product_commission_rules').find({ active: { $ne: false } }, { projection: { _id: 0 } }).toArray(),
     ]);
     const metaMap = Object.fromEntries(metas.map(m => [m.shopify_id, m]));
-    const vProfileMap = Object.fromEntries(vProfiles.map(v => [v.vendor_name, v]));
+    // Keyed by exact vendor_name AND lowercased — vendor_profiles has
+    // accumulated duplicate case-variant docs for the same real vendor
+    // (e.g. "Odd Affair"/"ODD AFFAIR"), and the vendor key used below (taken
+    // straight from Shopify order line_items.vendor, whatever case that
+    // happens to be) doesn't always exactly match whichever variant holds
+    // the real settlement_excluded/commission_pct value. A case-insensitive
+    // fallback here means one vendor profile still applies regardless of
+    // which casing shows up on a given order. When two variant docs
+    // disagree, the lowercase entry is whichever was processed last — the
+    // settlement-exclude endpoint now keeps all variants in sync so this
+    // shouldn't actually diverge going forward.
+    const vProfileMap = {};
+    for (const v of vProfiles) { vProfileMap[v.vendor_name] = v; vProfileMap[(v.vendor_name || '').toLowerCase()] = v; }
+    const vProfileFor = (n) => vProfileMap[n] || vProfileMap[(n || '').toLowerCase()];
     const vConfigMap  = Object.fromEntries(vConfigs.map(v => [v.vendor_name, v]));
     // Build in-memory product rules lookup: { vendor_name: { by_product_id: {}, by_sku: {} } }
     const productRulesMap = {};
@@ -11618,8 +11631,8 @@ async function computeDeliveredSummary({ from, to, refresh } = {}) {
         if (productRule) {
           calc = calcProductCommission(productRule, liListedPrice, li.quantity || 1, payType);
         } else {
-          const commPct  = vProfileMap[vendor]?.commission_pct ?? vConfigMap[vendor]?.commission_pct ?? 20;
-          const ppDisc   = vProfileMap[vendor]?.prepaid_discount_pct ?? 10;
+          const commPct  = vProfileFor(vendor)?.commission_pct ?? vConfigMap[vendor]?.commission_pct ?? 20;
+          const ppDisc   = vProfileFor(vendor)?.prepaid_discount_pct ?? 10;
           calc = calcCommission(itemRev, payType, commPct, 0, ppDisc);
         }
 
@@ -11653,7 +11666,7 @@ async function computeDeliveredSummary({ from, to, refresh } = {}) {
     }
 
     const vendors = Object.entries(vendorMap).map(([name, d]) => {
-      const commPct = vProfileMap[name]?.commission_pct ?? vConfigMap[name]?.commission_pct ?? 20;
+      const commPct = vProfileFor(name)?.commission_pct ?? vConfigMap[name]?.commission_pct ?? 20;
       const gross = parseFloat(d.gross.toFixed(2));
       const prepaidDiscount = parseFloat(d.prepaidDiscount.toFixed(2));
       const commissionableSale = parseFloat((gross - prepaidDiscount).toFixed(2));
@@ -11674,7 +11687,7 @@ async function computeDeliveredSummary({ from, to, refresh } = {}) {
       const pendingPenalty = parseFloat((pendingPenaltyMap[name] || 0).toFixed(2));
       const ordersList = Object.values(d.orderDetails || {}).sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt));
       const oldestUninvoiced = ordersList.filter(o => !o.invoiceNo).map(o => o.createdAt).sort()[0] || null;
-      const excluded = !!vProfileMap[name]?.settlement_excluded;
+      const excluded = !!vProfileFor(name)?.settlement_excluded;
       return { vendor: name, totalOrders: d.orders.size, gross, prepaidDiscount, commissionableSale, commissionPct: commPct, commission, gst, advance, shipping, netPayable, totalSettled, pendingSettlement, invoicedUnpaid, notYetInvoiced, prepaidCollected, codCommission, pendingPenalty, invoicedPenalty, ordersList, oldestUninvoiced, excluded };
     }).sort((a, b) => b.gross - a.gross);
 
@@ -11728,12 +11741,31 @@ app.post("/admin/vendors/:name/settlement-exclude", adminAuth, async (req, res) 
   try {
     const vendorName = decodeURIComponent(req.params.name);
     const excluded = !!req.body?.excluded;
-    await mdb.collection('vendor_profiles').updateOne(
-      { vendor_name: vendorName },
+    // vendor_profiles has accumulated duplicate case-variant docs for the
+    // same real vendor (confirmed live: "Odd Affair" and "ODD AFFAIR",
+    // "teeside"/"TEESIDE", "The Fit Check"/"THEFITCHECK" each have their own
+    // separate doc). The old updateOne had no upsert AND matched on exact
+    // case only — if the admin panel's vendor name (from order line items,
+    // whatever case Shopify has) didn't exactly match the stored doc's
+    // casing, this matched zero documents and silently did nothing while
+    // still returning success, so the toggle never actually took effect.
+    // Now matches case-insensitively, updates EVERY matching variant (so
+    // they can't drift out of sync with each other again), and upserts a
+    // fresh doc if genuinely none exist yet.
+    const vendorRegex = new RegExp('^' + vendorName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
+    const updateResult = await mdb.collection('vendor_profiles').updateMany(
+      { vendor_name: { $regex: vendorRegex } },
       { $set: { settlement_excluded: excluded, settlement_excluded_at: new Date().toISOString() } }
     );
+    if (updateResult.matchedCount === 0) {
+      await mdb.collection('vendor_profiles').updateOne(
+        { vendor_name: vendorName },
+        { $set: { vendor_name: vendorName, settlement_excluded: excluded, settlement_excluded_at: new Date().toISOString() } },
+        { upsert: true }
+      );
+    }
     for (const k of Object.keys(_delivSummaryCache)) delete _delivSummaryCache[k];
-    auditLog("admin", "settlement_exclude_toggle", vendorName, { excluded });
+    auditLog("admin", "settlement_exclude_toggle", vendorName, { excluded, matchedVariants: updateResult.matchedCount });
     res.json({ success: true, vendor: vendorName, excluded });
   } catch (err) {
     res.status(500).json({ error: err.message });
