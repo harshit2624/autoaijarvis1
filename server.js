@@ -30377,7 +30377,17 @@ app.post("/admin/return-requests/:id/store-credit", adminAuth, async (req, res) 
 });
 
 // ── Shared: create reverse/forward shipment for a return/exchange request ─
-async function createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode = 'Surface', warehouseId, warehouseName, courierId }) {
+// Attaches the ShipMozo order id to a thrown Error so the route handler can
+// save it as a reusable draft (see createRRShipment's existingSmOrderId) —
+// without this, every retry after a failed courier pick had no way to know
+// an order had already been pushed and pushed a brand new one each time.
+function smOrderErr(message, smOrderId) {
+  const e = new Error(message);
+  e.smOrderId = smOrderId;
+  return e;
+}
+
+async function createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode = 'Surface', warehouseId, warehouseName, courierId, existingSmOrderId }) {
   // direction: 'reverse' = customer→vendor (pickup from customer)
   //            'forward' = vendor→customer (send exchange item out)
   const isReverse = direction === 'reverse';
@@ -30582,17 +30592,29 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
         product_detail:            (rr.items||[]).map(it => ({ name: shipmentItemDesc(it), sku_number: String(it.sku || it.line_item_id || it.title || '').slice(0,20), quantity: it.qty || 1, unit_price: parseFloat(it.price||0) })),
         ...(warehouseId || creds.warehouse_id ? { warehouse_id: warehouseId || creds.warehouse_id } : {}),
       };
-      const push = await safeJson(fetch('https://shipping-api.com/app/api/v1/push-return-order', {method:'POST', headers:smHeaders, body: JSON.stringify(smPayload)}));
-      if (!push.data) throw new Error('ShipMozo non-JSON: '+(push.raw||''));
-      const smOrderId = push.data?.order_id || push.data?.data?.order_id;
-      // ShipMozo returns HTTP 200 even on business failures (result:"0") —
-      // push.ok reflects only HTTP status, so a failed push with no order_id
-      // was silently continuing to auto-assign with order_id:undefined
-      // ("ShipMozo order pushed (ID:undefined) but AWB not yet assigned")
-      // instead of surfacing ShipMozo's real rejection reason. Also: ShipMozo's
-      // top-level `message` is often a USELESS generic "Error" — the real
-      // reason sits in the nested data.error, so prefer that first.
-      if (!smOrderId) throw new Error(push.data?.data?.error || push.data?.error || (push.data?.message && push.data.message !== 'Error' ? push.data.message : null) || JSON.stringify(push.data));
+      // Reuse an already-pushed ShipMozo order instead of pushing a brand
+      // new one on every courier attempt. Previously every single Try-Next-
+      // Courier / re-pick created a FRESH push-return-order — confirmed
+      // live on RR-20261214-5371 (order #4714): 4+ duplicate "New Order"
+      // entries landed in ShipMozo's panel for one single return, almost
+      // all immediately rejected on courier assignment and just abandoned.
+      // Only push once per RR+direction; every retry after that reuses the
+      // same smOrderId and just tries a different courier against it.
+      let smOrderId = existingSmOrderId;
+      let push = null;
+      if (!smOrderId) {
+        push = await safeJson(fetch('https://shipping-api.com/app/api/v1/push-return-order', {method:'POST', headers:smHeaders, body: JSON.stringify(smPayload)}));
+        if (!push.data) throw new Error('ShipMozo non-JSON: '+(push.raw||''));
+        smOrderId = push.data?.order_id || push.data?.data?.order_id;
+        // ShipMozo returns HTTP 200 even on business failures (result:"0") —
+        // push.ok reflects only HTTP status, so a failed push with no order_id
+        // was silently continuing to auto-assign with order_id:undefined
+        // ("ShipMozo order pushed (ID:undefined) but AWB not yet assigned")
+        // instead of surfacing ShipMozo's real rejection reason. Also: ShipMozo's
+        // top-level `message` is often a USELESS generic "Error" — the real
+        // reason sits in the nested data.error, so prefer that first.
+        if (!smOrderId) throw new Error(push.data?.data?.error || push.data?.error || (push.data?.message && push.data.message !== 'Error' ? push.data.message : null) || JSON.stringify(push.data));
+      }
 
       // Admin/vendor explicitly picked a courier from the Check Availability
       // list — try that exact courier_id. ShipMozo frequently rejects an
@@ -30604,11 +30626,11 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       if (courierId) {
         const picked = await shipmozoAssignCourierId(smHeaders, smOrderId, courierId);
         if (picked.awb) return { awb: picked.awb, courier: picked.courier || 'shipmozo', smOrderId };
-        throw new Error(`ShipMozo return order pushed (ID:${smOrderId}) but your picked courier was rejected: ${picked.error}`);
+        throw smOrderErr(`ShipMozo return order pushed (ID:${smOrderId}) but your picked courier was rejected: ${picked.error}`, smOrderId);
       }
 
       const assign = await safeJson(fetch('https://shipping-api.com/app/api/v1/auto-assign-order',{method:'POST',headers:smHeaders,body:JSON.stringify({order_id:smOrderId})}));
-      const awbNum = assign.data?.awb_number || assign.data?.data?.awb_number || push.data?.awb_number;
+      const awbNum = assign.data?.awb_number || assign.data?.data?.awb_number || push?.data?.awb_number;
       // auto-assign-order's own response never actually includes the courier
       // name (confirmed live) — only a follow-up get-order-detail call does.
       const courierName = awbNum ? await shipmozoFetchCourierName(smHeaders, smOrderId) : '';
@@ -30625,7 +30647,7 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
         weightGrams: Math.round(parseFloat(weight) * 1000), length, breadth, height,
       });
       if (manual.awb) return { awb: manual.awb, courier: manual.courier || 'shipmozo', smOrderId };
-      throw new Error(`ShipMozo return order pushed (ID:${smOrderId}) but AWB not yet assigned. Manual fallback: ${manual.error || 'failed'}.`);
+      throw smOrderErr(`ShipMozo return order pushed (ID:${smOrderId}) but AWB not yet assigned. Manual fallback: ${manual.error || 'failed'}.`, smOrderId);
     }
 
     const smPayload = {
@@ -30647,21 +30669,27 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       type_of_package:            'SPS',
       ...(warehouseId || creds.warehouse_id ? { warehouse_id: warehouseId || creds.warehouse_id } : {}),
     };
-    const push = await safeJson(fetch('https://shipping-api.com/app/api/v1/push-order',{method:'POST',headers:smHeaders,body:JSON.stringify(smPayload)}));
-    if (!push.data) throw new Error('ShipMozo non-JSON: '+(push.raw||''));
-    const smOrderId = push.data?.order_id || push.data?.data?.order_id;
-    // ShipMozo returns HTTP 200 even on business failures — check for a
-    // real order_id, not push.ok (HTTP status alone).
-    if (!smOrderId) throw new Error(push.data?.data?.error || push.data?.error || (push.data?.message && push.data.message !== 'Error' ? push.data.message : null) || JSON.stringify(push.data));
+    // Reuse an already-pushed ShipMozo order instead of pushing a brand new
+    // one on every courier attempt — same fix as the reverse leg above.
+    let smOrderId = existingSmOrderId;
+    let push = null;
+    if (!smOrderId) {
+      push = await safeJson(fetch('https://shipping-api.com/app/api/v1/push-order',{method:'POST',headers:smHeaders,body:JSON.stringify(smPayload)}));
+      if (!push.data) throw new Error('ShipMozo non-JSON: '+(push.raw||''));
+      smOrderId = push.data?.order_id || push.data?.data?.order_id;
+      // ShipMozo returns HTTP 200 even on business failures — check for a
+      // real order_id, not push.ok (HTTP status alone).
+      if (!smOrderId) throw new Error(push.data?.data?.error || push.data?.error || (push.data?.message && push.data.message !== 'Error' ? push.data.message : null) || JSON.stringify(push.data));
+    }
 
     if (courierId) {
       const picked = await shipmozoAssignCourierId(smHeaders, smOrderId, courierId);
       if (picked.awb) return { awb: picked.awb, courier: picked.courier || 'shipmozo', smOrderId };
-      throw new Error(`ShipMozo order pushed (ID:${smOrderId}) but your picked courier was rejected: ${picked.error}`);
+      throw smOrderErr(`ShipMozo order pushed (ID:${smOrderId}) but your picked courier was rejected: ${picked.error}`, smOrderId);
     }
 
     const assign = await safeJson(fetch('https://shipping-api.com/app/api/v1/auto-assign-order',{method:'POST',headers:smHeaders,body:JSON.stringify({order_id:smOrderId})}));
-    const awbNum = assign.data?.awb_number || assign.data?.data?.awb_number || push.data?.awb_number;
+    const awbNum = assign.data?.awb_number || assign.data?.data?.awb_number || push?.data?.awb_number;
     // auto-assign-order's own response never actually includes the courier
     // name (confirmed live) — only a follow-up get-order-detail call does.
     const courierName = awbNum ? await shipmozoFetchCourierName(smHeaders, smOrderId) : '';
@@ -30673,7 +30701,7 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       weightGrams: Math.round(parseFloat(weight) * 1000), length, breadth, height,
     });
     if (manual.awb) return { awb: manual.awb, courier: manual.courier || 'shipmozo', smOrderId };
-    throw new Error(`ShipMozo order pushed (ID:${smOrderId}) but AWB not yet assigned. Manual fallback: ${manual.error || 'failed'}.`);
+    throw smOrderErr(`ShipMozo order pushed (ID:${smOrderId}) but AWB not yet assigned. Manual fallback: ${manual.error || 'failed'}.`, smOrderId);
   }
   throw new Error('Unknown partner: ' + partner);
 }
@@ -30877,13 +30905,30 @@ app.post("/admin/return-requests/:id/create-shipment", adminAuth, async (req, re
       } catch {}
     }
 
-    const result = await createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode: shipMode||'Surface', warehouseId, warehouseName, courierId: courier_id });
+    // Reuse an already-pushed ShipMozo order instead of pushing a brand new
+    // one on every courier retry (confirmed live: RR-20261214-5371/#4714
+    // flooded ShipMozo with 4+ duplicate "New Order" entries this way).
+    const draftField = direction === 'reverse' ? 'reverse_shipment_draft' : 'forward_shipment_draft';
+    const existingSmOrderId = rr[draftField]?.partner === partner ? rr[draftField]?.sm_order_id : undefined;
 
-    // Save AWB to return_request doc
+    let result;
+    try {
+      result = await createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode: shipMode||'Surface', warehouseId, warehouseName, courierId: courier_id, existingSmOrderId });
+    } catch (shipErr) {
+      if (shipErr.smOrderId) {
+        await mdb.collection('return_requests').updateOne(
+          { request_id: req.params.id },
+          { $set: { [draftField]: { sm_order_id: shipErr.smOrderId, partner, created_at: new Date().toISOString() } } }
+        );
+      }
+      throw shipErr;
+    }
+
+    // Save AWB to return_request doc, clear the draft now that it succeeded
     const field = direction === 'reverse' ? 'reverse_shipment' : 'forward_shipment';
     await mdb.collection('return_requests').updateOne(
       { request_id: req.params.id },
-      { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'admin', destination, created_at: new Date().toISOString() }, updated_at: new Date().toISOString() } }
+      { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'admin', destination, created_at: new Date().toISOString() }, updated_at: new Date().toISOString() }, $unset: { [draftField]: '' } }
     );
     // ShipSagar stays the PRIMARY/active tracker here too — ShipMozo's own
     // tracking is just logged alongside it in parallel (see
@@ -31004,12 +31049,28 @@ app.post("/vendor/return-requests/:id/create-shipment", vendorAuth, async (req, 
       } catch {}
     }
 
-    const result = await createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode: shipMode||'Surface', warehouseId, warehouseName, courierId: courier_id });
+    // Reuse an already-pushed ShipMozo order instead of pushing a brand new
+    // one on every courier retry (see admin's identical fix for the reason).
+    const draftField = direction === 'reverse' ? 'reverse_shipment_draft' : 'forward_shipment_draft';
+    const existingSmOrderId = rr[draftField]?.partner === partner ? rr[draftField]?.sm_order_id : undefined;
+
+    let result;
+    try {
+      result = await createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode: shipMode||'Surface', warehouseId, warehouseName, courierId: courier_id, existingSmOrderId });
+    } catch (shipErr) {
+      if (shipErr.smOrderId) {
+        await mdb.collection('return_requests').updateOne(
+          { request_id: req.params.id },
+          { $set: { [draftField]: { sm_order_id: shipErr.smOrderId, partner, created_at: new Date().toISOString() } } }
+        );
+      }
+      throw shipErr;
+    }
 
     const field = direction === 'reverse' ? 'reverse_shipment' : 'forward_shipment';
     await mdb.collection('return_requests').updateOne(
       { request_id: req.params.id },
-      { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'vendor', created_at: new Date().toISOString() }, updated_at: new Date().toISOString() } }
+      { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'vendor', created_at: new Date().toISOString() }, updated_at: new Date().toISOString() }, $unset: { [draftField]: '' } }
     );
     // ShipSagar stays the PRIMARY/active tracker here too — ShipMozo's own
     // tracking is just logged alongside it in parallel (see
