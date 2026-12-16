@@ -14429,7 +14429,21 @@ async function createShipmentForVendor(vendorName, shopifyId, body) {
         if (picked.awb) {
           result = { success: true, awb: picked.awb, courierName: picked.courier };
         } else {
-          throw httpErr(400, `ShipMozo order pushed (ID: ${smOrderId}) but courier assignment failed: ${picked.error}`);
+          // ShipMozo frequently rejects a specific courier_id with a generic
+          // "Courier service not available" even when it was just listed as
+          // serviceable — confirmed routine, not rare. Fall through to the
+          // rest of the courier list instead of failing outright.
+          const orderVal = items.reduce((s, li) => s + parseFloat(li.price || 0) * (li.quantity || 1), 0);
+          const fallback = await shipmozoManualAssign(smHeaders, smOrderId, {
+            pickupPincode: await shipmozoResolvePincode(smHeaders, creds), deliveryPincode: addr.zip || '',
+            paymentType: cod ? 'COD' : 'PREPAID', codAmount: cod ? codAmt : 0, orderAmount: orderVal,
+            weightGrams, length, breadth, height,
+          }, [chosenCourierId]);
+          if (fallback.awb) {
+            result = { success: true, awb: fallback.awb, courierName: fallback.courier };
+          } else {
+            throw httpErr(400, `ShipMozo order pushed (ID: ${smOrderId}) — your picked courier failed (${picked.error}), and no other courier on this lane would assign either (${fallback.error}).`);
+          }
         }
       } else {
       // Auto-assign courier to generate AWB
@@ -15106,7 +15120,17 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
         if (picked.awb) {
           result = { success: true, awb: picked.awb, courierName: picked.courier };
         } else {
-          return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but courier assignment failed: ${picked.error}` });
+          const orderVal = selected.reduce((s, it) => s + parseFloat(it.price || 0) * (it.quantity || 1), 0);
+          const fallback = await shipmozoManualAssign(smHeaders, smOrderId, {
+            pickupPincode: await shipmozoResolvePincode(smHeaders, creds), deliveryPincode: addr.zip || '',
+            paymentType: cod ? 'COD' : 'PREPAID', codAmount: cod ? codAmt : 0, orderAmount: orderVal,
+            weightGrams, length, breadth, height,
+          }, [courier_id]);
+          if (fallback.awb) {
+            result = { success: true, awb: fallback.awb, courierName: fallback.courier };
+          } else {
+            return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) — your picked courier failed (${picked.error}), and no other courier on this lane would assign either (${fallback.error}).` });
+          }
         }
       } else {
       const assignResult = await safeJson(fetch("https://shipping-api.com/app/api/v1/auto-assign-order", {
@@ -27731,19 +27755,22 @@ async function shipmozoAssignCourierId(smHeaders, smOrderId, courierId, fallback
   return { error: 'Courier assigned but AWB not yet available on get-order-detail — check ShipMozo panel.' };
 }
 
-async function shipmozoManualAssign(smHeaders, smOrderId, opts) {
+async function shipmozoManualAssign(smHeaders, smOrderId, opts, excludeIds = []) {
   const rc = await shipmozoRateCalculator(smHeaders, opts);
   if (rc.error) return { error: rc.error };
-  // The single cheapest courier is often transiently rejected by ShipMozo
-  // ("Courier service not available, Please try later") even though it was
-  // just listed as serviceable by rate-calculator a second earlier — confirmed
-  // live (XpressBees failed, Shadowfax on the same lane succeeded immediately
-  // after). Previously this stopped at the first failure and surfaced that
-  // courier's rejection as the whole shipment's error. Now walks down the
-  // sorted-by-price list (cheapest first) until one actually assigns.
-  const sorted = rc.couriers.slice().sort((a, b) => parseFloat(a.total_charges || 1e9) - parseFloat(b.total_charges || 1e9));
+  // ShipMozo's assign-courier rejects most couriers on a given order with a
+  // generic "Courier service not available, Please try later" even though
+  // rate-calculator just listed them as serviceable seconds earlier — this
+  // isn't rare flakiness on one courier, it's routine: confirmed live, one
+  // order needed 8 rejected couriers (XpressBees, Shadowfax, Amazon ATS,
+  // DTDC x2, Ekart, ShadowFax SDD) before Delhivery finally worked. Walk the
+  // full sorted-by-price list, cheapest first, until one actually assigns —
+  // stopping after 5 silently failed most real orders.
+  const sorted = rc.couriers.slice()
+    .filter(c => !excludeIds.map(String).includes(String(c.id)))
+    .sort((a, b) => parseFloat(a.total_charges || 1e9) - parseFloat(b.total_charges || 1e9));
   let lastError = 'No courier could be assigned.';
-  for (const c of sorted.slice(0, 5)) {
+  for (const c of sorted.slice(0, 15)) {
     const result = await shipmozoAssignCourierId(smHeaders, smOrderId, c.id, c.name);
     if (result.awb) return result;
     lastError = result.error || lastError;
@@ -30278,11 +30305,22 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       if (!smOrderId) throw new Error(push.data?.data?.error || push.data?.error || (push.data?.message && push.data.message !== 'Error' ? push.data.message : null) || JSON.stringify(push.data));
 
       // Admin/vendor explicitly picked a courier from the Check Availability
-      // list — skip auto-assign entirely and assign that exact courier_id.
+      // list — try that exact courier_id first. ShipMozo frequently rejects
+      // an individual courier with a generic "Courier service not available"
+      // even when it was just listed as serviceable — confirmed live, not
+      // rare (one order needed 8 rejections before any courier assigned).
+      // Previously a single rejection failed the whole shipment outright;
+      // now it falls through to trying the rest of the list automatically.
       if (courierId) {
         const picked = await shipmozoAssignCourierId(smHeaders, smOrderId, courierId);
         if (picked.awb) return { awb: picked.awb, courier: picked.courier || 'shipmozo' };
-        throw new Error(`ShipMozo return order pushed (ID:${smOrderId}) but courier assignment failed: ${picked.error}`);
+        const fallback = await shipmozoManualAssign(smHeaders, smOrderId, {
+          pickupPincode: pickup.zip, deliveryPincode: await shipmozoResolvePincode(smHeaders, creds),
+          paymentType: 'PREPAID', orderAmount: itemVal,
+          weightGrams: Math.round(parseFloat(weight) * 1000), length, breadth, height,
+        }, [courierId]);
+        if (fallback.awb) return { awb: fallback.awb, courier: fallback.courier || 'shipmozo' };
+        throw new Error(`ShipMozo return order pushed (ID:${smOrderId}) — your picked courier failed (${picked.error}), and no other courier on this lane would assign either (${fallback.error}).`);
       }
 
       const assign = await safeJson(fetch('https://shipping-api.com/app/api/v1/auto-assign-order',{method:'POST',headers:smHeaders,body:JSON.stringify({order_id:smOrderId})}));
@@ -30333,7 +30371,13 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
     if (courierId) {
       const picked = await shipmozoAssignCourierId(smHeaders, smOrderId, courierId);
       if (picked.awb) return { awb: picked.awb, courier: picked.courier || 'shipmozo' };
-      throw new Error(`ShipMozo order pushed (ID:${smOrderId}) but courier assignment failed: ${picked.error}`);
+      const fallback = await shipmozoManualAssign(smHeaders, smOrderId, {
+        pickupPincode: await shipmozoResolvePincode(smHeaders, creds), deliveryPincode: delivery.zip,
+        paymentType: 'PREPAID', orderAmount: itemVal,
+        weightGrams: Math.round(parseFloat(weight) * 1000), length, breadth, height,
+      }, [courierId]);
+      if (fallback.awb) return { awb: fallback.awb, courier: fallback.courier || 'shipmozo' };
+      throw new Error(`ShipMozo order pushed (ID:${smOrderId}) — your picked courier failed (${picked.error}), and no other courier on this lane would assign either (${fallback.error}).`);
     }
 
     const assign = await safeJson(fetch('https://shipping-api.com/app/api/v1/auto-assign-order',{method:'POST',headers:smHeaders,body:JSON.stringify({order_id:smOrderId})}));
