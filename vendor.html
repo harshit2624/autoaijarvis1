@@ -1552,7 +1552,7 @@
                   </div>
                 )}
                 {order.shippingCharge>0 && <div className="detail-row"><span className="dr-label">Shipping (→ CROSCROW)</span><span className="dr-val" style={{color:'var(--blue)'}}>{fmtCur(order.shippingCharge, order.currency)}</span></div>}
-                {order.advancePaid>0 && <div className="detail-row"><span className="dr-label">Advance / Partial Paid</span><span className="dr-val" style={{color:'var(--green)'}}>− {fmtCur(order.advancePaid, order.currency)}</span></div>}
+                {order.paymentType!=='prepaid' && order.advancePaid>0 && <div className="detail-row"><span className="dr-label">Advance / Partial Paid</span><span className="dr-val" style={{color:'var(--green)'}}>− {fmtCur(order.advancePaid, order.currency)}</span></div>}
                 {trackHistory.length > 0 && (
                   <div className="detail-row" style={{flexDirection:'column',alignItems:'flex-start',gap:4}}>
                     <span className="dr-label">Tracking History</span>
