@@ -27983,12 +27983,21 @@ const smSafeJson = async (p) => { const r = await p; const t = await r.text(); t
 
 // Shared rate-calculator call — also used standalone by the admin "Check Rates"
 // UI so admins can pick a specific courier instead of trusting auto-assign.
-async function shipmozoRateCalculator(smHeaders, { pickupPincode, deliveryPincode, paymentType, codAmount, orderAmount, weightGrams, length, breadth, height }) {
+async function shipmozoRateCalculator(smHeaders, { pickupPincode, deliveryPincode, paymentType, codAmount, orderAmount, weightGrams, length, breadth, height, shipmentType }) {
   if (!pickupPincode || !deliveryPincode) return { error: 'No pickup/delivery pincode available for a rate check.' };
   const rc = await smSafeJson(fetch('https://shipping-api.com/app/api/v1/rate-calculator', {
     method: 'POST', headers: smHeaders, body: JSON.stringify({
       pickup_pincode: String(pickupPincode), delivery_pincode: String(deliveryPincode),
-      payment_type: paymentType || 'PREPAID', shipment_type: 'FORWARD',
+      // ShipMozo's rate-calculator genuinely filters by this — confirmed
+      // live: 'FORWARD' returns all 41 couriers it supports in general,
+      // most of which aren't actually reverse-pickup capable at all;
+      // 'RETURN' (the correct value for a reverse pickup) returns only the
+      // ~6 that really are. Always sending 'FORWARD' here — even for
+      // reverse rate-checks — is why most of the "available" couriers our
+      // panel listed for a pickup were rejected the moment a courier was
+      // actually assigned: they were never reverse-serviceable to begin
+      // with, rate-calculator just never said so.
+      payment_type: paymentType || 'PREPAID', shipment_type: shipmentType || 'FORWARD',
       order_amount: orderAmount || 500, type_of_package: 'SPS', rov_type: 'ROV_OWNER',
       ...(paymentType === 'COD' ? { cod_amount: String(codAmount || 0) } : {}),
       weight: weightGrams, dimensions: [{ no_of_box: '1', length: String(length), width: String(breadth), height: String(height) }],
@@ -30643,7 +30652,7 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       // meant the whole reverse shipment failed outright with no recovery.
       const manual = await shipmozoManualAssign(smHeaders, smOrderId, {
         pickupPincode: pickup.zip, deliveryPincode: await shipmozoResolvePincode(smHeaders, creds),
-        paymentType: 'PREPAID', orderAmount: itemVal,
+        paymentType: 'PREPAID', orderAmount: itemVal, shipmentType: 'RETURN',
         weightGrams: Math.round(parseFloat(weight) * 1000), length, breadth, height,
       });
       if (manual.awb) return { awb: manual.awb, courier: manual.courier || 'shipmozo', smOrderId };
@@ -30826,6 +30835,13 @@ async function shipmozoRateCheckForRR(creds, rr, { direction, weight, length, br
   const result = await shipmozoRateCalculator(smHeaders, {
     pickupPincode, deliveryPincode, paymentType: 'PREPAID', orderAmount: itemVal || 500,
     weightGrams: Math.round((parseFloat(weight) || 0.5) * 1000), length, breadth, height,
+    // Confirmed live: ShipMozo's rate-calculator genuinely filters couriers
+    // by this. 'FORWARD' (the old hardcoded default) returns all 41
+    // couriers it supports in general, most of which aren't actually
+    // reverse-pickup capable — 'RETURN' correctly narrows it down to the
+    // ~6 that really are, which is why "available" couriers kept getting
+    // rejected the moment one was actually picked.
+    shipmentType: direction === 'reverse' ? 'RETURN' : 'FORWARD',
   });
   if (result.error) return { error: result.error };
   return {
