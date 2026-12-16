@@ -17668,6 +17668,10 @@ app.post('/vendor/shopify/webhook/products-update', async (req, res) => {
     const locData = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/locations.json`, { headers: { 'X-Shopify-Access-Token': ccToken } }).then(r=>r.json());
     const ccLocationId = locData.locations?.[0]?.id;
 
+    // Collected across all variants in this webhook payload so only ONE
+    // WA alert goes out per product update, not one per S/M/L/XL variant.
+    const priceSyncOffChanges = [];
+
     for (const vVariant of (product.variants || [])) {
       const mapping = await mdb.collection('vendor_product_mappings').findOne({
         vendor_name: conn.vendor_name,
@@ -17726,7 +17730,7 @@ app.post('/vendor/shopify/webhook/products-update', async (req, res) => {
         const vPrice = parseFloat(vVariant.price);
         const vCompare = vVariant.compare_at_price != null ? parseFloat(vVariant.compare_at_price) : null;
         if ((Number.isFinite(vPrice) && vPrice !== ccPrice) || vCompare !== ccCompare) {
-          waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nVENDOR PRICE CHANGED\n(sync is OFF — not applied)\n────────────────\nVENDOR  ${conn.vendor_name}\nPRODUCT ${product.title}\nVARIANT ${vVariant.title || ''}\n────────────────\nOUR PRICE    ₹${Number.isFinite(ccPrice) ? ccPrice : '?'} → vendor now ₹${vPrice}\nOUR COMPARE  ${ccCompare ?? '—'} → vendor now ${vCompare ?? '—'}\n────────────────\nReview and update manually if needed.\n\`\`\``).catch(() => {});
+          priceSyncOffChanges.push({ variant: vVariant.title || '', ccPrice, vPrice, ccCompare, vCompare });
           logVendorSync(conn.vendor_name, shop, 'products-update', 'price_sync_off_alert', { vendor_variant_id: vVariant.id, croscrow_variant_id: mapping.croscrow_variant_id, vendor_price: vPrice, vendor_compare_at: vCompare, cc_price: ccPrice, cc_compare_at: ccCompare });
         }
       }
@@ -17793,6 +17797,13 @@ app.post('/vendor/shopify/webhook/products-update', async (req, res) => {
 
       console.log(`✅ Product webhook synced: ${conn.vendor_name} variant ${vVariant.id} → CC ${mapping.croscrow_variant_id} qty=${qty} price=${vVariant.price}`);
       logVendorSync(conn.vendor_name, shop, 'products-update', 'synced', { vendor_variant_id: vVariant.id, croscrow_variant_id: mapping.croscrow_variant_id, qty, price: vVariant.price });
+    }
+
+    if (priceSyncOffChanges.length) {
+      const lines = priceSyncOffChanges.map(c =>
+        `${c.variant || '—'}: ₹${Number.isFinite(c.ccPrice) ? c.ccPrice : '?'} → ₹${c.vPrice}${c.ccCompare !== c.vCompare ? ` (compare ${c.ccCompare ?? '—'} → ${c.vCompare ?? '—'})` : ''}`
+      ).join('\n');
+      waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nVENDOR PRICE CHANGED\n(sync is OFF — not applied)\n────────────────\nVENDOR  ${conn.vendor_name}\nPRODUCT ${product.title}\n────────────────\n${lines}\n────────────────\nReview and update manually if needed.\n\`\`\``).catch(() => {});
     }
 
     // Sync images to CC product (if any variant is mapped and sync_images not disabled).
