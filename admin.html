@@ -23672,11 +23672,11 @@
     };
     useEffect(load, [token]);
 
-    const loadProducts = (vendorName) => {
+    const loadProducts = (vendorName, onLoaded) => {
       if (!vendorName) { setProducts([]); return; }
       setProdLoad(true);
       fetch(`${API}/admin/products?vendor=${encodeURIComponent(vendorName)}`, { headers:{ Authorization:`Bearer ${token}` } })
-        .then(r=>r.json()).then(d=>setProducts(d.products||[])).catch(()=>setProducts([])).finally(()=>setProdLoad(false));
+        .then(r=>r.json()).then(d=>{ const prods = d.products||[]; setProducts(prods); onLoaded && onLoaded(prods); }).catch(()=>setProducts([])).finally(()=>setProdLoad(false));
     };
 
     const selectVendor = (vendorName) => {
@@ -23770,7 +23770,19 @@
       setEditing(r.id);
       setForm({ vendor_name:r.vendor_name, product_id:r.product_id||'', sku:r.sku||'', title:r.title||'', image:r.image||'', price:0, mode:r.mode, flat_amount:r.flat_amount||'', flat_gst_inclusive:r.flat_gst_inclusive, vendor_cost:r.vendor_cost||'', margin_pct:r.margin_pct||'', margin_gst_inclusive:r.margin_gst_inclusive, margin_split_gst:!!r.margin_split_gst });
       setSelectedProducts(new Set());
-      loadProducts(r.vendor_name);
+      // Re-select this rule's product once the vendor's catalog loads, and
+      // pull its LIVE Shopify price into the preview — previously this always
+      // left price:0 and no product selected, so editing any existing rule
+      // showed a permanent "Select a product" warning and a nonsense negative
+      // preview (0 − vendor cost), even though vendor cost/margin were correct.
+      loadProducts(r.vendor_name, (prods) => {
+        const match = prods.find(p => String(p.id) === String(r.product_id));
+        if (match) {
+          setSelectedProducts(new Set([match.id]));
+          const price = match.variants?.[0]?.price || match.price || 0;
+          setForm(f => ({ ...f, price }));
+        }
+      });
       setMsg(null);
       window.scrollTo({top:0,behavior:'smooth'});
     };
