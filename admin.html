@@ -6995,11 +6995,11 @@
       setRateLoading(false);
     };
 
-    const createShipment = async (direction) => {
+    const createShipment = async (direction, courierIdOverride) => {
       if (!partner) { setMsg({type:'error',text:'Select a shipping partner first.'}); return; }
       setCreating(direction); setMsg(null);
       try {
-        const courierId = (checkDirection === direction) ? selectedCourierId : '';
+        const courierId = courierIdOverride || ((checkDirection === direction) ? selectedCourierId : '');
         const r = await fetch(`${API}/admin/return-requests/${rr.request_id}/create-shipment`, {
           method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
           body: JSON.stringify({ direction, partner, destination, weight:parseFloat(weight)||0.5, length:parseFloat(length)||15, breadth:parseFloat(breadth)||12, height:parseFloat(height)||8, shipMode, warehouseId: warehouse?.id||'', warehouseName: warehouse?.name||'', courier_id: courierId||undefined }),
@@ -7191,9 +7191,13 @@
                         <span style={{color:'var(--text)',flex:1}}>{r.courier_name}</span>
                         <strong style={{color:'var(--green)'}}>₹{r.charge}</strong>
                         {r.estimated_days&&<span style={{color:'var(--text-muted)',fontSize:10}}>{r.estimated_days}d</span>}
+                        <button type="button" disabled={!!creating} onClick={(e)=>{e.preventDefault();e.stopPropagation();setSelectedCourierId(r.courier_id);createShipment(checkDirection, r.courier_id);}}
+                          style={{fontSize:10,padding:'3px 9px',borderRadius:5,border:'1px solid var(--green)',background:'var(--green-dim)',color:'var(--green)',cursor:'pointer',fontFamily:'var(--font-family)',fontWeight:700,whiteSpace:'nowrap'}}>
+                          {creating===checkDirection&&String(selectedCourierId)===String(r.courier_id)?'Creating…':'Create'}
+                        </button>
                       </label>
                     ))}
-                    {selectedCourierId && <div style={{fontSize:10,color:'var(--green)',marginTop:2}}>✓ Will book this courier for the {checkDirection==='reverse'?'Reverse Pickup':'Forward Shipment'} button below.</div>}
+                    {selectedCourierId && <div style={{fontSize:10,color:'var(--green)',marginTop:2}}>✓ Click Create next to a courier above, or use the {checkDirection==='reverse'?'Reverse Pickup':'Forward Shipment'} button below.</div>}
                   </div>
                 ) : (
                   <div style={{display:'flex',gap:16,flexWrap:'wrap'}}>
