@@ -3655,6 +3655,7 @@
     const [length,  setLength]    = useState('15');
     const [breadth, setBreadth]   = useState('12');
     const [height,  setHeight]    = useState('8');
+    const [boxPresets, setBoxPresets] = useState([]);
     const [shipMode, setShipMode] = useState('Surface');
     const [rateInfo, setRateInfo] = useState(null);
     const [rateLoading, setRateLoading] = useState(false);
@@ -3671,6 +3672,8 @@
     useEffect(()=>{
       fetch(`${API}/vendor/shipping/partners`, { headers:{ Authorization:`Bearer ${token}` } })
         .then(r=>r.json()).then(d=>{ const ps=(d.partners||[]).map(p=>p.partner||p); setPartners(ps); if(ps.length) setPartner(ps[0]); }).catch(()=>{});
+      fetch(`${API}/vendor/box-presets`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>setBoxPresets(d.presets||[])).catch(()=>{});
     },[]);
 
     useEffect(()=>{
@@ -3858,6 +3861,20 @@
                   <div style={{fontSize:10,color:'var(--text-muted)',padding:'6px 0'}}>{whLoading?'Loading…':'No warehouses found'}</div>
                 )}
               </div>
+              {boxPresets.length>0 && (
+                <div>
+                  <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Preset</div>
+                  <select value="" onChange={e=>{
+                    const p = boxPresets.find(x=>x.name===e.target.value); if(!p) return;
+                    setLength(String(p.length)); setBreadth(String(p.breadth)); setHeight(String(p.height));
+                    if (p.weight) setWeight(String(p.weight));
+                    setRateInfo(null);
+                  }} style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:11,outline:'none'}}>
+                    <option value="">— choose —</option>
+                    {boxPresets.map(p=><option key={p.name} value={p.name}>{p.name}</option>)}
+                  </select>
+                </div>
+              )}
               {[['Wt(kg)','weight',weight,setWeight],['L','length',length,setLength],['B','breadth',breadth,setBreadth],['H','height',height,setHeight]].map(([lbl,k,val,set])=>(
                 <div key={k}>
                   <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>{lbl}</div>
