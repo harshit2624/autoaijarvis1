@@ -28538,7 +28538,14 @@ app.get("/track/rr-shipment-status", async (req, res) => {
         const so = soData?.order || {};
         await shipsagarPushShipment({
           awb, courierCode: rr[field]?.courier || '',
-          orderNo: so.name || rr.order_name || request_id,
+          // Suffixed so a reverse pickup and its order's own forward
+          // dispatch never show as the same "Order No" on ShipSagar's own
+          // dashboard — confirmed live, both landed as plain "#4714" there,
+          // distinguishable only by AWB. Our own polling is always
+          // AWB-keyed (never OrderNo) so this was cosmetic/support-facing
+          // confusion risk, not a functional cross-contamination bug, but
+          // worth fixing for anyone looking at ShipSagar's own panel.
+          orderNo: `${so.name || rr.order_name || request_id}-${direction === 'reverse' ? 'RET' : 'EXC'}`,
           customerName: rr.customer_name || '', email: rr.customer_email || so.email || '',
           mobileNo: (rr.customer_phone || so.shipping_address?.phone || '').replace(/\D/g,'').slice(-10),
         });
@@ -29051,7 +29058,10 @@ app.put("/admin/return-requests/:id/awb", adminAuth, async (req, res) => {
       // shipsagar_push_failures) meant ShipSagar never had the AWB on file
       // at all, so the tracking cron had nothing to poll and the progress
       // bar sat frozen — with the admin having been told it worked.
-      const r = await shipsagarPushShipment({ awb: awb.trim(), courierCode: courier || '', orderNo: so.name || rr.request_id, customerName: rr.customer_name || '', email: rr.customer_email || so.email || '', mobileNo: (rr.customer_phone || so.shipping_address?.phone || '').replace(/\D/g,'').slice(-10) }).catch(e => ({ ok: false, reason: e.message }));
+      // Suffixed (-RET/-EXC) so this doesn't show the same ShipSagar "Order
+      // No" as the order's own forward dispatch — see the identical fix note
+      // in /track/rr-shipment-status.
+      const r = await shipsagarPushShipment({ awb: awb.trim(), courierCode: courier || '', orderNo: `${so.name || rr.request_id}-${direction === 'reverse' ? 'RET' : 'EXC'}`, customerName: rr.customer_name || '', email: rr.customer_email || so.email || '', mobileNo: (rr.customer_phone || so.shipping_address?.phone || '').replace(/\D/g,'').slice(-10) }).catch(e => ({ ok: false, reason: e.message }));
       // "Tracking No Already Exist" means ShipSagar already has this AWB
       // registered (e.g. pushed once before) — that's not a real failure,
       // tracking still works off the existing registration.
@@ -30952,7 +30962,9 @@ app.post("/admin/return-requests/:id/create-shipment", adminAuth, async (req, re
     if (partner === 'shipmozo') {
       shipmozoRegisterTracking({ request_id: rr.request_id, direction, vendor_name: rr.vendor_name, awb: result.awb, smOrderId: result.smOrderId, courier: result.courier, credsSource: destination === 'vendor' ? 'vendor' : 'global' }).catch(() => {});
     }
-    shipsagarPushShipment({ awb: result.awb, courierCode: result.courier, orderNo: rr.order_name || rr.request_id, customerName: rr.customer_name || '', email: rr.customer_email || '', mobileNo: (rr.customer_phone || '').replace(/\D/g,'').slice(-10) }).catch(() => {});
+    // Suffixed (-RET/-EXC) so this doesn't show the same ShipSagar "Order
+    // No" as the order's own forward dispatch.
+    shipsagarPushShipment({ awb: result.awb, courierCode: result.courier, orderNo: `${rr.order_name || rr.request_id}-${direction === 'reverse' ? 'RET' : 'EXC'}`, customerName: rr.customer_name || '', email: rr.customer_email || '', mobileNo: (rr.customer_phone || '').replace(/\D/g,'').slice(-10) }).catch(() => {});
     sendRRShipmentEmail(rr, direction, result.awb, result.courier);
     if (direction === 'reverse') {
       sendRRWANotif(rr, 'pickup_scheduled', { awb: result.awb, courier: result.courier }).catch(() => {});
@@ -30992,7 +31004,9 @@ app.put("/vendor/return-requests/:id/awb", vendorAuth, async (req, res) => {
   {
     const soData = await shopifyREST(`/orders/${rr.shopify_order_id}.json?fields=name,email,shipping_address`).catch(() => null);
     const so = soData?.order || {};
-    shipsagarPushShipment({ awb: awb.trim(), courierCode: courier || '', orderNo: so.name || rr.request_id, customerName: rr.customer_name || '', email: rr.customer_email || so.email || '', mobileNo: (rr.customer_phone || so.shipping_address?.phone || '').replace(/\D/g,'').slice(-10) }).catch(() => {});
+    // Suffixed (-RET/-EXC) so this doesn't show the same ShipSagar "Order
+    // No" as the order's own forward dispatch.
+    shipsagarPushShipment({ awb: awb.trim(), courierCode: courier || '', orderNo: `${so.name || rr.request_id}-${direction === 'reverse' ? 'RET' : 'EXC'}`, customerName: rr.customer_name || '', email: rr.customer_email || so.email || '', mobileNo: (rr.customer_phone || so.shipping_address?.phone || '').replace(/\D/g,'').slice(-10) }).catch(() => {});
   }
   sendRRShipmentEmail(rr, direction, awb.trim(), courier || '');
   if (direction === 'reverse') {
@@ -31094,7 +31108,9 @@ app.post("/vendor/return-requests/:id/create-shipment", vendorAuth, async (req, 
     if (partner === 'shipmozo') {
       shipmozoRegisterTracking({ request_id: rr.request_id, direction, vendor_name: req.vendor, awb: result.awb, smOrderId: result.smOrderId, courier: result.courier, credsSource: 'vendor' }).catch(() => {});
     }
-    shipsagarPushShipment({ awb: result.awb, courierCode: result.courier, orderNo: rr.order_name || rr.request_id, customerName: rr.customer_name || '', email: rr.customer_email || '', mobileNo: (rr.customer_phone || '').replace(/\D/g,'').slice(-10) }).catch(() => {});
+    // Suffixed (-RET/-EXC) so this doesn't show the same ShipSagar "Order
+    // No" as the order's own forward dispatch.
+    shipsagarPushShipment({ awb: result.awb, courierCode: result.courier, orderNo: `${rr.order_name || rr.request_id}-${direction === 'reverse' ? 'RET' : 'EXC'}`, customerName: rr.customer_name || '', email: rr.customer_email || '', mobileNo: (rr.customer_phone || '').replace(/\D/g,'').slice(-10) }).catch(() => {});
     sendRRShipmentEmail(rr, direction, result.awb, result.courier);
     if (direction === 'reverse') {
       sendRRWANotif(rr, 'pickup_scheduled', { awb: result.awb, courier: result.courier }).catch(() => {});
