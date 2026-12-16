@@ -6691,22 +6691,22 @@
               <div style={{fontSize:12,fontWeight:600,color:'var(--text-muted)'}}>
                 Create a bulk shipment — tick a product or size below
               </div>
-              <div style={{display:'flex',alignItems:'center',gap:10,fontSize:11,color:'var(--text-muted)',flexWrap:'wrap'}}>
-                <span>When typing a quantity, fill:</span>
-                <div style={{display:'flex',gap:4,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:7,padding:3}}>
+              <div style={{display:'flex',alignItems:'center',gap:10,fontSize:11.5,flexWrap:'wrap',background:'var(--teal-dim, rgba(20,184,166,0.08))',border:'1px solid var(--teal)',borderRadius:9,padding:'7px 12px'}}>
+                <span style={{fontWeight:700,color:'var(--teal)'}}>🔢 Fill order:</span>
+                <div style={{display:'flex',gap:4,background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:7,padding:3}}>
                   {[{v:'prepaid',l:'Prepaid first'},{v:'cod',l:'COD first'},{v:'none',l:'No preference'}].map(o=>(
                     <button key={o.v} onClick={()=>setPaymentPriorityAndSave(o.v)}
-                      style={{fontSize:10.5,padding:'4px 9px',borderRadius:5,border:'none',cursor:'pointer',fontWeight:paymentPriority===o.v?700:400,
-                        background:paymentPriority===o.v?'var(--teal)':'transparent',color:paymentPriority===o.v?'#fff':'var(--text-muted)'}}>
+                      style={{fontSize:11,padding:'5px 10px',borderRadius:5,border:'none',cursor:'pointer',fontWeight:paymentPriority===o.v?700:500,
+                        background:paymentPriority===o.v?'var(--teal)':'transparent',color:paymentPriority===o.v?'#fff':'var(--text)'}}>
                       {o.l}
                     </button>
                   ))}
                 </div>
-                <div style={{display:'flex',gap:4,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:7,padding:3}}>
+                <div style={{display:'flex',gap:4,background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:7,padding:3}}>
                   {[{v:'old',l:'Oldest first'},{v:'new',l:'Newest first'}].map(o=>(
                     <button key={o.v} onClick={()=>setDateOrderAndSave(o.v)}
-                      style={{fontSize:10.5,padding:'4px 9px',borderRadius:5,border:'none',cursor:'pointer',fontWeight:dateOrder===o.v?700:400,
-                        background:dateOrder===o.v?'var(--teal)':'transparent',color:dateOrder===o.v?'#fff':'var(--text-muted)'}}>
+                      style={{fontSize:11,padding:'5px 10px',borderRadius:5,border:'none',cursor:'pointer',fontWeight:dateOrder===o.v?700:500,
+                        background:dateOrder===o.v?'var(--teal)':'transparent',color:dateOrder===o.v?'#fff':'var(--text)'}}>
                       {o.l}
                     </button>
                   ))}
