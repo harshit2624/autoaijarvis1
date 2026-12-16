@@ -3186,8 +3186,23 @@
   /* ══════════════════════════════════
      INVOICE MODAL
   ══════════════════════════════════ */
-  function InvoiceModal({ settlement, orders, croscrow={}, vendorProfile={}, onClose }) {
+  function InvoiceModal({ settlement, orders, croscrow={}, vendorProfile={}, token, onUpdated, onClose }) {
     const s = settlement;
+    const [editingPayRow, setEditingPayRow] = useState(null); // settlement_orders row id currently being edited
+    const [payMsg, setPayMsg] = useState(null);
+    const savePaymentType = async (rowId, newType) => {
+      setPayMsg(null);
+      try {
+        const r = await fetch(`${API}/admin/settlements/${s.id}/orders/${rowId}/payment-type`, {
+          method:'PUT', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
+          body: JSON.stringify({ payment_type: newType }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+        setEditingPayRow(null);
+        onUpdated && onUpdated();
+      } catch(e) { setPayMsg(e.message || 'Failed to update payment type.'); }
+    };
     // net_payable already contains everything: commissions, GST, advance, shipping, penalty (all baked in at generation)
     const displayNet = parseFloat((s.net_payable||0).toFixed(2));
     const isCredit = displayNet < 0;
@@ -3251,6 +3266,7 @@
               <button className="modal-close" onClick={onClose}>✕</button>
             </div>
           </div>
+          {payMsg && <div className="alert alert-error no-print" style={{margin:'0 16px',fontSize:11}}>⚠ {payMsg}</div>}
           <div className="modal-body" style={{padding:0,maxHeight:'80vh',overflowY:'auto'}}>
             <div className="invoice-wrap" id="invoice-print-content">
               {/* Header */}
@@ -3330,7 +3346,21 @@
                           {o.has_price_override && <span title="Price overridden by admin" style={{marginLeft:4,fontSize:8,padding:'1px 4px',borderRadius:3,background:'rgba(245,158,11,0.15)',color:'#f59e0b',fontWeight:700}}>✏ OVERRIDE</span>}
                         </td>
                         <td>₹{(o.my_revenue||0).toFixed(2)}</td>
-                        <td style={{textTransform:'uppercase',fontSize:8,color:isPrepaid?'#e67e22':'#666'}}>{o.payment_type}</td>
+                        <td className="no-print" style={{textTransform:'uppercase',fontSize:8,color:isPrepaid?'#e67e22':'#666'}}>
+                          {editingPayRow===o.id ? (
+                            <select autoFocus defaultValue={o.payment_type} onBlur={()=>setEditingPayRow(null)}
+                              onChange={e=>savePaymentType(o.id, e.target.value)}
+                              style={{fontSize:8,padding:'2px 3px',textTransform:'uppercase'}}>
+                              <option value="cod">COD</option>
+                              <option value="prepaid">PREPAID</option>
+                              <option value="advance">ADVANCE</option>
+                            </select>
+                          ) : (
+                            <span style={{cursor:'pointer',borderBottom:'1px dotted #999'}} title="Click to correct payment mode (e.g. prepaid order actually delivered COD)" onClick={()=>setEditingPayRow(o.id)}>
+                              {o.payment_type} {o.payment_type_overridden && <span title="Manually corrected">✏</span>}
+                            </span>
+                          )}
+                        </td>
                         <td style={{color:'#e67e22'}}>{isPrepaid?`−₹${disc.toFixed(2)}`:'—'}</td>
                         <td style={{fontWeight:600}}>₹{base.toFixed(2)}</td>
                         <td style={{color: o.has_product_rule?'#6366f1':'#666', fontWeight: o.has_product_rule?700:400, fontSize: o.has_product_rule?7.5:undefined}}>
@@ -10908,7 +10938,7 @@
         )}
 
         {editing && <EditSettlementModal settlement={editing} token={token} onClose={()=>setEditing(null)} onSaved={()=>{ setEditing(null); loadInvoices(); loadSummary(); }}/>}
-        {invoice  && <InvoiceModal settlement={invoice.settlement} orders={invoice.orders} croscrow={invoice.croscrow||{}} vendorProfile={invoice.vendorProfile||{}} onClose={()=>setInvoice(null)}/>}
+        {invoice  && <InvoiceModal settlement={invoice.settlement} orders={invoice.orders} croscrow={invoice.croscrow||{}} vendorProfile={invoice.vendorProfile||{}} token={token} onUpdated={()=>viewInvoice(invoice.settlement.id)} onClose={()=>setInvoice(null)}/>}
         {gstInvView && <GstInvoiceModal inv={gstInvView} croscrow={ccProfile} onClose={()=>setGstInvView(null)}/>}
       </div>
     );

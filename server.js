@@ -12604,6 +12604,82 @@ app.put("/admin/settlements/:id/orders/:rowId", adminAuth, async (req, res) => {
   }
 });
 
+// ── PUT /admin/settlements/:id/orders/:rowId/payment-type ───────────────
+// Correct an order's payment type AFTER its invoice was already generated —
+// e.g. an order marked prepaid in Shopify but the courier actually collected
+// cash from the customer at the door (COD), and the prepaid amount needs to
+// be refunded separately. Re-derives that single row's commission/GST/net/
+// advance/shipping exactly like settlement generation would (live Shopify
+// order + any price overrides + vendor's commission/prepaid-discount config),
+// then recomputes the whole invoice's totals — no need to delete and
+// regenerate the entire invoice just to fix one order's payment mode.
+app.put("/admin/settlements/:id/orders/:rowId/payment-type", adminAuth, async (req, res) => {
+  try {
+    const sid = parseInt(req.params.id);
+    const rowId = parseInt(req.params.rowId);
+    const { payment_type } = req.body || {};
+    if (!['cod', 'prepaid', 'advance'].includes(payment_type)) return res.status(400).json({ error: 'payment_type must be cod, prepaid, or advance' });
+    const row = await mdb.collection('settlement_orders').findOne({ id: rowId, settlement_id: sid });
+    if (!row) return res.status(404).json({ error: 'Order not found on this invoice.' });
+    const s = await mdb.collection('settlements').findOne({ id: sid });
+    if (!s) return res.status(404).json({ error: 'Invoice not found.' });
+
+    const { order } = await shopifyREST(`/orders/${row.shopify_order_id}.json`);
+    if (!order) return res.status(404).json({ error: 'Order not found on Shopify.' });
+
+    const vName = s.vendor_name.toLowerCase();
+    const vProfile = await mdb.collection('vendor_profiles').findOne({ vendor_name: s.vendor_name }, { projection: { commission_pct: 1, prepaid_discount_pct: 1, _id: 0 } });
+    const vConfig  = await VC.get(s.vendor_name);
+    const commPct  = vProfile?.commission_pct ?? vConfig?.commission_pct ?? 20;
+    const prepaidDiscPct = vProfile?.prepaid_discount_pct ?? 10;
+
+    const overrideDocs = await mdb.collection('order_price_overrides').find({ shopify_order_id: row.shopify_order_id }, { projection: { _id: 0 } }).toArray();
+    const orderOverrides = {};
+    overrideDocs.forEach(ov => { orderOverrides[ov.line_item_id] = ov.overridden_price; });
+
+    // 'advance' uses the same COD-style commission math as 'cod' (vendor owes
+    // CC); advance_paid is what actually distinguishes it, same as generation.
+    const payType = payment_type === 'advance' ? 'cod' : payment_type;
+    const isCod = payType !== 'prepaid';
+    const item = await computeVendorOrderCommission(order, vName, s.vendor_name, payType, commPct, prepaidDiscPct, orderOverrides);
+
+    const deliveredVendorCount = (await mdb.collection('order_vendor_stage').countDocuments({ shopify_id: row.shopify_order_id, stage: 'delivered' })) || 1;
+    const meta = await mdb.collection('order_meta').findOne({ shopify_id: row.shopify_order_id }, { projection: { advance_paid: 1, _id: 0 } });
+    const fullAdvance = meta?.advance_paid || 0;
+    const advancePaid = isCod ? parseFloat((fullAdvance / deliveredVendorCount).toFixed(2)) : 0;
+    const calcNet = isCod ? parseFloat((item.net - advancePaid).toFixed(2)) : item.net;
+
+    const ordVendors = new Set((order.line_items || []).map(li => li.vendor).filter(Boolean));
+    const orderShipping = (order.shipping_lines || []).reduce((sum, l) => sum + parseFloat(l.price || 0), 0);
+    const shippingSplit = isCod && ordVendors.size > 0 ? parseFloat((orderShipping / ordVendors.size).toFixed(2)) : 0;
+    const finalNet = parseFloat((calcNet + shippingSplit).toFixed(2));
+
+    const set = {
+      payment_type:     payment_type,
+      my_revenue:       item.my_revenue,
+      commission:       item.commission, commission_gross: item.commission,
+      gst:              item.gst,
+      advance_paid:     advancePaid,
+      shipping_charge:  shippingSplit,
+      net:              finalNet, net_gross: finalNet,
+      has_product_rule: item.has_product_rule,
+      rule_label:       item.rule_label,
+      manually_edited:  true,
+      payment_type_overridden: true,
+    };
+    await mdb.collection('settlement_orders').updateOne({ id: rowId }, { $set: set });
+    const totals = await recomputeSettlementTotals(sid);
+    // Keep order_meta in sync so dashboards, future invoices, and the order
+    // detail panel all agree with the corrected payment mode going forward.
+    await OM.upsert(row.shopify_order_id, { payment_type: payType });
+    auditLog("admin", "settlement_order_payment_type_edited", String(rowId), { settlement_id: sid, shopify_order_id: row.shopify_order_id, order_name: row.order_name, old_payment_type: row.payment_type, new_payment_type: payment_type });
+    res.json({ success: true, row: set, totals });
+  } catch (e) {
+    console.error("settlement order payment-type edit error:", e);
+    res.status(500).json({ error: e.message || "Failed to update payment type." });
+  }
+});
+
 // ── DELETE /admin/settlements/:id/orders/:rowId ──────────────────────────
 // Soft-remove a single order from an invoice's calculation — it stops
 // counting toward the invoice's totals but stays visible on it (flagged
