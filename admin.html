@@ -6911,6 +6911,7 @@
     const [rateInfo, setRateInfo] = useState(null);
     const [rateLoading, setRateLoading] = useState(false);
     const [selectedCourierId, setSelectedCourierId] = useState('');
+    const [triedCourierIds, setTriedCourierIds] = useState([]);
     const [creating, setCreating] = useState('');
     const [msg, setMsg]           = useState(null);
     // Manual AWB state
@@ -6983,7 +6984,7 @@
 
     const checkRates = async () => {
       if (!partner) return;
-      setRateLoading(true); setRateInfo(null); setSelectedCourierId('');
+      setRateLoading(true); setRateInfo(null); setSelectedCourierId(''); setTriedCourierIds([]);
       try {
         const r = await fetch(`${API}/admin/return-requests/${rr.request_id}/rate-check`, {
           method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
@@ -6999,8 +7000,8 @@
     const createShipment = async (direction, courierIdOverride) => {
       if (!partner) { setMsg({type:'error',text:'Select a shipping partner first.'}); return; }
       setCreating(direction); setMsg(null);
+      const courierId = courierIdOverride || ((checkDirection === direction) ? selectedCourierId : '');
       try {
-        const courierId = courierIdOverride || ((checkDirection === direction) ? selectedCourierId : '');
         const r = await fetch(`${API}/admin/return-requests/${rr.request_id}/create-shipment`, {
           method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
           body: JSON.stringify({ direction, partner, destination, weight:parseFloat(weight)||0.5, length:parseFloat(length)||15, breadth:parseFloat(breadth)||12, height:parseFloat(height)||8, shipMode, warehouseId: warehouse?.id||'', warehouseName: warehouse?.name||'', courier_id: courierId||undefined }),
@@ -7009,9 +7010,17 @@
         let d; try { d = JSON.parse(t); } catch { d = { error: t.slice(0,300) || `Server returned HTTP ${r.status} with no body` }; }
         if (!r.ok) throw new Error(d.error || d.message || `Server rejected the request (HTTP ${r.status}) with no reason given.`);
         setMsg({type:'success',text:`${direction==='reverse'?'Reverse':'Forward'} shipment created! AWB: ${d.awb}${courierId?' (your picked courier)':''}`});
-        setRateInfo(null); setSelectedCourierId('');
+        setRateInfo(null); setSelectedCourierId(''); setTriedCourierIds([]);
         onUpdated && onUpdated();
-      } catch(e){ setMsg({type:'error',text: e.message || 'Network error — request never reached the server. Check your connection and try again.'}); }
+      } catch(e){
+        const text = e.message || 'Network error — request never reached the server. Check your connection and try again.';
+        if (courierId && /picked courier was rejected/i.test(text)) {
+          setTriedCourierIds(prev=>[...prev, String(courierId)]);
+          setMsg({type:'error', text, courierRejected:true, direction});
+        } else {
+          setMsg({type:'error',text});
+        }
+      }
       setCreating('');
     };
 
@@ -7032,7 +7041,23 @@
             <div style={{fontSize:10,color:'var(--text-muted)',marginTop:4}}>Used automatically for the Forward Dispatch shipment below — reverse pickup still uses the original order address.</div>
           </div>
         )}
-        {msg && <div className={`alert alert-${msg.type}`} style={{marginBottom:10,fontSize:11}}>{msg.type==='success'?'✓':'⚠'} {msg.text}</div>}
+        {msg && <div className={`alert alert-${msg.type}`} style={{marginBottom:msg.courierRejected?4:10,fontSize:11}}>{msg.type==='success'?'✓':'⚠'} {msg.text}</div>}
+        {msg?.courierRejected && (()=>{
+          const untried = (rateInfo?.rates||[]).filter(r=>!triedCourierIds.includes(String(r.courier_id)));
+          const next = untried[0];
+          return (
+            <div style={{display:'flex',gap:8,marginBottom:10,flexWrap:'wrap'}}>
+              {next && <button disabled={!!creating} onClick={()=>{setSelectedCourierId(next.courier_id);createShipment(msg.direction, next.courier_id);}}
+                style={{fontSize:11,padding:'6px 12px',borderRadius:6,border:'1px solid var(--yellow)',background:'transparent',color:'var(--yellow)',cursor:'pointer',fontFamily:'var(--font-family)',fontWeight:600}}>
+                ↻ Try Next Courier ({next.courier_name})
+              </button>}
+              <button disabled={!!creating} onClick={()=>createShipment(msg.direction)}
+                style={{fontSize:11,padding:'6px 12px',borderRadius:6,border:'1px solid var(--green)',background:'transparent',color:'var(--green)',cursor:'pointer',fontFamily:'var(--font-family)',fontWeight:600}}>
+                ⚡ Auto-Assign (let ShipMozo pick)
+              </button>
+            </div>
+          );
+        })()}
 
         {/* Existing shipments */}
         {(revShip||fwdShip) && (
