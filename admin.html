@@ -21119,6 +21119,11 @@
     const [bulkBreadth,    setBulkBreadth]    = useState('12');
     const [bulkHeight,     setBulkHeight]     = useState('8');
     const [boxPresets,     setBoxPresets]     = useState([]);
+    // Controls which orders fill first when typing a quantity into a
+    // product/variant's "select N" box — used to be hardcoded prepaid-first/
+    // oldest-first with no way to change it.
+    const [paymentPriority,setPaymentPriority]= useState('prepaid'); // 'prepaid' | 'cod' | 'none'
+    const [dateOrder,      setDateOrder]      = useState('old'); // 'old' | 'new'
     const [previewLoading, setPreviewLoading] = useState(false);
     const [preview,        setPreview]        = useState(null); // {assignments, unresolved}
     const [creating,       setCreating]       = useState(false);
@@ -21280,6 +21285,8 @@
           setBulkBreadth(String(p.breadth ?? '12'));
           setBulkHeight(String(p.height ?? '8'));
           setEnforceAirForExpress(p.enforce_air_for_express !== false);
+          setPaymentPriority(['prepaid','cod','none'].includes(p.payment_priority) ? p.payment_priority : 'prepaid');
+          setDateOrder(p.date_order === 'new' ? 'new' : 'old');
         }).catch(() => {});
     };
     useEffect(load, [token, vendorName]);
@@ -21318,7 +21325,7 @@
       return n;
     });
 
-    const savePreferences = async () => {
+    const savePreferences = async (overrides={}) => {
       setSavingPrefs(true);
       try {
         await fetch(`${API}/admin/bulk-ship/preferences`, {
@@ -21329,12 +21336,19 @@
             weight: parseFloat(bulkWeight)||0.5, length: parseFloat(bulkLength)||15,
             breadth: parseFloat(bulkBreadth)||12, height: parseFloat(bulkHeight)||8,
             enforce_air_for_express: enforceAirForExpress,
+            payment_priority: paymentPriority, date_order: dateOrder,
+            ...overrides,
           }),
         });
         setPrefsSavedAt(Date.now());
       } catch(e) {}
       setSavingPrefs(false);
     };
+
+    // Payment-priority / date-order are saved immediately on click (not
+    // behind the "Save as default" button) — same as the vendor-side panel.
+    const setPaymentPriorityAndSave = (v) => { setPaymentPriority(v); savePreferences({ payment_priority: v }); };
+    const setDateOrderAndSave = (v) => { setDateOrder(v); savePreferences({ date_order: v }); };
 
     const checkAvailability = async () => {
       if (!courierPriority.length && !allowAutoAssign) { setMsg({type:'error', text:'Add at least one priority courier, or turn on auto-assign.'}); return; }
@@ -21390,12 +21404,16 @@
       });
     };
 
-    const orderPriority = (o) => [o.paymentType === 'prepaid' ? 0 : 1, o.date || ''];
+    const orderPriority = (o) => {
+      const payRank = paymentPriority === 'none' ? 0 : (o.paymentType === 'prepaid') === (paymentPriority === 'prepaid') ? 0 : 1;
+      return [payRank, o.date || ''];
+    };
     const sortByPriority = (ids, orderMap) =>
       [...ids].sort((a, b) => {
         const [pa, da] = orderPriority(orderMap.get(a) || {});
         const [pb, db] = orderPriority(orderMap.get(b) || {});
-        return pa !== pb ? pa - pb : (da < db ? -1 : da > db ? 1 : 0);
+        if (pa !== pb) return pa - pb;
+        return dateOrder === 'new' ? (da < db ? 1 : da > db ? -1 : 0) : (da < db ? -1 : da > db ? 1 : 0);
       });
 
     const productSummary = React.useMemo(() => {
@@ -21422,7 +21440,7 @@
             .sort((a, b) => b.orderIds.length - a.orderIds.length),
         }))
         .sort((a, b) => b.orderIds.length - a.orderIds.length);
-    }, [orders]);
+    }, [orders, paymentPriority, dateOrder]);
 
     const toggleOrderSet = (ids) => {
       setSelected(prev => {
@@ -21664,8 +21682,31 @@
 
         {productSummary.length > 0 && (
           <div style={{marginBottom:16}}>
-            <div style={{fontSize:12,fontWeight:600,marginBottom:10,color:'var(--text-muted)'}}>
-              Create a bulk shipment — tick a product or size below
+            <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap',gap:8,marginBottom:10}}>
+              <div style={{fontSize:12,fontWeight:600,color:'var(--text-muted)'}}>
+                Create a bulk shipment — tick a product or size below
+              </div>
+              <div style={{display:'flex',alignItems:'center',gap:10,fontSize:11,color:'var(--text-muted)',flexWrap:'wrap'}}>
+                <span>When typing a quantity, fill:</span>
+                <div style={{display:'flex',gap:4,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:7,padding:3}}>
+                  {[{v:'prepaid',l:'Prepaid first'},{v:'cod',l:'COD first'},{v:'none',l:'No preference'}].map(o=>(
+                    <button key={o.v} onClick={()=>setPaymentPriorityAndSave(o.v)}
+                      style={{fontSize:10.5,padding:'4px 9px',borderRadius:5,border:'none',cursor:'pointer',fontWeight:paymentPriority===o.v?700:400,
+                        background:paymentPriority===o.v?'var(--teal)':'transparent',color:paymentPriority===o.v?'#fff':'var(--text-muted)'}}>
+                      {o.l}
+                    </button>
+                  ))}
+                </div>
+                <div style={{display:'flex',gap:4,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:7,padding:3}}>
+                  {[{v:'old',l:'Oldest first'},{v:'new',l:'Newest first'}].map(o=>(
+                    <button key={o.v} onClick={()=>setDateOrderAndSave(o.v)}
+                      style={{fontSize:10.5,padding:'4px 9px',borderRadius:5,border:'none',cursor:'pointer',fontWeight:dateOrder===o.v?700:400,
+                        background:dateOrder===o.v?'var(--teal)':'transparent',color:dateOrder===o.v?'#fff':'var(--text-muted)'}}>
+                      {o.l}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
             <div style={{display:'flex',gap:12,overflowX:'auto',WebkitOverflowScrolling:'touch',paddingBottom:6}}>
               {productSummary.map(p => {

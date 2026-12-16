@@ -7599,7 +7599,7 @@ app.get("/vendor/bulk-ship/preferences", vendorAuth, async (req, res) => {
 });
 
 app.put("/vendor/bulk-ship/preferences", vendorAuth, async (req, res) => {
-  const { courier_priority, allow_auto_assign, weight, length, breadth, height } = req.body || {};
+  const { courier_priority, allow_auto_assign, weight, length, breadth, height, payment_priority, date_order } = req.body || {};
   const prefs = {
     courier_priority: Array.isArray(courier_priority) ? courier_priority.slice(0, 10).map(String) : [],
     allow_auto_assign: allow_auto_assign !== false,
@@ -7608,6 +7608,11 @@ app.put("/vendor/bulk-ship/preferences", vendorAuth, async (req, res) => {
     // Air-only-for-Express is NOT vendor-controlled — always enforced on
     // the vendor side, so this field is intentionally not accepted here.
     enforce_air_for_express: true,
+    // Controls which orders fill first when typing a quantity into a
+    // product/variant's "select N" box on the Bulk Shipping page — was
+    // hardcoded to prepaid-first/oldest-first with no way to change it.
+    payment_priority: ['prepaid', 'cod', 'none'].includes(payment_priority) ? payment_priority : 'prepaid',
+    date_order: date_order === 'new' ? 'new' : 'old',
   };
   await mdb.collection('vendor_profiles').updateOne(
     { vendor_name: req.vendor },
@@ -7741,7 +7746,7 @@ app.get("/admin/bulk-ship/preferences", requirePermission('orders'), async (req,
 });
 
 app.put("/admin/bulk-ship/preferences", requirePermission('orders'), async (req, res) => {
-  const { vendor_name, courier_priority, allow_auto_assign, weight, length, breadth, height, enforce_air_for_express } = req.body || {};
+  const { vendor_name, courier_priority, allow_auto_assign, weight, length, breadth, height, enforce_air_for_express, payment_priority, date_order } = req.body || {};
   if (!vendor_name) return res.status(400).json({ error: "vendor_name required" });
   const prefs = {
     courier_priority: Array.isArray(courier_priority) ? courier_priority.slice(0, 10).map(String) : [],
@@ -7749,6 +7754,8 @@ app.put("/admin/bulk-ship/preferences", requirePermission('orders'), async (req,
     weight: parseFloat(weight) || 0.5, length: parseFloat(length) || 15,
     breadth: parseFloat(breadth) || 12, height: parseFloat(height) || 8,
     enforce_air_for_express: enforce_air_for_express !== false,
+    payment_priority: ['prepaid', 'cod', 'none'].includes(payment_priority) ? payment_priority : 'prepaid',
+    date_order: date_order === 'new' ? 'new' : 'old',
   };
   await mdb.collection('vendor_profiles').updateOne(
     { vendor_name },
