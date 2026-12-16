@@ -14619,14 +14619,14 @@ async function createShipmentForVendor(vendorName, shopifyId, body) {
         }
       } catch (e) { console.error("CC inventory deduction failed (vendor):", e.message); }
 
-      // Auto-register for tracking — ShipMozo bookings are tracked
-      // independently via ShipMozo's own API (see shipmozoRegisterTracking),
-      // deliberately NOT pushed through ShipSagar, so performance between
-      // the two tracking sources can be compared later.
+      // ShipSagar stays the PRIMARY/active tracker for every partner,
+      // ShipMozo included — admin wants a few weeks of ShipMozo's own
+      // tracking recorded ALONGSIDE it (see shipmozoRegisterTracking, purely
+      // a passive logger, never drives stage) before deciding whether to
+      // switch ShipMozo bookings over.
+      shipsagarPushShipment({ awb: result.awb, courierCode: realCourier, orderNo: shopifyOrder.name || sid, customerName: ((shopifyOrder.shipping_address?.first_name||'') + ' ' + (shopifyOrder.shipping_address?.last_name||'')).trim(), email: shopifyOrder.email || '', mobileNo: (shopifyOrder.shipping_address?.phone||'').replace(/\D/g,'').slice(-10) }).catch(() => {});
       if (partner === 'shipmozo') {
         shipmozoRegisterTracking({ shopify_id: sid, vendor_name: vendorName, awb: result.awb, smOrderId: result.smOrderId, courier: realCourier, credsSource: 'vendor' }).catch(() => {});
-      } else {
-        shipsagarPushShipment({ awb: result.awb, courierCode: realCourier, orderNo: shopifyOrder.name || sid, customerName: ((shopifyOrder.shipping_address?.first_name||'') + ' ' + (shopifyOrder.shipping_address?.last_name||'')).trim(), email: shopifyOrder.email || '', mobileNo: (shopifyOrder.shipping_address?.phone||'').replace(/\D/g,'').slice(-10) }).catch(() => {});
       }
 
       // Also create a Shopify partial fulfillment for exactly the quantities being shipped now
@@ -15331,13 +15331,12 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
         console.error('⚠️  Shopify fulfillment after admin create-shipment failed:', e.message);
         result.shopifyFulfillError = e.message;
       }
+      shipsagarPushShipment({ awb: result.awb, courierCode: realCourier, orderNo: shopifyOrder.name || sid, customerName: custName, email: shopifyOrder.email || '', mobileNo: (addr.phone||'').replace(/\D/g,'').slice(-10) }).catch(() => {});
       if (partner === 'shipmozo') {
         const vendorsForTracking = [...new Set(selected.map(s => s.vendor).filter(Boolean))];
         for (const v of vendorsForTracking) {
           shipmozoRegisterTracking({ shopify_id: sid, vendor_name: v, awb: result.awb, smOrderId: result.smOrderId, courier: realCourier, credsSource: 'global' }).catch(() => {});
         }
-      } else {
-        shipsagarPushShipment({ awb: result.awb, courierCode: realCourier, orderNo: shopifyOrder.name || sid, customerName: custName, email: shopifyOrder.email || '', mobileNo: (addr.phone||'').replace(/\D/g,'').slice(-10) }).catch(() => {});
       }
 
       // Email customer + affected vendors about this shipment (grouped per vendor)
@@ -23356,9 +23355,14 @@ async function shipmozoTrackShipment(awb, smHeaders) {
   };
 }
 
-// Reuses shipsagarStatusToStage's keyword classifier — it's a generic
-// courier-text → pipeline-stage mapper, not actually ShipSagar-specific —
-// instead of maintaining a second near-duplicate keyword list for ShipMozo.
+// Purely a passive logger — ShipSagar stays the one and only system that
+// drives order_vendor_stage/RR status and fires customer/vendor WA notifs.
+// This just records what ShipMozo's own tracking API reports, in parallel,
+// so the two can be compared after a few weeks before deciding whether to
+// switch ShipMozo bookings over. Never touches OVS, order_meta, RR status,
+// or any notification — those stay exclusively ShipSagar's job for now.
+// Reuses shipsagarStatusToStage's keyword classifier purely to log what
+// stage ShipMozo's text WOULD have implied, for the eventual comparison.
 async function syncShipmozoShipment(rec) {
   const smHeaders = await shipmozoTrackingCreds(rec.vendor_name, rec.credsSource);
   if (!smHeaders) return null;
@@ -23367,32 +23371,17 @@ async function syncShipmozoShipment(rec) {
 
   const latestScan = tr.history.length ? tr.history[tr.history.length - 1] : null;
   const desc = (latestScan?.desc || tr.currentStatus || tr.orderStatus || '').trim();
-  const newStage = shipsagarStatusToStage(desc);
+  const impliedStage = shipsagarStatusToStage(desc);
   const now = new Date().toISOString();
 
   await mdb.collection('shipmozo_shipments').updateOne(
     { _id: rec._id },
     {
-      $set: { last_checked_at: now, current_status: tr.currentStatus || '', order_status: tr.orderStatus || '' },
-      $push: { status_history: { $each: [{ status: tr.currentStatus || desc || '', at: now }], $slice: -100 } },
+      $set: { last_checked_at: now, current_status: tr.currentStatus || '', order_status: tr.orderStatus || '', implied_stage: impliedStage },
+      $push: { status_history: { $each: [{ status: tr.currentStatus || desc || '', implied_stage: impliedStage, at: now }], $slice: -100 } },
     }
   );
-
-  if (rec.request_id) {
-    // RR (return/exchange) shipment — feed the same stage-advance logic the
-    // ShipSagar RR cron uses, so stepper/WA notifs behave identically
-    // regardless of which tracking source detected the scan.
-    const rr = await mdb.collection('return_requests').findOne({ request_id: rec.request_id }, { projection: { _id: 0 } });
-    if (rr) {
-      const descLow = desc.toLowerCase().replace(/[_\s]+/g, ' ');
-      await rrApplyStageLogic(rr, rec.direction, desc, descLow, latestScan?.location || '', `${rec.awb}:${desc}`, tr.currentStatus || '');
-    }
-  } else if (rec.shopify_id && newStage) {
-    const result = await OVS.upsert(rec.shopify_id, rec.vendor_name, { stage: newStage, updated_at: now }, { respectManualOverride: true, respectStageOrder: true });
-    if (result?.stage) await mdb.collection('shipmozo_shipments').updateOne({ _id: rec._id }, { $set: { stage: result.stage } });
-    await OM.upsert(rec.shopify_id, { delivery_status: tr.currentStatus || desc, delivery_status_updated_at: now });
-  }
-  return { desc, newStage, history: tr.history };
+  return { desc, impliedStage, history: tr.history };
 }
 
 async function shipmozoTrackingCron() {
@@ -28458,15 +28447,6 @@ app.get("/track/shipment-status", async (req, res) => {
     const { shopify_order_id, awb, vendor_name } = req.query;
     if (!awb) return res.status(400).json({ error: 'awb required' });
 
-    // ShipMozo-booked shipments are tracked independently (shipmozo_shipments
-    // + shipmozoTrackingCron) and must never be pushed to ShipSagar — serve
-    // their latest known status straight from that collection instead.
-    const smRec = await mdb.collection('shipmozo_shipments').findOne({ awb }, { projection: { current_status: 1, order_status: 1, stage: 1, last_checked_at: 1, status_history: 1, _id: 0 } });
-    if (smRec) {
-      const desc = smRec.current_status || smRec.order_status || '';
-      return res.json({ status: desc, awb, source: 'shipmozo', stage: smRec.stage || null, history: smRec.status_history || [], message: desc ? undefined : 'No scan updates yet from ShipMozo — check back soon.' });
-    }
-
     if (shopify_order_id && vendor_name) {
       // Persists to DB (stage, tracking_history) when found — the fast path.
       const result = await syncShipSagarStage(shopify_order_id, vendor_name, awb);
@@ -28530,13 +28510,6 @@ app.get("/track/rr-shipment-status", async (req, res) => {
     const rr = await mdb.collection('return_requests').findOne({ request_id }, { projection: { _id: 0 } });
     const awb = rr?.[field]?.awb;
     if (!awb) return res.status(400).json({ error: 'No AWB registered for this shipment yet' });
-
-    // ShipMozo RR shipments are tracked independently — never pushed to ShipSagar.
-    if (rr[field]?.partner === 'shipmozo') {
-      const smRec = await mdb.collection('shipmozo_shipments').findOne({ request_id, direction }, { projection: { current_status: 1, order_status: 1, stage: 1, status_history: 1, _id: 0 } });
-      const desc = smRec?.current_status || smRec?.order_status || rr[field]?.tracking_status || '';
-      return res.json({ status: desc, awb, source: 'shipmozo', stage: smRec?.stage || null, history: smRec?.status_history || [], message: desc ? undefined : 'No scan updates yet from ShipMozo — check back soon.' });
-    }
 
     const ss = await shipsagarTrackShipment(awb);
     if (!ss) return res.json({ status: rr[field]?.tracking_status || '', awb, message: 'ShipSagar not configured' });
@@ -30905,10 +30878,13 @@ app.post("/admin/return-requests/:id/create-shipment", adminAuth, async (req, re
       { request_id: req.params.id },
       { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'admin', destination, created_at: new Date().toISOString() }, updated_at: new Date().toISOString() } }
     );
-    // ShipMozo RR shipments are tracked independently (see shipmozoRegisterTracking) — never pushed to ShipSagar.
+    // ShipSagar stays the PRIMARY/active tracker here too — ShipMozo's own
+    // tracking is just logged alongside it in parallel (see
+    // shipmozoRegisterTracking) for a few weeks of comparison.
     if (partner === 'shipmozo') {
       shipmozoRegisterTracking({ request_id: rr.request_id, direction, vendor_name: rr.vendor_name, awb: result.awb, smOrderId: result.smOrderId, courier: result.courier, credsSource: destination === 'vendor' ? 'vendor' : 'global' }).catch(() => {});
     }
+    shipsagarPushShipment({ awb: result.awb, courierCode: result.courier, orderNo: rr.order_name || rr.request_id, customerName: rr.customer_name || '', email: rr.customer_email || '', mobileNo: (rr.customer_phone || '').replace(/\D/g,'').slice(-10) }).catch(() => {});
     sendRRShipmentEmail(rr, direction, result.awb, result.courier);
     if (direction === 'reverse') {
       sendRRWANotif(rr, 'pickup_scheduled', { awb: result.awb, courier: result.courier }).catch(() => {});
@@ -31028,10 +31004,13 @@ app.post("/vendor/return-requests/:id/create-shipment", vendorAuth, async (req, 
       { request_id: req.params.id },
       { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'vendor', created_at: new Date().toISOString() }, updated_at: new Date().toISOString() } }
     );
-    // ShipMozo RR shipments are tracked independently (see shipmozoRegisterTracking) — never pushed to ShipSagar.
+    // ShipSagar stays the PRIMARY/active tracker here too — ShipMozo's own
+    // tracking is just logged alongside it in parallel (see
+    // shipmozoRegisterTracking) for a few weeks of comparison.
     if (partner === 'shipmozo') {
       shipmozoRegisterTracking({ request_id: rr.request_id, direction, vendor_name: req.vendor, awb: result.awb, smOrderId: result.smOrderId, courier: result.courier, credsSource: 'vendor' }).catch(() => {});
     }
+    shipsagarPushShipment({ awb: result.awb, courierCode: result.courier, orderNo: rr.order_name || rr.request_id, customerName: rr.customer_name || '', email: rr.customer_email || '', mobileNo: (rr.customer_phone || '').replace(/\D/g,'').slice(-10) }).catch(() => {});
     sendRRShipmentEmail(rr, direction, result.awb, result.courier);
     if (direction === 'reverse') {
       sendRRWANotif(rr, 'pickup_scheduled', { awb: result.awb, courier: result.courier }).catch(() => {});
