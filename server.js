@@ -11487,20 +11487,15 @@ async function computeDeliveredSummary({ from, to, refresh } = {}) {
       mdb.collection('product_commission_rules').find({ active: { $ne: false } }, { projection: { _id: 0 } }).toArray(),
     ]);
     const metaMap = Object.fromEntries(metas.map(m => [m.shopify_id, m]));
-    // Keyed by exact vendor_name AND lowercased — vendor_profiles has
-    // accumulated duplicate case-variant docs for the same real vendor
-    // (e.g. "Odd Affair"/"ODD AFFAIR"), and the vendor key used below (taken
-    // straight from Shopify order line_items.vendor, whatever case that
-    // happens to be) doesn't always exactly match whichever variant holds
-    // the real settlement_excluded/commission_pct value. A case-insensitive
-    // fallback here means one vendor profile still applies regardless of
-    // which casing shows up on a given order. When two variant docs
-    // disagree, the lowercase entry is whichever was processed last — the
-    // settlement-exclude endpoint now keeps all variants in sync so this
-    // shouldn't actually diverge going forward.
-    const vProfileMap = {};
-    for (const v of vProfiles) { vProfileMap[v.vendor_name] = v; vProfileMap[(v.vendor_name || '').toLowerCase()] = v; }
-    const vProfileFor = (n) => vProfileMap[n] || vProfileMap[(n || '').toLowerCase()];
+    // Exact-match only — some differently-cased vendor_profiles rows (e.g.
+    // "Odd Affair" vs "ODD AFFAIR") are genuinely separate vendors here, not
+    // duplicates of the same one, so a case-insensitive lookup would read
+    // settlement_excluded (or commission_pct) off the WRONG vendor's profile
+    // whenever two such names happened to coexist. Confirmed live: this
+    // caused including "ODD AFFAIR" to also silently include an unrelated
+    // "Odd Affair" row.
+    const vProfileMap = Object.fromEntries(vProfiles.map(v => [v.vendor_name, v]));
+    const vProfileFor = (n) => vProfileMap[n];
     const vConfigMap  = Object.fromEntries(vConfigs.map(v => [v.vendor_name, v]));
     // Build in-memory product rules lookup: { vendor_name: { by_product_id: {}, by_sku: {} } }
     const productRulesMap = {};
@@ -11741,31 +11736,25 @@ app.post("/admin/vendors/:name/settlement-exclude", adminAuth, async (req, res) 
   try {
     const vendorName = decodeURIComponent(req.params.name);
     const excluded = !!req.body?.excluded;
-    // vendor_profiles has accumulated duplicate case-variant docs for the
-    // same real vendor (confirmed live: "Odd Affair" and "ODD AFFAIR",
-    // "teeside"/"TEESIDE", "The Fit Check"/"THEFITCHECK" each have their own
-    // separate doc). The old updateOne had no upsert AND matched on exact
-    // case only — if the admin panel's vendor name (from order line items,
-    // whatever case Shopify has) didn't exactly match the stored doc's
-    // casing, this matched zero documents and silently did nothing while
-    // still returning success, so the toggle never actually took effect.
-    // Now matches case-insensitively, updates EVERY matching variant (so
-    // they can't drift out of sync with each other again), and upserts a
-    // fresh doc if genuinely none exist yet.
-    const vendorRegex = new RegExp('^' + vendorName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
-    const updateResult = await mdb.collection('vendor_profiles').updateMany(
-      { vendor_name: { $regex: vendorRegex } },
-      { $set: { settlement_excluded: excluded, settlement_excluded_at: new Date().toISOString() } }
+    // Some vendor names on the admin panel (e.g. "BLEAU", "THREE MONKEYS")
+    // never had a vendor_profiles doc at all — the old updateOne with no
+    // upsert matched zero documents in that case, silently did nothing, and
+    // still returned success, so the toggle never actually took effect.
+    // Fixed with upsert:true. Matching stays EXACT on vendor_name — an
+    // earlier version of this fix also matched case-insensitively and
+    // synced every same-named-but-different-case doc together, but some
+    // differently-cased vendor_profiles rows (e.g. "Odd Affair" vs
+    // "ODD AFFAIR") are genuinely separate vendors/accounts here, not
+    // duplicates of the same one, so that cross-matching wrongly pulled an
+    // unrelated vendor's exclusion state along for the ride. Only the exact
+    // vendor name passed in is ever touched now.
+    await mdb.collection('vendor_profiles').updateOne(
+      { vendor_name: vendorName },
+      { $set: { vendor_name: vendorName, settlement_excluded: excluded, settlement_excluded_at: new Date().toISOString() } },
+      { upsert: true }
     );
-    if (updateResult.matchedCount === 0) {
-      await mdb.collection('vendor_profiles').updateOne(
-        { vendor_name: vendorName },
-        { $set: { vendor_name: vendorName, settlement_excluded: excluded, settlement_excluded_at: new Date().toISOString() } },
-        { upsert: true }
-      );
-    }
     for (const k of Object.keys(_delivSummaryCache)) delete _delivSummaryCache[k];
-    auditLog("admin", "settlement_exclude_toggle", vendorName, { excluded, matchedVariants: updateResult.matchedCount });
+    auditLog("admin", "settlement_exclude_toggle", vendorName, { excluded });
     res.json({ success: true, vendor: vendorName, excluded });
   } catch (err) {
     res.status(500).json({ error: err.message });
