@@ -1769,7 +1769,7 @@
                             value=""
                             onChange={e=>{
                               const p = boxPresets[parseInt(e.target.value)];
-                              if (p) { setShipLength(String(p.length)); setShipBreadth(String(p.breadth)); setShipHeight(String(p.height)); }
+                              if (p) { setShipLength(String(p.length)); setShipBreadth(String(p.breadth)); setShipHeight(String(p.height)); if (p.weight) setShipWeight(String(p.weight)); }
                             }}>
                             <option value="">— Select a box preset —</option>
                             {boxPresets.map((p,i)=><option key={i} value={i}>{p.name} ({p.length}×{p.breadth}×{p.height} cm)</option>)}
@@ -5911,7 +5911,7 @@
     const [msg,       setMsg]       = useState(null);
     // Box presets
     const [presets,   setPresets]   = useState([]);
-    const [newPreset, setNewPreset] = useState({ name:'', length:'', breadth:'', height:'' });
+    const [newPreset, setNewPreset] = useState({ name:'', length:'', breadth:'', height:'', weight:'' });
     const [savingP,   setSavingP]   = useState(false);
     const [presetMsg, setPresetMsg] = useState(null);
 
@@ -5942,10 +5942,10 @@
     };
 
     const addPreset = () => {
-      const { name, length, breadth, height } = newPreset;
-      if (!name.trim() || !length || !breadth || !height) { setPresetMsg({ type:'error', text:'All fields required.' }); return; }
-      const updated = [...presets, { name: name.trim(), length: parseFloat(length), breadth: parseFloat(breadth), height: parseFloat(height) }];
-      setNewPreset({ name:'', length:'', breadth:'', height:'' });
+      const { name, length, breadth, height, weight } = newPreset;
+      if (!name.trim() || !length || !breadth || !height) { setPresetMsg({ type:'error', text:'Name, length, breadth and height are required.' }); return; }
+      const updated = [...presets, { name: name.trim(), length: parseFloat(length), breadth: parseFloat(breadth), height: parseFloat(height), weight: weight ? parseFloat(weight) : null }];
+      setNewPreset({ name:'', length:'', breadth:'', height:'', weight:'' });
       savePresets(updated);
     };
 
@@ -6016,7 +6016,7 @@
                   <div key={i} style={{display:'flex',alignItems:'center',gap:10,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 14px'}}>
                     <span style={{fontSize:13,fontWeight:700,color:'var(--text)',flex:1}}>{p.name}</span>
                     <span style={{fontSize:11,color:'var(--text-muted)',fontFamily:'monospace',background:'var(--bg-card)',padding:'3px 8px',borderRadius:4,border:'1px solid var(--border)'}}>
-                      {p.length} × {p.breadth} × {p.height} cm
+                      {p.length} × {p.breadth} × {p.height} cm{p.weight ? ` · ${p.weight} kg` : ''}
                     </span>
                     <button onClick={()=>removePreset(i)} style={{background:'none',border:'none',cursor:'pointer',color:'var(--red)',fontSize:14,padding:'0 4px',lineHeight:1}} title="Remove">✕</button>
                   </div>
@@ -6027,7 +6027,7 @@
             {/* Add new preset */}
             <div style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:8,padding:14}}>
               <div style={{fontSize:11,fontWeight:600,color:'var(--text-muted)',marginBottom:10,letterSpacing:1,textTransform:'uppercase'}}>Add New Box Size</div>
-              <div style={{display:'grid',gridTemplateColumns:'2fr 1fr 1fr 1fr auto',gap:8,alignItems:'end'}}>
+              <div style={{display:'grid',gridTemplateColumns:'2fr 1fr 1fr 1fr 1fr auto',gap:8,alignItems:'end'}}>
                 <div>
                   <label className="form-label">Preset Name</label>
                   <input className="form-input" placeholder="e.g. Small Box" value={newPreset.name} onChange={e=>setNewPreset(p=>({...p,name:e.target.value}))}/>
@@ -6042,7 +6042,11 @@
                 </div>
                 <div>
                   <label className="form-label">Height (cm)</label>
-                  <input className="form-input" type="number" min="1" step="0.5" placeholder="7" value={newPreset.height} onChange={e=>setNewPreset(p=>({...p,height:e.target.value}))} onKeyDown={e=>e.key==='Enter'&&addPreset()}/>
+                  <input className="form-input" type="number" min="1" step="0.5" placeholder="7" value={newPreset.height} onChange={e=>setNewPreset(p=>({...p,height:e.target.value}))}/>
+                </div>
+                <div>
+                  <label className="form-label">Weight (kg)</label>
+                  <input className="form-input" type="number" min="0" step="0.1" placeholder="0.5" value={newPreset.weight} onChange={e=>setNewPreset(p=>({...p,weight:e.target.value}))} onKeyDown={e=>e.key==='Enter'&&addPreset()}/>
                 </div>
                 <button className="btn btn-green btn-sm" onClick={addPreset} disabled={savingP} style={{marginBottom:1}}>
                   {savingP?<span className="spin">↻</span>:'+ Add'}
@@ -6524,7 +6528,7 @@
                         <div style={{fontSize:10.5,color:'var(--text-muted)',marginBottom:4}}>Preset</div>
                         <select className="form-select" style={{fontSize:12,padding:'7px 9px',width:140}} onChange={e=>{
                           const p = boxPresets.find(x=>x.name===e.target.value); if(!p) return;
-                          setBulkLength(String(p.length)); setBulkBreadth(String(p.breadth)); setBulkHeight(String(p.height));
+                          setBulkLength(String(p.length)); setBulkBreadth(String(p.breadth)); setBulkHeight(String(p.height)); if (p.weight) setBulkWeight(String(p.weight));
                         }}>
                           <option value="">— choose —</option>
                           {boxPresets.map(p=><option key={p.name} value={p.name}>{p.name}</option>)}

@@ -7723,6 +7723,7 @@ app.put("/admin/bulk-ship/box-presets", requirePermission('orders'), async (req,
     length:  parseFloat(p.length)  || 1,
     breadth: parseFloat(p.breadth) || 1,
     height:  parseFloat(p.height)  || 1,
+    weight:  parseFloat(p.weight)  || null,
   }));
   await mdb.collection('vendor_profiles').updateOne(
     { vendor_name },
@@ -13907,6 +13908,7 @@ app.put("/vendor/box-presets", vendorAuth, async (req, res) => {
     length:  parseFloat(p.length)  || 1,
     breadth: parseFloat(p.breadth) || 1,
     height:  parseFloat(p.height)  || 1,
+    weight:  parseFloat(p.weight)  || null,
   }));
   await mdb.collection('vendor_profiles').updateOne(
     { vendor_name: req.vendor },

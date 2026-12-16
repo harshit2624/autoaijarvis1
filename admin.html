@@ -21542,7 +21542,7 @@
                         <div style={{fontSize:10.5,color:'var(--text-muted)',marginBottom:4}}>Preset</div>
                         <select className="form-select" style={{fontSize:12,padding:'7px 9px',width:140}} onChange={e=>{
                           const p = boxPresets.find(x=>x.name===e.target.value); if(!p) return;
-                          setBulkLength(String(p.length)); setBulkBreadth(String(p.breadth)); setBulkHeight(String(p.height));
+                          setBulkLength(String(p.length)); setBulkBreadth(String(p.breadth)); setBulkHeight(String(p.height)); if (p.weight) setBulkWeight(String(p.weight));
                         }}>
                           <option value="">— choose —</option>
                           {boxPresets.map(p=><option key={p.name} value={p.name}>{p.name}</option>)}
