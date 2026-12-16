@@ -14503,7 +14503,7 @@ async function createShipmentForVendor(vendorName, shopifyId, body) {
       if (chosenCourierId) {
         const picked = await shipmozoAssignCourierId(smHeaders, smOrderId, chosenCourierId);
         if (picked.awb) {
-          result = { success: true, awb: picked.awb, courierName: picked.courier };
+          result = { success: true, awb: picked.awb, courierName: picked.courier, smOrderId };
         } else {
           // ShipMozo frequently rejects a specific courier_id with a generic
           // "Courier service not available" even when it was just listed as
@@ -14527,15 +14527,14 @@ async function createShipmentForVendor(vendorName, shopifyId, body) {
       // was never captured at all, so every ShipMozo shipment's courier got
       // stored as the literal string "shipmozo" — which maps to no ShipSagar
       // code, meaning zero tracking updates, ever, for any ShipMozo AWB.
-      // ShipMozo's auto-assign-order response field is `courier_company`
-      // (per the official API docs) — not `courier_name`/`carrier_name`,
-      // which was a guess made before docs were available and never matched
-      // the real response, so courier capture silently failed every time.
-      const smCourierName = assignResult.data?.courier_company || assignResult.data?.data?.courier_company
-        || assignResult.data?.courier_company_service || assignResult.data?.data?.courier_company_service || '';
+      // auto-assign-order's OWN response never actually includes the courier
+      // name (confirmed live) — the field names tried here never matched
+      // anything real. The only reliable source is a follow-up
+      // get-order-detail call, same as the explicit-pick path already uses.
+      const smCourierName = awbNum ? await shipmozoFetchCourierName(smHeaders, smOrderId) : '';
 
       if (awbNum) {
-        result = { success: true, awb: awbNum, courierName: smCourierName };
+        result = { success: true, awb: awbNum, courierName: smCourierName, smOrderId };
       } else {
         // Auto-assign depends on a panel-side Auto Assign rule actually
         // matching this order ("Courier rule not matched" / "Please setup
@@ -14550,7 +14549,7 @@ async function createShipmentForVendor(vendorName, shopifyId, body) {
           weightGrams, length, breadth, height,
         });
         if (manual.awb) {
-          result = { success: true, awb: manual.awb, courierName: manual.courier };
+          result = { success: true, awb: manual.awb, courierName: manual.courier, smOrderId };
         } else {
           const smMsg = assignResult.data?.message || pushResult.data?.message || "";
           throw httpErr(400, `ShipMozo order pushed (ID: ${smOrderId}) but AWB not yet assigned. ${smMsg}. Manual fallback: ${manual.error || 'failed'}. Check ShipMozo panel.`);
@@ -14597,8 +14596,15 @@ async function createShipmentForVendor(vendorName, shopifyId, body) {
         }
       } catch (e) { console.error("CC inventory deduction failed (vendor):", e.message); }
 
-      // Auto-register with ShipSagar for tracking
-      shipsagarPushShipment({ awb: result.awb, courierCode: realCourier, orderNo: shopifyOrder.name || sid, customerName: ((shopifyOrder.shipping_address?.first_name||'') + ' ' + (shopifyOrder.shipping_address?.last_name||'')).trim(), email: shopifyOrder.email || '', mobileNo: (shopifyOrder.shipping_address?.phone||'').replace(/\D/g,'').slice(-10) }).catch(() => {});
+      // Auto-register for tracking — ShipMozo bookings are tracked
+      // independently via ShipMozo's own API (see shipmozoRegisterTracking),
+      // deliberately NOT pushed through ShipSagar, so performance between
+      // the two tracking sources can be compared later.
+      if (partner === 'shipmozo') {
+        shipmozoRegisterTracking({ shopify_id: sid, vendor_name: vendorName, awb: result.awb, smOrderId: result.smOrderId, courier: realCourier, credsSource: 'vendor' }).catch(() => {});
+      } else {
+        shipsagarPushShipment({ awb: result.awb, courierCode: realCourier, orderNo: shopifyOrder.name || sid, customerName: ((shopifyOrder.shipping_address?.first_name||'') + ' ' + (shopifyOrder.shipping_address?.last_name||'')).trim(), email: shopifyOrder.email || '', mobileNo: (shopifyOrder.shipping_address?.phone||'').replace(/\D/g,'').slice(-10) }).catch(() => {});
+      }
 
       // Also create a Shopify partial fulfillment for exactly the quantities being shipped now
       try {
@@ -14627,7 +14633,14 @@ async function createShipmentForVendor(vendorName, shopifyId, body) {
         }
 
         if (line_items_by_fulfillment_order.length) {
-          const courierName = partner === 'shiprocket' ? (result.courierName ? `Shiprocket (${result.courierName})` : 'Shiprocket') : partner === 'shipmozo' ? (result.courierName ? `ShipMozo (${result.courierName})` : 'ShipMozo') : 'Delhivery';
+          // Shopify's own courier field shows the REAL courier (e.g.
+          // "Delhivery Air 2Kg") for ShipMozo bookings, not the wrapping
+          // "ShipMozo (...)" label — so Shopify/ShipSagar-style tooling
+          // reads the right carrier. The tracking LINK still always points
+          // at ShipMozo's own panel (see trackUrl below), by design — admin
+          // wants one consistent tracking page regardless of which courier
+          // ShipMozo actually dispatched through.
+          const courierName = partner === 'shiprocket' ? (result.courierName ? `Shiprocket (${result.courierName})` : 'Shiprocket') : partner === 'shipmozo' ? (result.courierName || 'ShipMozo') : 'Delhivery';
           const trackUrl = partner === 'delhivery'
             ? `https://www.delhivery.com/track/package/${result.awb}`
             : partner === 'shipmozo'
@@ -15185,7 +15198,7 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
       if (courier_id) {
         const picked = await shipmozoAssignCourierId(smHeaders, smOrderId, courier_id);
         if (picked.awb) {
-          result = { success: true, awb: picked.awb, courierName: picked.courier };
+          result = { success: true, awb: picked.awb, courierName: picked.courier, smOrderId };
         } else {
           return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but your picked courier was rejected: ${picked.error}` });
         }
@@ -15198,15 +15211,12 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
       // See vendor-side create-shipment for the full explanation — ShipMozo
       // is also an aggregator with no single ShipSagar code, so without the
       // real assigned courier here every ShipMozo shipment was untrackable.
-      // ShipMozo's auto-assign-order response field is `courier_company`
-      // (per the official API docs) — not `courier_name`/`carrier_name`,
-      // which was a guess made before docs were available and never matched
-      // the real response, so courier capture silently failed every time.
-      const smCourierName = assignResult.data?.courier_company || assignResult.data?.data?.courier_company
-        || assignResult.data?.courier_company_service || assignResult.data?.data?.courier_company_service || '';
+      // auto-assign-order's OWN response never actually includes the courier
+      // name (confirmed live) — only a follow-up get-order-detail call does.
+      const smCourierName = awbNum ? await shipmozoFetchCourierName(smHeaders, smOrderId) : '';
 
       if (awbNum) {
-        result = { success: true, awb: awbNum, courierName: smCourierName };
+        result = { success: true, awb: awbNum, courierName: smCourierName, smOrderId };
       } else {
         // See vendor-side create-shipment — auto-assign depends on a panel
         // Auto Assign rule actually matching; fall back to manual rate-check
@@ -15220,7 +15230,7 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
           weightGrams, length, breadth, height,
         });
         if (manual.awb) {
-          result = { success: true, awb: manual.awb, courierName: manual.courier };
+          result = { success: true, awb: manual.awb, courierName: manual.courier, smOrderId };
         } else {
           const smMsg = assignResult.data?.message || pushResult.data?.message || "";
           return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but AWB not yet assigned. ${smMsg}. Manual fallback: ${manual.error || 'failed'}. Check ShipMozo panel.` });
@@ -15264,7 +15274,10 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
 
     let fulfillmentId = null;
     if (line_items_by_fulfillment_order.length) {
-      const courierName = partner === 'shiprocket' ? (result.courierName ? `Shiprocket (${result.courierName})` : 'Shiprocket') : partner === 'shipmozo' ? (result.courierName ? `ShipMozo (${result.courierName})` : 'ShipMozo') : 'Delhivery';
+      // Real courier on Shopify's own field for ShipMozo bookings (not the
+      // "ShipMozo (...)" wrapper) — the tracking LINK still always points at
+      // ShipMozo's own panel (trackUrl below), by design.
+      const courierName = partner === 'shiprocket' ? (result.courierName ? `Shiprocket (${result.courierName})` : 'Shiprocket') : partner === 'shipmozo' ? (result.courierName || 'ShipMozo') : 'Delhivery';
       const trackUrl = partner === 'delhivery'
         ? `https://www.delhivery.com/track/package/${result.awb}`
         : partner === 'shipmozo'
@@ -15289,7 +15302,14 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
         console.error('⚠️  Shopify fulfillment after admin create-shipment failed:', e.message);
         result.shopifyFulfillError = e.message;
       }
-      shipsagarPushShipment({ awb: result.awb, courierCode: realCourier, orderNo: shopifyOrder.name || sid, customerName: custName, email: shopifyOrder.email || '', mobileNo: (addr.phone||'').replace(/\D/g,'').slice(-10) }).catch(() => {});
+      if (partner === 'shipmozo') {
+        const vendorsForTracking = [...new Set(selected.map(s => s.vendor).filter(Boolean))];
+        for (const v of vendorsForTracking) {
+          shipmozoRegisterTracking({ shopify_id: sid, vendor_name: v, awb: result.awb, smOrderId: result.smOrderId, courier: realCourier, credsSource: 'global' }).catch(() => {});
+        }
+      } else {
+        shipsagarPushShipment({ awb: result.awb, courierCode: realCourier, orderNo: shopifyOrder.name || sid, customerName: custName, email: shopifyOrder.email || '', mobileNo: (addr.phone||'').replace(/\D/g,'').slice(-10) }).catch(() => {});
+      }
 
       // Email customer + affected vendors about this shipment (grouped per vendor)
       try {
@@ -23211,6 +23231,137 @@ async function shipsagarMaybeAlertLowBalance(message) {
   ).catch(() => {});
 }
 
+// ── ShipMozo-native tracking (deliberately NOT routed through ShipSagar) ───
+// ShipMozo bookings used to fall through to ShipSagar's generic push/poll
+// path keyed off the (previously broken) courier name — but even with the
+// courier name now fixed, admin wants ShipMozo-booked shipments tracked
+// through ShipMozo's OWN tracking API instead, kept in a separate collection,
+// specifically so performance (which system reports a status update first/
+// most reliably) can be compared later before deciding whether to migrate
+// ShipMozo shipments onto ShipSagar tracking permanently. Until that
+// decision, every ShipMozo-created shipment is registered here and polled
+// independently — it is NEVER pushed to shipsagarPushShipment.
+async function shipmozoTrackingCreds(vendorName, credsSource) {
+  const credRow = credsSource === 'global'
+    ? await mdb.collection('global_shipping_creds').findOne({ partner: 'shipmozo' })
+    : await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: vendorName, partner: 'shipmozo', active: 1 });
+  if (!credRow) return null;
+  const creds = JSON.parse(credRow.credentials);
+  if (!creds.public_key || !(creds.private_key || creds.api_key)) return null;
+  return { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
+}
+
+// Registers a newly-created ShipMozo shipment for independent tracking —
+// called instead of shipsagarPushShipment wherever a ShipMozo booking is
+// made. `credsSource` records whether this shipment's own account is a
+// vendor's own ShipMozo creds or CROSCROW's global/admin ShipMozo creds, so
+// the tracking cron knows which credential set to poll it with later.
+async function shipmozoRegisterTracking({ shopify_id = null, request_id = null, direction = null, vendor_name, awb, smOrderId, courier, credsSource = 'vendor' }) {
+  if (!awb) return;
+  try {
+    // Keyed by awb+vendor_name (not awb alone) — a single-AWB multi-vendor
+    // Shopify order needs one tracking row per vendor so OVS stage updates
+    // land on the right vendor's own order_vendor_stage row.
+    await mdb.collection('shipmozo_shipments').updateOne(
+      { awb, vendor_name: vendor_name || null, request_id: request_id || null },
+      { $set: {
+          awb, shopify_id, request_id, direction, vendor_name, courier, credsSource,
+          sm_order_id: smOrderId || null, updated_at: new Date().toISOString(),
+        },
+        $setOnInsert: { created_at: new Date().toISOString(), stage: null, current_status: '', order_status: '', status_history: [] },
+      },
+      { upsert: true }
+    );
+  } catch (e) { console.error('shipmozoRegisterTracking error:', e.message); }
+}
+
+// Pulls live status for one AWB directly from ShipMozo's own tracking API —
+// field names confirmed live: {"result":"1","data":{"awb_number":...,
+// "courier":"Delhivery Air 2Kg","order_status":"SCHEDULED",
+// "current_status":"Pickup Pending","scan_detail":[...]}}.
+async function shipmozoTrackShipment(awb, smHeaders) {
+  const r = await smSafeJson(fetch(`https://shipping-api.com/app/api/v1/track-order?awb_number=${encodeURIComponent(awb)}`, { headers: smHeaders }));
+  if (r.data?.result !== '1' || !r.data?.data) return { found: false };
+  const d = r.data.data;
+  const scans = (Array.isArray(d.scan_detail) ? d.scan_detail : []).map(s => ({
+    desc: s.status || s.remark || s.scan || s.description || s.activity || '',
+    date: s.date || s.scan_date || s.event_date || '',
+    time: s.time || s.scan_time || s.event_time || '',
+    location: s.location || s.city || s.hub || '',
+    raw: s,
+  })).filter(s => s.desc);
+  return {
+    found: true,
+    courier: d.courier || '',
+    currentStatus: d.current_status || '',
+    orderStatus: d.order_status || '',
+    history: scans,
+  };
+}
+
+// Reuses shipsagarStatusToStage's keyword classifier — it's a generic
+// courier-text → pipeline-stage mapper, not actually ShipSagar-specific —
+// instead of maintaining a second near-duplicate keyword list for ShipMozo.
+async function syncShipmozoShipment(rec) {
+  const smHeaders = await shipmozoTrackingCreds(rec.vendor_name, rec.credsSource);
+  if (!smHeaders) return null;
+  const tr = await shipmozoTrackShipment(rec.awb, smHeaders);
+  if (!tr.found) return null;
+
+  const latestScan = tr.history.length ? tr.history[tr.history.length - 1] : null;
+  const desc = (latestScan?.desc || tr.currentStatus || tr.orderStatus || '').trim();
+  const newStage = shipsagarStatusToStage(desc);
+  const now = new Date().toISOString();
+
+  await mdb.collection('shipmozo_shipments').updateOne(
+    { _id: rec._id },
+    {
+      $set: { last_checked_at: now, current_status: tr.currentStatus || '', order_status: tr.orderStatus || '' },
+      $push: { status_history: { $each: [{ status: tr.currentStatus || desc || '', at: now }], $slice: -100 } },
+    }
+  );
+
+  if (rec.request_id) {
+    // RR (return/exchange) shipment — feed the same stage-advance logic the
+    // ShipSagar RR cron uses, so stepper/WA notifs behave identically
+    // regardless of which tracking source detected the scan.
+    const rr = await mdb.collection('return_requests').findOne({ request_id: rec.request_id }, { projection: { _id: 0 } });
+    if (rr) {
+      const descLow = desc.toLowerCase().replace(/[_\s]+/g, ' ');
+      await rrApplyStageLogic(rr, rec.direction, desc, descLow, latestScan?.location || '', `${rec.awb}:${desc}`, tr.currentStatus || '');
+    }
+  } else if (rec.shopify_id && newStage) {
+    const result = await OVS.upsert(rec.shopify_id, rec.vendor_name, { stage: newStage, updated_at: now }, { respectManualOverride: true, respectStageOrder: true });
+    if (result?.stage) await mdb.collection('shipmozo_shipments').updateOne({ _id: rec._id }, { $set: { stage: result.stage } });
+    await OM.upsert(rec.shopify_id, { delivery_status: tr.currentStatus || desc, delivery_status_updated_at: now });
+  }
+  return { desc, newStage, history: tr.history };
+}
+
+async function shipmozoTrackingCron() {
+  const runLog = { ran_at: new Date().toISOString(), checked: 0, updated: 0, errors: [] };
+  try {
+    const active = await mdb.collection('shipmozo_shipments').find(
+      { stage: { $nin: ['delivered', 'rto', 'cancelled'] } }
+    ).toArray();
+    runLog.checked = active.length;
+    for (const rec of active) {
+      try {
+        const result = await syncShipmozoShipment(rec);
+        if (result) runLog.updated++;
+      } catch (e) { runLog.errors.push({ awb: rec.awb, error: e.message }); }
+    }
+    await mdb.collection('shipmozo_cron_log').insertOne(runLog);
+  } catch (e) { console.error('shipmozoTrackingCron error:', e.message); }
+}
+
+let _shipmozoCronRunning = false;
+async function shipmozoTrackingCronGuarded() {
+  if (_shipmozoCronRunning) return;
+  _shipmozoCronRunning = true;
+  try { await shipmozoTrackingCron(); } finally { _shipmozoCronRunning = false; }
+}
+
 // Push a single AWB to ShipSagar for tracking
 async function shipsagarPushShipment({ awb, courierCode = '', orderNo = '', customerName = '', email = '', mobileNo = '' }) {
   const creds = await getShipSagarCreds();
@@ -24674,6 +24825,8 @@ async function shipsagarTrackingCronGuarded() {
 }
 setTimeout(shipsagarTrackingCronGuarded, 60000);
 setInterval(shipsagarTrackingCronGuarded, 30 * 60 * 1000);
+setTimeout(shipmozoTrackingCronGuarded, 90000);
+setInterval(shipmozoTrackingCronGuarded, 30 * 60 * 1000);
 
 // ══════════════════════════════════════════════════════════════════════════
 //  BRAND SALES RANK — recomputed every 7 days, written to a Shop metafield
@@ -27795,6 +27948,33 @@ async function shipmozoRateCalculator(smHeaders, { pickupPincode, deliveryPincod
   return { couriers };
 }
 
+// get-order-detail's `data` is an ARRAY of one order object (confirmed live:
+// {"data":[{"order_id":...,"shipping_details":{"courier_company":"Delhivery
+// Air 2Kg",...}}]}) — every caller that read `od.data.data.shipping_details`
+// directly (treating it as an object) was reading a property off an array,
+// which is always undefined. Shared here so every courier-name lookup uses
+// the same correct extraction.
+function shipmozoOrderDetailRecord(odData) {
+  const d = odData?.data;
+  return (Array.isArray(d) ? d[0] : d) || {};
+}
+
+// Pulls the REAL courier a ShipMozo order ended up assigned to (e.g.
+// "Delhivery Air 2Kg"), authoritative over anything in an assign/auto-assign
+// response itself — those responses don't reliably include it (confirmed
+// live: auto-assign-order's own response has no courier_company field at
+// all, so reading it there always came back empty and silently fell back to
+// the literal string "shipmozo"/"ShipMozo" as the stored courier — making
+// the shipment look like it was never actually booked through a real
+// courier, on Shopify, in our own DB, and to ShipSagar).
+async function shipmozoFetchCourierName(smHeaders, smOrderId) {
+  try {
+    const od = await smSafeJson(fetch(`https://shipping-api.com/app/api/v1/get-order-detail/${smOrderId}`, { headers: smHeaders }));
+    const rec = shipmozoOrderDetailRecord(od.data);
+    return rec?.shipping_details?.courier_company || '';
+  } catch { return ''; }
+}
+
 // Assigns a specific courier_id (explicit pick, e.g. from the admin rate-check
 // UI) to an already-pushed order, then pulls the AWB back from get-order-detail.
 async function shipmozoAssignCourierId(smHeaders, smOrderId, courierId, fallbackName) {
@@ -27805,7 +27985,7 @@ async function shipmozoAssignCourierId(smHeaders, smOrderId, courierId, fallback
     return { error: assign.data?.message || assign.data?.data?.error || 'Courier assignment failed.' };
   }
   const od = await smSafeJson(fetch(`https://shipping-api.com/app/api/v1/get-order-detail/${smOrderId}`, { headers: smHeaders }));
-  const sd = od.data?.data?.shipping_details || od.data?.shipping_details || {};
+  const sd = shipmozoOrderDetailRecord(od.data)?.shipping_details || {};
   const awb = sd.awb_number || assign.data?.data?.awb_number || assign.data?.awb_number;
   const courier = sd.courier_company || fallbackName;
   if (awb) return { awb, courier };
@@ -28221,6 +28401,15 @@ app.get("/track/shipment-status", async (req, res) => {
     const { shopify_order_id, awb, vendor_name } = req.query;
     if (!awb) return res.status(400).json({ error: 'awb required' });
 
+    // ShipMozo-booked shipments are tracked independently (shipmozo_shipments
+    // + shipmozoTrackingCron) and must never be pushed to ShipSagar — serve
+    // their latest known status straight from that collection instead.
+    const smRec = await mdb.collection('shipmozo_shipments').findOne({ awb }, { projection: { current_status: 1, order_status: 1, stage: 1, last_checked_at: 1, status_history: 1, _id: 0 } });
+    if (smRec) {
+      const desc = smRec.current_status || smRec.order_status || '';
+      return res.json({ status: desc, awb, source: 'shipmozo', stage: smRec.stage || null, history: smRec.status_history || [], message: desc ? undefined : 'No scan updates yet from ShipMozo — check back soon.' });
+    }
+
     if (shopify_order_id && vendor_name) {
       // Persists to DB (stage, tracking_history) when found — the fast path.
       const result = await syncShipSagarStage(shopify_order_id, vendor_name, awb);
@@ -28284,6 +28473,13 @@ app.get("/track/rr-shipment-status", async (req, res) => {
     const rr = await mdb.collection('return_requests').findOne({ request_id }, { projection: { _id: 0 } });
     const awb = rr?.[field]?.awb;
     if (!awb) return res.status(400).json({ error: 'No AWB registered for this shipment yet' });
+
+    // ShipMozo RR shipments are tracked independently — never pushed to ShipSagar.
+    if (rr[field]?.partner === 'shipmozo') {
+      const smRec = await mdb.collection('shipmozo_shipments').findOne({ request_id, direction }, { projection: { current_status: 1, order_status: 1, stage: 1, status_history: 1, _id: 0 } });
+      const desc = smRec?.current_status || smRec?.order_status || rr[field]?.tracking_status || '';
+      return res.json({ status: desc, awb, source: 'shipmozo', stage: smRec?.stage || null, history: smRec?.status_history || [], message: desc ? undefined : 'No scan updates yet from ShipMozo — check back soon.' });
+    }
 
     const ss = await shipsagarTrackShipment(awb);
     if (!ss) return res.json({ status: rr[field]?.tracking_status || '', awb, message: 'ShipSagar not configured' });
@@ -30370,14 +30566,16 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       // one or switch to auto-assign.
       if (courierId) {
         const picked = await shipmozoAssignCourierId(smHeaders, smOrderId, courierId);
-        if (picked.awb) return { awb: picked.awb, courier: picked.courier || 'shipmozo' };
+        if (picked.awb) return { awb: picked.awb, courier: picked.courier || 'shipmozo', smOrderId };
         throw new Error(`ShipMozo return order pushed (ID:${smOrderId}) but your picked courier was rejected: ${picked.error}`);
       }
 
       const assign = await safeJson(fetch('https://shipping-api.com/app/api/v1/auto-assign-order',{method:'POST',headers:smHeaders,body:JSON.stringify({order_id:smOrderId})}));
       const awbNum = assign.data?.awb_number || assign.data?.data?.awb_number || push.data?.awb_number;
-      const courierName = assign.data?.courier_company || assign.data?.data?.courier_company;
-      if (awbNum) return { awb: awbNum, courier: courierName || 'shipmozo' };
+      // auto-assign-order's own response never actually includes the courier
+      // name (confirmed live) — only a follow-up get-order-detail call does.
+      const courierName = awbNum ? await shipmozoFetchCourierName(smHeaders, smOrderId) : '';
+      if (awbNum) return { awb: awbNum, courier: courierName || 'shipmozo', smOrderId };
 
       // Same safety net the forward/vendor-order flow already has — ShipMozo's
       // panel-side Auto Assign rule can fail to match ("Courier rule not
@@ -30389,7 +30587,7 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
         paymentType: 'PREPAID', orderAmount: itemVal,
         weightGrams: Math.round(parseFloat(weight) * 1000), length, breadth, height,
       });
-      if (manual.awb) return { awb: manual.awb, courier: manual.courier || 'shipmozo' };
+      if (manual.awb) return { awb: manual.awb, courier: manual.courier || 'shipmozo', smOrderId };
       throw new Error(`ShipMozo return order pushed (ID:${smOrderId}) but AWB not yet assigned. Manual fallback: ${manual.error || 'failed'}.`);
     }
 
@@ -30421,21 +30619,23 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
 
     if (courierId) {
       const picked = await shipmozoAssignCourierId(smHeaders, smOrderId, courierId);
-      if (picked.awb) return { awb: picked.awb, courier: picked.courier || 'shipmozo' };
+      if (picked.awb) return { awb: picked.awb, courier: picked.courier || 'shipmozo', smOrderId };
       throw new Error(`ShipMozo order pushed (ID:${smOrderId}) but your picked courier was rejected: ${picked.error}`);
     }
 
     const assign = await safeJson(fetch('https://shipping-api.com/app/api/v1/auto-assign-order',{method:'POST',headers:smHeaders,body:JSON.stringify({order_id:smOrderId})}));
     const awbNum = assign.data?.awb_number || assign.data?.data?.awb_number || push.data?.awb_number;
-    const courierName = assign.data?.courier_company || assign.data?.data?.courier_company;
-    if (awbNum) return { awb: awbNum, courier: courierName || 'shipmozo' };
+    // auto-assign-order's own response never actually includes the courier
+    // name (confirmed live) — only a follow-up get-order-detail call does.
+    const courierName = awbNum ? await shipmozoFetchCourierName(smHeaders, smOrderId) : '';
+    if (awbNum) return { awb: awbNum, courier: courierName || 'shipmozo', smOrderId };
 
     const manual = await shipmozoManualAssign(smHeaders, smOrderId, {
       pickupPincode: await shipmozoResolvePincode(smHeaders, creds), deliveryPincode: delivery.zip,
       paymentType: 'PREPAID', orderAmount: itemVal,
       weightGrams: Math.round(parseFloat(weight) * 1000), length, breadth, height,
     });
-    if (manual.awb) return { awb: manual.awb, courier: manual.courier || 'shipmozo' };
+    if (manual.awb) return { awb: manual.awb, courier: manual.courier || 'shipmozo', smOrderId };
     throw new Error(`ShipMozo order pushed (ID:${smOrderId}) but AWB not yet assigned. Manual fallback: ${manual.error || 'failed'}.`);
   }
   throw new Error('Unknown partner: ' + partner);
@@ -30648,6 +30848,10 @@ app.post("/admin/return-requests/:id/create-shipment", adminAuth, async (req, re
       { request_id: req.params.id },
       { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'admin', destination, created_at: new Date().toISOString() }, updated_at: new Date().toISOString() } }
     );
+    // ShipMozo RR shipments are tracked independently (see shipmozoRegisterTracking) — never pushed to ShipSagar.
+    if (partner === 'shipmozo') {
+      shipmozoRegisterTracking({ request_id: rr.request_id, direction, vendor_name: rr.vendor_name, awb: result.awb, smOrderId: result.smOrderId, courier: result.courier, credsSource: destination === 'vendor' ? 'vendor' : 'global' }).catch(() => {});
+    }
     sendRRShipmentEmail(rr, direction, result.awb, result.courier);
     if (direction === 'reverse') {
       sendRRWANotif(rr, 'pickup_scheduled', { awb: result.awb, courier: result.courier }).catch(() => {});
@@ -30767,6 +30971,10 @@ app.post("/vendor/return-requests/:id/create-shipment", vendorAuth, async (req, 
       { request_id: req.params.id },
       { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'vendor', created_at: new Date().toISOString() }, updated_at: new Date().toISOString() } }
     );
+    // ShipMozo RR shipments are tracked independently (see shipmozoRegisterTracking) — never pushed to ShipSagar.
+    if (partner === 'shipmozo') {
+      shipmozoRegisterTracking({ request_id: rr.request_id, direction, vendor_name: req.vendor, awb: result.awb, smOrderId: result.smOrderId, courier: result.courier, credsSource: 'vendor' }).catch(() => {});
+    }
     sendRRShipmentEmail(rr, direction, result.awb, result.courier);
     if (direction === 'reverse') {
       sendRRWANotif(rr, 'pickup_scheduled', { awb: result.awb, courier: result.courier }).catch(() => {});
