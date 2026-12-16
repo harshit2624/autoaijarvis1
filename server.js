@@ -14656,14 +14656,17 @@ async function createShipmentForVendor(vendorName, shopifyId, body) {
         }
 
         if (line_items_by_fulfillment_order.length) {
-          // Shopify's own courier field shows the REAL courier (e.g.
-          // "Delhivery Air 2Kg") for ShipMozo bookings, not the wrapping
-          // "ShipMozo (...)" label — so Shopify/ShipSagar-style tooling
-          // reads the right carrier. The tracking LINK still always points
-          // at ShipMozo's own panel (see trackUrl below), by design — admin
-          // wants one consistent tracking page regardless of which courier
-          // ShipMozo actually dispatched through.
-          const courierName = partner === 'shiprocket' ? (result.courierName ? `Shiprocket (${result.courierName})` : 'Shiprocket') : partner === 'shipmozo' ? (result.courierName || 'ShipMozo') : 'Delhivery';
+          // Shopify's own courier field shows the REAL courier for ShipMozo
+          // bookings, not the wrapping "ShipMozo (...)" label — but Shopify
+          // only recognizes a bare carrier name ("Delhivery"), not ShipMozo's
+          // verbose "Delhivery Air 2Kg"/"Delhivery 1Kg" label (confirmed live
+          // on order #4833 — not on Shopify's own carrier list, so its
+          // tracking UI fell back to generic/unbranded). shopifyCarrierName()
+          // strips that down to what Shopify recognizes; the full verbose
+          // name still gets stored everywhere else (order_vendor_stage,
+          // shipmozo_shipments). The tracking LINK still always points at
+          // ShipMozo's own panel (see trackUrl below), by design.
+          const courierName = partner === 'shiprocket' ? (result.courierName ? `Shiprocket (${result.courierName})` : 'Shiprocket') : partner === 'shipmozo' ? shopifyCarrierName(result.courierName) || 'ShipMozo' : 'Delhivery';
           const trackUrl = partner === 'delhivery'
             ? `https://www.delhivery.com/track/package/${result.awb}`
             : partner === 'shipmozo'
@@ -15298,9 +15301,12 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
     let fulfillmentId = null;
     if (line_items_by_fulfillment_order.length) {
       // Real courier on Shopify's own field for ShipMozo bookings (not the
-      // "ShipMozo (...)" wrapper) — the tracking LINK still always points at
-      // ShipMozo's own panel (trackUrl below), by design.
-      const courierName = partner === 'shiprocket' ? (result.courierName ? `Shiprocket (${result.courierName})` : 'Shiprocket') : partner === 'shipmozo' ? (result.courierName || 'ShipMozo') : 'Delhivery';
+      // "ShipMozo (...)" wrapper), but trimmed to the bare name Shopify's
+      // carrier list actually recognizes ("Delhivery", not "Delhivery
+      // 1Kg") — confirmed live on order #4833 that the verbose ShipMozo
+      // label isn't on Shopify's list. The tracking LINK still always
+      // points at ShipMozo's own panel (trackUrl below), by design.
+      const courierName = partner === 'shiprocket' ? (result.courierName ? `Shiprocket (${result.courierName})` : 'Shiprocket') : partner === 'shipmozo' ? shopifyCarrierName(result.courierName) || 'ShipMozo' : 'Delhivery';
       const trackUrl = partner === 'delhivery'
         ? `https://www.delhivery.com/track/package/${result.awb}`
         : partner === 'shipmozo'
@@ -23211,6 +23217,34 @@ function shipsagarIsFailedAttempt(desc) {
     || s.includes('address incomplete') || s.includes('address incorrect') || s.includes('incorrect address')
     || s.includes('charges pending') || s.includes('cancelled by consignee') || s.includes('prohibited area')
     || s.includes('entry restricted') || s.includes('premises closed') || s.includes('office closed') || s.includes('held at location') || s.includes('shipment held');
+}
+
+// Shopify's own tracking UI (and the "Shop" app's carrier branding/tracking
+// page) only recognizes a short, fixed list of carrier names — a verbose
+// ShipMozo label like "Delhivery 1Kg"/"Delhivery Air 2Kg" isn't on that
+// list, so Shopify falls back to generic/unbranded tracking instead of
+// showing the real carrier. Confirmed live on order #4833. This strips the
+// ShipMozo weight/mode suffix down to the bare name Shopify actually
+// recognizes, for the fulfillment's tracking_info.company field ONLY — the
+// full verbose courier name is deliberately left untouched everywhere else
+// (order_vendor_stage.courier, shipmozo_shipments.courier, RR shipment
+// records, admin/vendor UI) since knowing the exact weight-tier service
+// booked is useful detail there, just not something Shopify's carrier list
+// understands.
+function shopifyCarrierName(courier) {
+  const c = (courier || '').toLowerCase();
+  if (c.includes('delhivery'))                          return 'Delhivery';
+  if (c.includes('xpressbees'))                         return 'XpressBees';
+  if (c.includes('bluedart') || c.includes('blue dart')) return 'BlueDart';
+  if (c.includes('dtdc'))                               return 'DTDC';
+  if (c.includes('ecom'))                               return 'Ecom Express';
+  if (c.includes('shadowfax'))                          return 'Shadowfax';
+  if (c.includes('ekart'))                              return 'Ekart';
+  if (c.includes('amazon'))                             return 'Amazon Logistics';
+  if (c.includes('fedex'))                              return 'FedEx';
+  if (c.includes('dhl'))                                return 'DHL';
+  if (c.includes('india post') || c.includes('indiapost')) return 'India Post';
+  return courier || '';
 }
 
 // Map our internal courier names to ShipSagar courier codes
