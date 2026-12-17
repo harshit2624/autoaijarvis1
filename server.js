@@ -3687,6 +3687,50 @@ app.post("/webhooks/fulfillments", (req, res) => {
       // stage writes — that race is what silently flipped a real delivered
       // order back to rto on a stale/out-of-order webhook (order #3808,
       // SICOS, 2026-12-04).
+      //
+      // payload.status === 'cancelled' is a different thing entirely — a
+      // fulfillment getting cancelled (vendor cancels on the courier's own
+      // panel, which some partners push back to Shopify, or an admin
+      // cancels it directly in Shopify admin) is never something ShipSagar's
+      // tracking cron would ever report, so handling it here can't race that
+      // cron. Confirmed live: order #4531 had its ShipMozo fulfillment
+      // cancelled, but order_vendor_stage stayed stuck on 'ready' forever
+      // because only the vendor-panel's own DELETE /fulfillment endpoint
+      // reset the stage — any cancellation through another channel never
+      // rolled it back, so the order silently vanished from every "needs
+      // shipping" view while actually having no live shipment at all.
+      if (payload.status === 'cancelled') {
+        for (const vendorName of vendors) {
+          const existing = await mdb.collection('order_vendor_stage').findOne(
+            { shopify_id: shopifyId, vendor_name: vendorName },
+            { projection: { awb: 1, stage: 1, _id: 0 } }
+          );
+          // Only roll back if this stage is still sitting on the cancelled
+          // AWB's own 'ready' state — never touch an order that's already
+          // moved past it (e.g. a NEW shipment was already created and is
+          // in transit) or is in a terminal stage.
+          if (existing?.stage === 'ready' && (!awb || existing.awb === awb)) {
+            await OVS.upsert(shopifyId, vendorName, { awb: '', courier: '', stage: 'confirmed', stage_started_at: Date.now() });
+            auditLog("webhook", "fulfillment_cancelled_stage_reset", shopifyId, { vendorName, awb });
+            logStageEvent({ shopifyId, orderName: order.name || '', vendor: vendorName, fromStage: 'ready', toStage: 'confirmed', awb: '', courier: '', actor: 'webhook', actorId: 'fulfillments/update', source: 'webhook_fulfillment_cancelled' });
+          }
+        }
+        // deriveVendorStage (used everywhere the panel shows "Stage") takes
+        // the MAX of order_vendor_stage AND a separate order_meta.stage
+        // field — resetting only order_vendor_stage above left order_meta
+        // still parked on 'ready', which then won the max and kept showing
+        // READY regardless (confirmed live on #4531). Only safe to also
+        // reset the order-level field on a single-vendor order — on a
+        // multi-vendor order a different vendor could legitimately still be
+        // beyond 'ready', and this field is order-wide, not per-vendor.
+        const ordVendors = [...new Set((order.line_items || []).map(li => li.vendor).filter(Boolean))];
+        if (ordVendors.length === 1) {
+          const meta = await mdb.collection('order_meta').findOne({ shopify_id: shopifyId }, { projection: { stage: 1 } });
+          if (meta?.stage === 'ready') await OM.upsert(shopifyId, { stage: 'confirmed' });
+        }
+        fetchAllOrdersCache.clear();
+        console.log(`🚫 fulfillments/update (cancelled): order ${shopifyId}, vendors: ${vendors.join(', ')}, AWB: ${awb}`);
+      }
 
     } catch (err) {
       console.error(`❌ webhook fulfillments handler (${topic}):`, err.message);
@@ -8905,6 +8949,20 @@ app.delete("/vendor/orders/:shopifyId/fulfillment/:fulfillmentId", vendorAuth, a
 
     // Clear AWB/stage in our DB so vendor can re-submit
     await OVS.upsert(shopifyId, req.vendor, { awb: '', courier: '', stage: 'confirmed', stage_started_at: Date.now() });
+
+    // deriveVendorStage also takes order_meta.stage into account (max of it
+    // and order_vendor_stage) — on a single-vendor order that field is still
+    // 'ready' until reset here too, which otherwise keeps winning the max
+    // and shows READY despite the OVS reset just above (confirmed live on
+    // order #4531 via the fulfillments/update webhook hitting this exact
+    // gap). Only safe to touch on a single-vendor order — it's order-wide,
+    // not per-vendor, so a multi-vendor order's other vendor could
+    // legitimately still be beyond 'ready'.
+    const ordVendors = [...new Set((order.line_items || []).map(li => li.vendor).filter(Boolean))];
+    if (ordVendors.length === 1) {
+      const meta = await mdb.collection('order_meta').findOne({ shopify_id: shopifyId }, { projection: { stage: 1 } });
+      if (meta?.stage === 'ready') await OM.upsert(shopifyId, { stage: 'confirmed' });
+    }
 
     // /vendor/orders (and admin/orders) read Shopify orders through
     // fetchAllOrders()'s 45s in-memory cache — without busting it here, the
