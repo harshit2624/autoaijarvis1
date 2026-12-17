@@ -15992,7 +15992,15 @@ app.get("/admin/products/:productId/variants", requirePermission('orders'), asyn
         sku: v.sku || '',
         price: v.price,
         image: variantImageMap[v.image_id] || productImage,
-        available: (v.inventory_policy === 'continue') || (v.inventory_quantity > 0),
+        // inventory_management !== 'shopify' means Shopify isn't tracking
+        // stock on this variant at all — inventory_policy/inventory_quantity
+        // are stale/meaningless then (confirmed live: BLACK BASIC ZIPPER -
+        // COLD 001 shows DENY + negative quantity here, but the live
+        // storefront .js shows inventory_management:null and available:true,
+        // same as every other untracked variant). Missing this check made
+        // the admin size-change picker wrongly show "Sold out" on products
+        // that are genuinely purchasable site-wide.
+        available: (v.inventory_management !== 'shopify') || (v.inventory_policy === 'continue') || (v.inventory_quantity > 0),
       })),
     });
   } catch (e) { res.status(500).json({ error: e.message }); }
