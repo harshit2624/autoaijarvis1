@@ -6212,6 +6212,26 @@
       setCoverageLoading(false);
     };
 
+    const [csvDownloading, setCsvDownloading] = useState(false);
+    const downloadCsv = async () => {
+      if (!selected.size) { setMsg({type:'error', text:'Select at least one order first.'}); return; }
+      setCsvDownloading(true); setMsg(null);
+      try {
+        const r = await fetch(`${API}/vendor/orders/bulk-ship-csv`, {
+          method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
+          body: JSON.stringify({ shopify_ids: [...selected] }),
+        });
+        if (!r.ok) { const d = await r.json().catch(()=>({})); throw new Error(d.error || 'Download failed'); }
+        const blob = await r.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = `bulk-ship-${Date.now()}.csv`;
+        document.body.appendChild(a); a.click(); a.remove();
+        URL.revokeObjectURL(url);
+      } catch(e) { setMsg({type:'error', text:e.message}); }
+      setCsvDownloading(false);
+    };
+
     const coverageStats = React.useMemo(() => {
       if (!orderOptions) return [];
       const byName = new Map(); // courier_name -> { count, orderIds:[], totalRate, partners:Set }
@@ -6587,9 +6607,14 @@
                   </div>
                 </div>
 
-                <button className="btn btn-sm" disabled={!selected.size || coverageLoading} onClick={checkCoverage}>
-                  {coverageLoading ? `Checking ${selected.size} orders…` : `Check Availability (${selected.size} selected)`}
-                </button>
+                <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+                  <button className="btn btn-sm" disabled={!selected.size || coverageLoading} onClick={checkCoverage}>
+                    {coverageLoading ? `Checking ${selected.size} orders…` : `Check Availability (${selected.size} selected)`}
+                  </button>
+                  <button className="btn btn-sm btn-green" disabled={!selected.size || csvDownloading} onClick={downloadCsv}>
+                    {csvDownloading ? 'Preparing…' : `⬇ Download CSV (${selected.size})`}
+                  </button>
+                </div>
 
                 {orderOptions && (
                   <div style={{marginTop:16}}>
