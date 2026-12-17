@@ -25015,6 +25015,101 @@ async function vendorInventoryResyncCronGuarded() {
 setTimeout(vendorInventoryResyncCronGuarded, 120000);
 setInterval(vendorInventoryResyncCronGuarded, 15 * 60 * 1000);
 
+// ── ShipMozo pending-registration poller ────────────────────────────────────
+// Pilot (ODD GRAB only, 2026-12-17): an order gets pushed to ShipMozo as a
+// plain NEW_ORDER (no auto-assign, no courier picked by us) with a reference
+// id that bakes in payment type + express/super-express — e.g.
+// "CROSCROW-4361-COD", "CROSCROW-4868-PARTIAL-EXPRESS" — since ShipMozo's
+// API has no actual tag field (confirmed live: push-order silently drops a
+// tag/order_tag/tags param, get-order-detail never returns one; the
+// reference id is the only vendor-visible label). The vendor then just picks
+// a courier themselves on their own ShipMozo panel. This cron is the other
+// half: it polls every pending registration's get-order-detail and the
+// moment shipping_details carries a real awb_number, pulls the AWB+courier
+// back into order_vendor_stage/Shopify/ShipSagar automatically — same
+// finalize steps createShipmentForVendor runs after its own auto-assign,
+// just triggered by the vendor's manual pick instead.
+async function finalizeShipmozoVendorAssignedShipment(pending, smHeaders) {
+  const sid = pending.shopify_id;
+  const vendorName = pending.vendor_name;
+  const od = await smSafeJson(fetch(`https://shipping-api.com/app/api/v1/get-order-detail/${pending.sm_order_id}`, { headers: smHeaders }));
+  const rec = shipmozoOrderDetailRecord(od.data);
+  const sd = Array.isArray(rec?.shipping_details) ? (rec.shipping_details[0] || {}) : (rec?.shipping_details || {});
+  const awb = sd.awb_number;
+  if (!awb) return false; // vendor hasn't picked a courier yet
+
+  const courier = sd.courier_company || 'ShipMozo';
+  const ccToken = await getAccessToken();
+  const oRes = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/orders/${sid}.json`, { headers: { 'X-Shopify-Access-Token': ccToken } });
+  const shopifyOrder = (await oRes.json()).order;
+  if (!shopifyOrder) return false;
+
+  await OVS.upsert(sid, vendorName, { awb, courier, stage: 'ready', updated_at: new Date().toISOString() });
+  shipsagarPushShipment({ awb, courierCode: courier, orderNo: shopifyOrder.name || sid, customerName: ((shopifyOrder.shipping_address?.first_name||'') + ' ' + (shopifyOrder.shipping_address?.last_name||'')).trim(), email: shopifyOrder.email || '', mobileNo: (shopifyOrder.shipping_address?.phone||'').replace(/\D/g,'').slice(-10) }).catch(() => {});
+  shipmozoRegisterTracking({ shopify_id: sid, vendor_name: vendorName, awb, smOrderId: pending.sm_order_id, courier, credsSource: 'vendor' }).catch(() => {});
+
+  // Fulfill on Shopify for this vendor's items so the order moves out of
+  // "pending" on the storefront/track page, same as the normal create-
+  // shipment flow.
+  try {
+    const foRes = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/orders/${sid}/fulfillment_orders.json`, { headers: { 'X-Shopify-Access-Token': ccToken } });
+    const openFOs = ((await foRes.json()).fulfillment_orders || []).filter(fo => ['open', 'in_progress'].includes(fo.status));
+    const vendorLineItemIds = new Set((shopifyOrder.line_items || []).filter(li => (li.vendor || '').toLowerCase() === vendorName.toLowerCase()).map(li => String(li.id)));
+    const line_items_by_fulfillment_order = [];
+    for (const fo of openFOs) {
+      const matching = (fo.line_items || [])
+        .filter(foli => vendorLineItemIds.has(String(foli.line_item_id)) && foli.fulfillable_quantity > 0)
+        .map(foli => ({ id: foli.id, quantity: foli.fulfillable_quantity }));
+      if (matching.length) line_items_by_fulfillment_order.push({ fulfillment_order_id: fo.id, fulfillment_order_line_items: matching });
+    }
+    if (line_items_by_fulfillment_order.length) {
+      const trackUrl = `https://panel.shipmozo.com/track-order?awb=${awb}`;
+      await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/fulfillments.json`, {
+        method: 'POST',
+        headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fulfillment: { line_items_by_fulfillment_order, tracking_info: { number: awb, url: trackUrl, company: shopifyCarrierName(courier) || 'ShipMozo' }, notify_customer: false } }),
+      });
+    }
+  } catch (e) { console.error('finalizeShipmozoVendorAssignedShipment fulfillment failed:', e.message); }
+
+  await mdb.collection('shipmozo_pending_registration').updateOne(
+    { _id: pending._id },
+    { $set: { status: 'completed', awb, courier, completed_at: Date.now() } }
+  );
+  waAdminAlert(`✅ *${vendorName}* picked a courier on ShipMozo's own panel for order ${shopifyOrder.name} — AWB *${awb}* (${courier}) pulled into our panel automatically. Tag: ${pending.order_id_label}`, 'shipmozo_pending_registration').catch(() => {});
+  return true;
+}
+
+async function shipmozoPendingRegistrationCron() {
+  try {
+    const pending = await mdb.collection('shipmozo_pending_registration').find({ status: 'awaiting_courier' }).toArray();
+    if (!pending.length) return;
+    const byVendor = {};
+    for (const p of pending) (byVendor[p.vendor_name] = byVendor[p.vendor_name] || []).push(p);
+
+    for (const [vendorName, rows] of Object.entries(byVendor)) {
+      const row = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: vendorName, partner: 'shipmozo', active: 1 });
+      if (!row) continue;
+      const creds = JSON.parse(row.credentials);
+      const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
+      for (const p of rows) {
+        try { await finalizeShipmozoVendorAssignedShipment(p, smHeaders); }
+        catch (e) { console.error('shipmozoPendingRegistrationCron item failed:', p.shopify_id, e.message); }
+      }
+    }
+  } catch (e) { console.error('❌ shipmozoPendingRegistrationCron:', e.message); }
+}
+
+let _shipmozoPendingRegRunning = false;
+async function shipmozoPendingRegistrationCronGuarded() {
+  if (_shipmozoPendingRegRunning) return;
+  _shipmozoPendingRegRunning = true;
+  try { await shipmozoPendingRegistrationCron(); } catch (e) { console.error('❌ shipmozoPendingRegistrationCron:', e.message); }
+  finally { _shipmozoPendingRegRunning = false; }
+}
+setTimeout(shipmozoPendingRegistrationCronGuarded, 45000);
+setInterval(shipmozoPendingRegistrationCronGuarded, 5 * 60 * 1000);
+
 // ══════════════════════════════════════════════════════════════════════════
 //  BRAND SALES RANK — recomputed every 7 days, written to a Shop metafield
 //  so the theme's brand list can sort by real sales with zero runtime cost
