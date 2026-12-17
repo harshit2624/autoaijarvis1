@@ -25264,7 +25264,7 @@ async function shipmozoAutoRegisterOrder(vendorName, shopifyId, creds, ccToken) 
     // Express/Super Express order gets flagged there instead of buried in
     // the reference id.
     product_detail: items.map((li, i) => ({
-      name: (i === 0 && (isExpress || isSuperExpress) ? `🚀 ${isSuperExpress ? 'SUPER EXPRESS' : 'EXPRESS'} — ` : '') + shipmentItemDesc(li),
+      name: (i === 0 && (isExpress || isSuperExpress) ? `${isSuperExpress ? '🚀🚀' : '🚀'} ` : '') + shipmentItemDesc(li),
       sku_number: String(li.sku || li.variant_id || li.title || '').slice(0, 20),
       quantity: li.quantity || 1,
       unit_price: parseFloat(li.price || 0) || 1,
