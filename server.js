@@ -24881,6 +24881,135 @@ setInterval(shipsagarTrackingCronGuarded, 30 * 60 * 1000);
 setTimeout(shipmozoTrackingCronGuarded, 90000);
 setInterval(shipmozoTrackingCronGuarded, 30 * 60 * 1000);
 
+// ── Vendor inventory re-sync cron ───────────────────────────────────────────
+// The webhook-driven sync (POST /vendor/shopify/webhook/products-update)
+// only re-checks a mapping's tracking state when the vendor edits the
+// PRODUCT itself (title/price/variant structure) — a pure stock-level
+// change, or a vendor switching inventory tracking on/off, fires no such
+// webhook. That let `vendor_tracks_inventory` go stale indefinitely: once
+// true, our side gets forced to inventory_policy 'continue' (always
+// sellable) regardless of the vendor's real, now-tracked, possibly-zero
+// stock — confirmed live across 661 variants / 22 vendors in one sweep
+// (2026-12-17), 95 of them actually at 0 stock. This cron re-derives the
+// real state straight from each vendor's own store on a fixed interval
+// instead of waiting on a webhook that may never fire, so a vendor going
+// out of stock is caught here even with zero webhook activity.
+async function vendorInventoryResyncCron() {
+  const runLog = { ran_at: new Date().toISOString(), checked: 0, corrected: 0, oos_caught: 0, errors: [] };
+  try {
+    const connections = await mdb.collection('vendor_shopify_connections').find({ vendor_name: { $ne: null } }).toArray();
+    const connByVendor = Object.fromEntries(connections.map(c => [c.vendor_name.toLowerCase(), c]));
+
+    const allMappings = await mdb.collection('vendor_product_mappings').find({ sync_inventory: 1 }).toArray();
+    const byVendor = {};
+    for (const m of allMappings) {
+      const key = (m.vendor_name || '').toLowerCase();
+      (byVendor[key] = byVendor[key] || []).push(m);
+    }
+
+    const ccToken = await getAccessToken();
+    const locData = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/locations.json`, { headers: { 'X-Shopify-Access-Token': ccToken } }).then(r => r.json());
+    const ccLocationId = locData.locations?.[0]?.id;
+    if (!ccLocationId) { runLog.errors.push({ error: 'no CC location found' }); await mdb.collection('vendor_inventory_resync_log').insertOne(runLog); return; }
+
+    const oosHits = [];
+
+    for (const [vkey, mappings] of Object.entries(byVendor)) {
+      const conn = connByVendor[vkey];
+      if (!conn) continue;
+      let token;
+      try { token = await getValidVendorToken(conn); }
+      catch (e) { runLog.errors.push({ vendor: vkey, error: 'token refresh failed: ' + e.message }); continue; }
+
+      const idMap = Object.fromEntries(mappings.map(m => [`gid://shopify/ProductVariant/${m.vendor_variant_id}`, m]));
+      const gids = Object.keys(idMap);
+      for (let i = 0; i < gids.length; i += 200) {
+        const batch = gids.slice(i, i + 200);
+        let data;
+        try {
+          const query = `{ nodes(ids: ${JSON.stringify(batch)}) { ... on ProductVariant { id inventoryPolicy inventoryQuantity inventoryItem { tracked } } } }`;
+          const res = await fetch(`https://${conn.shop_domain}/admin/api/2025-01/graphql.json`, {
+            method: 'POST',
+            headers: { 'X-Shopify-Access-Token': token, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query }),
+          });
+          data = await res.json();
+          if (data.errors) throw new Error(JSON.stringify(data.errors));
+        } catch (e) {
+          runLog.errors.push({ vendor: vkey, error: 'graphql failed: ' + e.message });
+          continue;
+        }
+
+        for (const node of (data.data?.nodes || [])) {
+          if (!node) continue;
+          const m = idMap[node.id];
+          if (!m) continue;
+          runLog.checked++;
+          const liveTracked = !!node.inventoryItem?.tracked;
+          const liveQty = Math.max(0, parseInt(node.inventoryQuantity ?? 0));
+          const storedTracked = !!m.vendor_tracks_inventory;
+          // Even with no tracking-flag flip, a tracked vendor's quantity can
+          // simply have moved since the last webhook — always push the
+          // current quantity, not just on a tracked/untracked transition.
+          const qtyDrifted = liveTracked && (m._last_known_qty !== liveQty);
+          if (liveTracked === storedTracked && !qtyDrifted) continue;
+
+          try {
+            const targetPolicy = liveTracked ? 'deny' : 'continue';
+            await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/variants/${m.croscrow_variant_id}.json`, {
+              method: 'PUT',
+              headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ variant: { id: m.croscrow_variant_id, inventory_policy: targetPolicy } }),
+            });
+            if (liveTracked) {
+              const ccVarData = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/variants/${m.croscrow_variant_id}.json?fields=inventory_item_id`, { headers: { 'X-Shopify-Access-Token': ccToken } }).then(r => r.json());
+              const invItemId = ccVarData.variant?.inventory_item_id;
+              if (invItemId) {
+                await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/inventory_levels/set.json`, {
+                  method: 'POST',
+                  headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ location_id: ccLocationId, inventory_item_id: invItemId, available: liveQty }),
+                });
+              }
+            }
+            await mdb.collection('vendor_product_mappings').updateOne(
+              { _id: m._id },
+              { $set: { vendor_tracks_inventory: liveTracked, _last_known_qty: liveTracked ? liveQty : null, last_synced_at: Date.now() } }
+            );
+            runLog.corrected++;
+            if (liveTracked && liveQty <= 0) {
+              runLog.oos_caught++;
+              oosHits.push(`${m.vendor_name} — ${m.croscrow_product_title || ''} (${m.croscrow_variant_title || ''})`);
+            }
+          } catch (e) {
+            runLog.errors.push({ vendor: m.vendor_name, variant: m.croscrow_variant_id, error: e.message });
+          }
+        }
+      }
+    }
+
+    if (oosHits.length) {
+      waAdminAlert(`📉 *Inventory resync* caught ${oosHits.length} variant(s) actually out of stock on the vendor's side (now blocked on ours):\n${oosHits.slice(0, 20).join('\n')}${oosHits.length > 20 ? `\n…+${oosHits.length - 20} more` : ''}`, 'inventory_resync').catch(() => {});
+    }
+    await mdb.collection('vendor_inventory_resync_log').insertOne(runLog);
+    console.log(`🔄 vendorInventoryResyncCron: checked ${runLog.checked}, corrected ${runLog.corrected}, oos_caught ${runLog.oos_caught}, errors ${runLog.errors.length}`);
+  } catch (e) {
+    runLog.errors.push({ error: e.message });
+    await mdb.collection('vendor_inventory_resync_log').insertOne(runLog).catch(() => {});
+    console.error('❌ vendorInventoryResyncCron:', e.message);
+  }
+}
+
+let _vendorInventoryResyncRunning = false;
+async function vendorInventoryResyncCronGuarded() {
+  if (_vendorInventoryResyncRunning) return;
+  _vendorInventoryResyncRunning = true;
+  try { await vendorInventoryResyncCron(); } catch (e) { console.error('❌ vendorInventoryResyncCron:', e.message); }
+  finally { _vendorInventoryResyncRunning = false; }
+}
+setTimeout(vendorInventoryResyncCronGuarded, 120000);
+setInterval(vendorInventoryResyncCronGuarded, 15 * 60 * 1000);
+
 // ══════════════════════════════════════════════════════════════════════════
 //  BRAND SALES RANK — recomputed every 7 days, written to a Shop metafield
 //  so the theme's brand list can sort by real sales with zero runtime cost
