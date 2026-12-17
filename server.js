@@ -14149,6 +14149,25 @@ app.put("/vendor/shipping/partners/:partner/auto-register", vendorAuth, async (r
   res.json({ success: true, auto_register: enabled });
 });
 
+// POST /admin/shipmozo/auto-register — manually register one order on
+// ShipMozo right now, instead of waiting for shipmozoAutoRegisterCron's next
+// 5-min tick. Calls the exact same shipmozoAutoRegisterOrder function the
+// cron uses, so a manual trigger and the automatic one behave identically.
+app.post("/admin/shipmozo/auto-register", adminAuth, async (req, res) => {
+  try {
+    const { vendor_name, shopify_id } = req.body || {};
+    if (!vendor_name || !shopify_id) return res.status(400).json({ error: 'vendor_name and shopify_id required' });
+    const row = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name, partner: 'shipmozo', active: 1 });
+    if (!row) return res.status(400).json({ error: `${vendor_name} has no active ShipMozo connection.` });
+    const creds = JSON.parse(row.credentials);
+    const ccToken = await getAccessToken();
+    const result = await shipmozoAutoRegisterOrder(vendor_name, shopify_id, creds, ccToken);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // POST /vendor/shipping/partners — save/update credentials
 app.post("/vendor/shipping/partners", vendorAuth, async (req, res) => {
   const { partner, credentials } = req.body || {};
