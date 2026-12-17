@@ -15991,7 +15991,12 @@ app.post("/admin/orders/:id/item-edits/change-variant", requirePermission('order
       {
         $addToSet: { removed_line_item_ids: String(old_line_item_id) },
         $push: { added_items: newItem, edit_log: { type: 'change_variant', vendor, item: oldLabel, newItem: newLabel, at: now } },
-        $setOnInsert: { shopify_id: id, removed_line_item_ids: [] },
+        // $addToSet above already creates removed_line_item_ids as a fresh
+        // array on insert — a $setOnInsert on that same path here is what
+        // Mongo rejects with "would create a conflict at
+        // 'removed_line_item_ids'" (both operators touching the same field
+        // in one update), which made every size-change fail outright.
+        $setOnInsert: { shopify_id: id },
         $set: { updated_at: now },
       },
       { upsert: true }
