@@ -14127,8 +14127,26 @@ app.get("/vendor/settlements/:id", vendorAuth, async (req, res) => {
 
 // GET /vendor/shipping/partners
 app.get("/vendor/shipping/partners", vendorAuth, async (req, res) => {
-  const rows = await mdb.collection('vendor_shipping_partners').find({ vendor_name: req.vendor }, { projection: { partner: 1, active: 1, connected_at: 1, _id: 0 } }).toArray();
+  const rows = await mdb.collection('vendor_shipping_partners').find({ vendor_name: req.vendor }, { projection: { partner: 1, active: 1, connected_at: 1, auto_register: 1, _id: 0 } }).toArray();
   res.json({ partners: rows });
+});
+
+// PUT /vendor/shipping/partners/:partner/auto-register — vendor opts in/out of
+// having new orders pushed to this partner automatically the moment they're
+// confirmed (ShipMozo pilot only — see shipmozoAutoRegisterCron). The vendor
+// then just picks a courier on the partner's own panel; shipmozoPendingRegistrationCron
+// pulls the AWB back into our panel automatically once they do.
+app.put("/vendor/shipping/partners/:partner/auto-register", vendorAuth, async (req, res) => {
+  const { partner } = req.params;
+  if (partner !== 'shipmozo') return res.status(400).json({ error: 'Auto-register is only available for ShipMozo right now.' });
+  const row = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: req.vendor, partner, active: 1 });
+  if (!row) return res.status(400).json({ error: 'Connect ShipMozo first.' });
+  const enabled = !!(req.body || {}).enabled;
+  await mdb.collection('vendor_shipping_partners').updateOne(
+    { vendor_name: req.vendor, partner },
+    { $set: { auto_register: enabled ? 1 : 0 } }
+  );
+  res.json({ success: true, auto_register: enabled });
 });
 
 // POST /vendor/shipping/partners — save/update credentials
@@ -25171,6 +25189,129 @@ async function shipmozoPendingRegistrationCronGuarded() {
 }
 setTimeout(shipmozoPendingRegistrationCronGuarded, 45000);
 setInterval(shipmozoPendingRegistrationCronGuarded, 5 * 60 * 1000);
+
+// ── ShipMozo auto-register-on-confirm cron ──────────────────────────────────
+// Opt-in per vendor (vendor_shipping_partners.auto_register, toggled from
+// Shipping Settings) — the moment one of their orders reaches 'confirmed' or
+// 'partial', push it to ShipMozo as a plain NEW_ORDER (no auto-assign), same
+// as the ODD GRAB pilot: payment type + express/super-express baked into the
+// reference id since ShipMozo's API has no real tag field. The vendor then
+// just picks a courier on their own ShipMozo panel; shipmozoPendingRegistrationCron
+// (above) pulls the AWB+courier back automatically once they do.
+async function shipmozoAutoRegisterOrder(vendorName, shopifyId, creds, ccToken) {
+  const oRes = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/orders/${shopifyId}.json`, { headers: { 'X-Shopify-Access-Token': ccToken } });
+  const o = (await oRes.json()).order;
+  if (!o) throw new Error('Order not found on Shopify');
+  const addr = o.shipping_address || o.billing_address;
+  const vName = vendorName.toLowerCase();
+  const items = (o.line_items || []).filter(li => (li.vendor || '').toLowerCase() === vName && li.fulfillment_status !== 'fulfilled');
+  if (!items.length) throw new Error('No unfulfilled items for this vendor');
+
+  const meta = await mdb.collection('order_meta').findOne({ shopify_id: String(shopifyId) }, { projection: { advance_paid: 1 } });
+  const advancePaid = parseFloat(meta?.advance_paid || 0);
+  const cod = o.financial_status !== 'paid';
+  const subtotal = items.reduce((s, li) => {
+    const disc = (li.discount_allocations || []).reduce((a, d) => a + parseFloat(d.amount || 0), 0);
+    return s + Math.max(0, parseFloat(li.price || 0) * li.quantity - disc);
+  }, 0);
+  const totalShipping = (o.shipping_lines || []).reduce((s, l) => s + parseFloat(l.price || 0), 0);
+  const codAmt = cod ? Math.max(0, parseFloat((subtotal + totalShipping - advancePaid).toFixed(2))) : 0;
+
+  const payType = o.financial_status === 'paid' ? 'prepaid' : (advancePaid > 0 ? 'partial' : 'cod');
+  const shipLineTitles = (o.shipping_lines || []).map(l => l.title).join(' ');
+  const isExpress = /express/i.test(shipLineTitles);
+  const isSuperExpress = /super/i.test(shipLineTitles);
+  const tagParts = [payType.toUpperCase()];
+  if (isSuperExpress) tagParts.push('SUPER-EXPRESS'); else if (isExpress) tagParts.push('EXPRESS');
+  const orderId = `CROSCROW-${(o.name || '').replace(/^#/, '')}-${tagParts.join('-')}`;
+
+  const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
+  const smPayload = {
+    order_id: orderId,
+    order_date: (o.created_at || '').slice(0, 10),
+    consignee_name: `${addr?.first_name || ''} ${addr?.last_name || ''}`.trim() || 'Customer',
+    consignee_phone: (addr?.phone || o.phone || '').replace(/\D/g, '').slice(-10),
+    consignee_email: o.email || '',
+    consignee_address_line_one: addr?.address1 || '',
+    consignee_address_line_two: addr?.address2 || '',
+    consignee_pin_code: addr?.zip || '',
+    consignee_city: addr?.city || '',
+    consignee_state: addr?.province || '',
+    product_detail: items.map(li => ({
+      name: shipmentItemDesc(li),
+      sku_number: String(li.sku || li.variant_id || li.title || '').slice(0, 20),
+      quantity: li.quantity || 1,
+      unit_price: parseFloat(li.price || 0) || 1,
+    })),
+    payment_type: cod ? 'COD' : 'PREPAID',
+    cod_amount: cod ? String(codAmt) : '0',
+    weight: '500', length: '15', width: '12', height: '8',
+    type_of_package: 'SPS',
+    ...(creds.warehouse_id ? { warehouse_id: creds.warehouse_id } : {}),
+  };
+  const pushRes = await fetch('https://shipping-api.com/app/api/v1/push-order', {
+    method: 'POST', headers: smHeaders, body: JSON.stringify(smPayload),
+  });
+  const pushData = await pushRes.json();
+  const smOrderId = pushData?.order_id || pushData?.data?.order_id;
+  if (!smOrderId) throw new Error(pushData?.data?.error || pushData?.message || 'ShipMozo push failed');
+
+  await mdb.collection('shipmozo_pending_registration').updateOne(
+    { shopify_id: String(shopifyId), vendor_name: vendorName },
+    { $set: {
+        shopify_id: String(shopifyId), vendor_name: vendorName, sm_order_id: smOrderId,
+        order_id_label: orderId, pay_type: payType, is_express: isExpress, is_super_express: isSuperExpress,
+        cod_amount: codAmt, registered_at: Date.now(), status: 'awaiting_courier', source: 'auto',
+      } },
+    { upsert: true }
+  );
+  return { smOrderId, orderId };
+}
+
+async function shipmozoAutoRegisterCron() {
+  try {
+    const autoRows = await mdb.collection('vendor_shipping_partners').find({ partner: 'shipmozo', active: 1, auto_register: 1 }).toArray();
+    if (!autoRows.length) return;
+    const ccToken = await getAccessToken();
+
+    for (const row of autoRows) {
+      const vendorName = row.vendor_name;
+      const creds = JSON.parse(row.credentials);
+      const candidates = await mdb.collection('order_vendor_stage').find(
+        { vendor_name: vendorName, stage: { $in: ['confirmed', 'partial'] }, $or: [{ awb: { $exists: false } }, { awb: '' }] },
+        { projection: { shopify_id: 1, _id: 0 } }
+      ).toArray();
+      if (!candidates.length) continue;
+
+      const alreadyRegistered = new Set(
+        (await mdb.collection('shipmozo_pending_registration').find(
+          { vendor_name: vendorName, shopify_id: { $in: candidates.map(c => c.shopify_id) } },
+          { projection: { shopify_id: 1, _id: 0 } }
+        ).toArray()).map(r => r.shopify_id)
+      );
+
+      for (const c of candidates) {
+        if (alreadyRegistered.has(c.shopify_id)) continue;
+        try {
+          const result = await shipmozoAutoRegisterOrder(vendorName, c.shopify_id, creds, ccToken);
+          console.log(`🤖 ShipMozo auto-registered ${vendorName} order ${c.shopify_id} → ${result.smOrderId} (${result.orderId})`);
+        } catch (e) {
+          console.error(`❌ shipmozoAutoRegisterCron (${vendorName}, ${c.shopify_id}):`, e.message);
+        }
+      }
+    }
+  } catch (e) { console.error('❌ shipmozoAutoRegisterCron:', e.message); }
+}
+
+let _shipmozoAutoRegRunning = false;
+async function shipmozoAutoRegisterCronGuarded() {
+  if (_shipmozoAutoRegRunning) return;
+  _shipmozoAutoRegRunning = true;
+  try { await shipmozoAutoRegisterCron(); } catch (e) { console.error('❌ shipmozoAutoRegisterCron:', e.message); }
+  finally { _shipmozoAutoRegRunning = false; }
+}
+setTimeout(shipmozoAutoRegisterCronGuarded, 75000);
+setInterval(shipmozoAutoRegisterCronGuarded, 5 * 60 * 1000);
 
 // ══════════════════════════════════════════════════════════════════════════
 //  BRAND SALES RANK — recomputed every 7 days, written to a Shop metafield
