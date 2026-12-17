@@ -6177,11 +6177,13 @@
   /* ══════════════════════════════════
      BULK SHIPPING — pending orders, create bulk shipments via courier
   ══════════════════════════════════ */
-  function BulkShipping({ token }) {
+  function BulkShipping({ token, allOrders, onViewOrder }) {
     const [orders,   setOrders]   = useState(null); // null = loading
     const [selected, setSelected] = useState(new Set());
     const [msg,      setMsg]      = useState(null);
     const [tableTab, setTableTab] = useState('all'); // 'all' | 'express'
+    const [registering, setRegistering] = useState({}); // { [shopifyId]: partner|true }
+    const [openRegisterMenu, setOpenRegisterMenu] = useState(null); // shopifyId with the channel picker open
 
     const [connPartners,   setConnPartners]   = useState([]); // ['shipmozo', ...]
     const [knownCouriers,  setKnownCouriers]  = useState([]);
@@ -6247,6 +6249,37 @@
         setRemainingIds(new Set(Object.keys(d.options)));
       } catch(e) { setMsg({type:'error', text:e.message}); }
       setCoverageLoading(false);
+    };
+
+    // "Register on channel" — manual per-order push from the Bulk Shipping
+    // list, picking any connected partner. ShipMozo registers as a plain
+    // unassigned order (same as the auto-register cron — assign a courier
+    // yourself on ShipMozo's panel, AWB comes back automatically). Any
+    // other connected partner goes through the normal create-shipment flow
+    // (auto-assigns a courier immediately), using this page's own box
+    // dimensions.
+    const registerOnChannel = async (shopifyId, partner) => {
+      setOpenRegisterMenu(null);
+      setRegistering(r => ({ ...r, [shopifyId]: partner }));
+      setMsg(null);
+      try {
+        const r = partner === 'shipmozo'
+          ? await fetch(`${API}/vendor/shipmozo/register`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              body: JSON.stringify({ shopify_id: shopifyId }),
+            })
+          : await fetch(`${API}/vendor/orders/${shopifyId}/create-shipment`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              body: JSON.stringify({ partner, weight: parseFloat(bulkWeight)||0.5, length: parseFloat(bulkLength)||15, breadth: parseFloat(bulkBreadth)||12, height: parseFloat(bulkHeight)||8 }),
+            });
+        const d = await r.json();
+        if (!r.ok || d.error) throw new Error(d.error || 'Failed to register.');
+        setMsg({ type:'success', text: partner === 'shipmozo'
+          ? `Pushed to ShipMozo as ${d.orderId} — pick a courier on their panel, AWB comes back here automatically.`
+          : `Shipment created on ${partner}! AWB: ${d.awb || d.shipmentId || '—'}` });
+        load();
+      } catch(e) { setMsg({ type:'error', text: e.message }); }
+      setRegistering(r => { const n = {...r}; delete n[shopifyId]; return n; });
     };
 
     const [csvDownloading, setCsvDownloading] = useState(false);
@@ -6908,6 +6941,7 @@
                   <th style={{padding:'10px 12px',textAlign:'left'}}>Shipping Mode</th>
                   <th style={{padding:'10px 12px',textAlign:'left'}}>Payment</th>
                   <th style={{padding:'10px 12px',textAlign:'right'}}>Remaining COD</th>
+                  <th style={{padding:'10px 12px',textAlign:'right'}}>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -6940,6 +6974,36 @@
                     <td style={{padding:'10px 12px',textTransform:'capitalize'}}>{o.paymentType}</td>
                     <td style={{padding:'10px 12px',textAlign:'right',fontWeight:600,color:o.paymentType==='prepaid'?'var(--text-muted)':'var(--teal)'}}>
                       {o.paymentType==='prepaid' ? '—' : fmtCur(o.remainingCOD)}
+                    </td>
+                    <td style={{padding:'10px 12px',textAlign:'right',position:'relative'}} onClick={e=>e.stopPropagation()}>
+                      <div style={{display:'flex',gap:6,justifyContent:'flex-end',alignItems:'center'}}>
+                        <button className="btn btn-ghost btn-sm" style={{fontSize:11}} onClick={()=>{
+                          const full = (allOrders||[]).find(fo=>fo.shopifyId===o.shopifyId);
+                          if (full && onViewOrder) onViewOrder(full);
+                          else setMsg({type:'error', text:'Could not load full order details — try the Orders page.'});
+                        }}>View</button>
+                        {connPartners.length>0 && (
+                          <div style={{position:'relative'}}>
+                            <button className="btn btn-sm" style={{fontSize:11}} disabled={!!registering[o.shopifyId]}
+                              onClick={()=>setOpenRegisterMenu(m=>m===o.shopifyId?null:o.shopifyId)}>
+                              {registering[o.shopifyId] ? <span className="spin">↻</span> : 'Register ▾'}
+                            </button>
+                            {openRegisterMenu===o.shopifyId && (
+                              <div style={{position:'absolute',top:'100%',right:0,marginTop:4,background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,boxShadow:'0 4px 16px rgba(0,0,0,0.25)',zIndex:20,minWidth:160,overflow:'hidden'}}>
+                                {connPartners.map(p => {
+                                  const meta = PARTNERS.find(x=>x.id===p);
+                                  return (
+                                    <button key={p} onClick={()=>registerOnChannel(o.shopifyId, p)}
+                                      style={{display:'block',width:'100%',textAlign:'left',padding:'8px 12px',background:'none',border:'none',borderBottom:'1px solid var(--border)',color:'var(--text)',fontSize:12,cursor:'pointer',fontFamily:'inherit'}}>
+                                      {meta?.emoji||'📦'} {meta?.name||p}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -7877,7 +7941,7 @@
           {view==='products'    && <Products          token={auth.token} vendorName={auth.vendorName} onGoToShopifySync={()=>setView('shopifysync')}/>}
           {view==='brandpage'   && <VendorBranding    token={auth.token} vendorName={auth.vendorName} onStatusChange={complete=>setBrandingIncomplete(complete===null?null:!complete)}/>}
           {view==='shipping'    && <ShippingPartners  token={auth.token}/>}
-          {view==='bulkship'    && <BulkShipping      token={auth.token}/>}
+          {view==='bulkship'    && <BulkShipping      token={auth.token} allOrders={orders} onViewOrder={openOrderOrReturn}/>}
           {view==='reports'     && <Reports           token={auth.token}/>}
           {view==='settlements' && <Settlements       token={auth.token} stats={stats}/>}
           {view==='wallet'      && <Wallet            token={auth.token}/>}

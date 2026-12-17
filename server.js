@@ -14189,6 +14189,27 @@ app.post("/admin/shipmozo/check-pending", adminAuth, async (req, res) => {
   }
 });
 
+// POST /vendor/shipmozo/register — vendor-facing "Register on channel" action
+// (Bulk Shipping page) — pushes one order to ShipMozo as a plain NEW_ORDER,
+// no courier picked, so the vendor can assign one themselves on ShipMozo's
+// own panel. Same shipmozoAutoRegisterOrder function the auto-register cron
+// and the admin manual-trigger endpoint use — just scoped to req.vendor
+// instead of taking vendor_name from the body.
+app.post("/vendor/shipmozo/register", vendorAuth, async (req, res) => {
+  try {
+    const { shopify_id } = req.body || {};
+    if (!shopify_id) return res.status(400).json({ error: 'shopify_id required' });
+    const row = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: req.vendor, partner: 'shipmozo', active: 1 });
+    if (!row) return res.status(400).json({ error: 'Connect ShipMozo first.' });
+    const creds = JSON.parse(row.credentials);
+    const ccToken = await getAccessToken();
+    const result = await shipmozoAutoRegisterOrder(req.vendor, shopify_id, creds, ccToken);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // POST /vendor/shipping/partners — save/update credentials
 app.post("/vendor/shipping/partners", vendorAuth, async (req, res) => {
   const { partner, credentials } = req.body || {};
