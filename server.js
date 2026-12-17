@@ -12827,6 +12827,16 @@ app.delete("/admin/settlements/:id", adminAuth, async (req, res) => {
   // still exists — so a deleted invoice silently hides them from every
   // future settlement for this vendor.
   await mdb.collection('settlement_penalties').deleteMany({ settlement_id: sid });
+  // Same bug, same fix, for the other two credit-dedup collections —
+  // settlement_rto_credits and settlement_fee_credits are both checked
+  // globally (membership alone means "already credited," no settlement_id
+  // existence check), so a deleted invoice silently hid a vendor's RTO
+  // partial-payment credit and completed-exchange fee credit from every
+  // future invoice too. Confirmed live: a vendor's one completed exchange
+  // and RTO partial credit both vanished from the regenerated invoice for
+  // the exact same period after the first one was deleted.
+  await mdb.collection('settlement_rto_credits').deleteMany({ settlement_id: sid });
+  await mdb.collection('settlement_fee_credits').deleteMany({ settlement_id: sid });
   await mdb.collection('settlements').deleteOne({ id: sid });
   auditLog("admin", "settlement_deleted", req.params.id, { vendor: s.vendor_name, invoice: s.invoice_no });
   res.json({ success: true });
