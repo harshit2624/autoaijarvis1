@@ -25221,10 +25221,9 @@ async function shipmozoAutoRegisterOrder(vendorName, shopifyId, creds, ccToken) 
   const shipLineTitles = (o.shipping_lines || []).map(l => l.title).join(' ');
   const isExpress = /express/i.test(shipLineTitles);
   const isSuperExpress = /super/i.test(shipLineTitles);
-  // Plain "CC-4828", only suffixed "-EXP" when the order is Express/Super
-  // Express — payment type (payType, still saved on the pending-
-  // registration doc below) no longer rides along in the visible tag.
-  const orderId = `CC-${(o.name || '').replace(/^#/, '')}${(isExpress || isSuperExpress) ? '-EXP' : ''}`;
+  // Plain "CC-4828" — Express/Super Express is flagged on the first
+  // product's name instead (see product_detail below), not in the tag.
+  const orderId = `CC-${(o.name || '').replace(/^#/, '')}`;
 
   const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
   const smPayload = {
@@ -25238,8 +25237,15 @@ async function shipmozoAutoRegisterOrder(vendorName, shopifyId, creds, ccToken) 
     consignee_pin_code: addr?.zip || '',
     consignee_city: addr?.city || '',
     consignee_state: addr?.province || '',
-    product_detail: items.map(li => ({
-      name: shipmentItemDesc(li),
+    // ShipMozo has no tag/notes/custom field of any kind (confirmed live —
+    // update-order rejects every candidate field name with "Please provide
+    // at least one field to update"; push-order silently drops tag/
+    // order_tag/tags too). The product name is the only free-text field
+    // their fulfillment team actually sees on the order/pick list, so an
+    // Express/Super Express order gets flagged there instead of buried in
+    // the reference id.
+    product_detail: items.map((li, i) => ({
+      name: (i === 0 && (isExpress || isSuperExpress) ? `🚀 ${isSuperExpress ? 'SUPER EXPRESS' : 'EXPRESS'} — ` : '') + shipmentItemDesc(li),
       sku_number: String(li.sku || li.variant_id || li.title || '').slice(0, 20),
       quantity: li.quantity || 1,
       unit_price: parseFloat(li.price || 0) || 1,
