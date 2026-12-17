@@ -14168,6 +14168,27 @@ app.post("/admin/shipmozo/auto-register", adminAuth, async (req, res) => {
   }
 });
 
+// POST /admin/shipmozo/check-pending — manually check one pending ShipMozo
+// registration for a courier assignment right now, instead of waiting for
+// shipmozoPendingRegistrationCron's next 5-min tick. Calls the exact same
+// finalizeShipmozoVendorAssignedShipment function the cron uses.
+app.post("/admin/shipmozo/check-pending", adminAuth, async (req, res) => {
+  try {
+    const { vendor_name, shopify_id } = req.body || {};
+    if (!vendor_name || !shopify_id) return res.status(400).json({ error: 'vendor_name and shopify_id required' });
+    const pending = await mdb.collection('shipmozo_pending_registration').findOne({ vendor_name, shopify_id: String(shopify_id) });
+    if (!pending) return res.status(404).json({ error: 'No pending ShipMozo registration found for this order.' });
+    const row = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name, partner: 'shipmozo', active: 1 });
+    if (!row) return res.status(400).json({ error: `${vendor_name} has no active ShipMozo connection.` });
+    const creds = JSON.parse(row.credentials);
+    const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
+    const found = await finalizeShipmozoVendorAssignedShipment(pending, smHeaders);
+    res.json({ success: true, courier_assigned: found });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // POST /vendor/shipping/partners — save/update credentials
 app.post("/vendor/shipping/partners", vendorAuth, async (req, res) => {
   const { partner, credentials } = req.body || {};
