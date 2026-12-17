@@ -25221,14 +25221,10 @@ async function shipmozoAutoRegisterOrder(vendorName, shopifyId, creds, ccToken) 
   const shipLineTitles = (o.shipping_lines || []).map(l => l.title).join(' ');
   const isExpress = /express/i.test(shipLineTitles);
   const isSuperExpress = /super/i.test(shipLineTitles);
-  // ShipMozo's order_id field caps at 20 chars — "CROSCROW-4394-PARTIAL-
-  // SUPER-EXPRESS" blows past that on a 4-digit order already, before
-  // order numbers even reach 5 digits. Short codes instead: CC prefix,
-  // PP/CD/PA for payment type, EX/SX appended (no extra hyphen) for
-  // express tiers — e.g. "CC-4394-CD" → "CC-4394-PAEX".
-  const payCode = { prepaid: 'PP', cod: 'CD', partial: 'PA' }[payType] || 'CD';
-  const exprCode = isSuperExpress ? 'SX' : isExpress ? 'EX' : '';
-  const orderId = `CC-${(o.name || '').replace(/^#/, '')}-${payCode}${exprCode}`;
+  // Plain "CC-4828", only suffixed "-EXP" when the order is Express/Super
+  // Express — payment type (payType, still saved on the pending-
+  // registration doc below) no longer rides along in the visible tag.
+  const orderId = `CC-${(o.name || '').replace(/^#/, '')}${(isExpress || isSuperExpress) ? '-EXP' : ''}`;
 
   const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
   const smPayload = {
