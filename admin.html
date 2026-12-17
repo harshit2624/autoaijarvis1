@@ -1534,7 +1534,7 @@
     const [vendorTracking, setVendorTracking] = useState(order.vendorTracking || {});
     const [fulfillVS,   setFulfillVS]  = useState({}); // { vendor: { awb, courier, tracking_url } }
     const [fulfillingV, setFulfillingV]= useState({});
-    const [payType,    setPayType]    = useState(order.paymentType === 'partial' ? 'advance' : (order.paymentType || 'cod'));
+    const [payType,    setPayType]    = useState(order.paymentType || 'cod');
     const [advance,    setAdvance]    = useState(String(order.advancePaid || ''));
     const [notes,      setNotes]      = useState(order.notes || '');
     const [noteThread, setNoteThread] = useState([]);
@@ -2635,7 +2635,7 @@
                   <select className="form-select" value={payType} onChange={e=>setPayType(e.target.value)}>
                     <option value="cod">COD (Cash on Delivery)</option>
                     <option value="prepaid">Prepaid</option>
-                    <option value="advance">Partial (Advance)</option>
+                    <option value="partial">Partial</option>
                   </select>
                 </div>
                 <div>
@@ -6185,7 +6185,7 @@
       if(filterVendor!=='all') l=l.filter(o=>(o.vendors||[]).includes(filterVendor));
       if(filterPayment==='prepaid') l=l.filter(o=>o.paymentType==='prepaid');
       if(filterPayment==='cod')     l=l.filter(o=>o.paymentType!=='prepaid' && !(o.advancePaid>0));
-      if(filterPayment==='advance') l=l.filter(o=>o.advancePaid>0);
+      if(filterPayment==='partial') l=l.filter(o=>o.advancePaid>0);
       if(filterCampaign==='__none__') l=l.filter(o=>!o.adCampaign);
       else if(filterCampaign!=='all') l=l.filter(o=>o.adCampaign===filterCampaign);
       if(filterTags.size>0){
@@ -6576,7 +6576,7 @@
                 if(filterVendor!=='all' && !(o.vendors||[]).includes(filterVendor)) return false;
                 if(filterPayment==='prepaid' && o.paymentType!=='prepaid') return false;
                 if(filterPayment==='cod' && (o.paymentType==='prepaid'||o.advancePaid>0)) return false;
-                if(filterPayment==='advance' && !(o.advancePaid>0)) return false;
+                if(filterPayment==='partial' && !(o.advancePaid>0)) return false;
                 if(filterTags.size>0){ const ot=new Set((o.tags||'').split(',').map(t=>t.trim()).filter(Boolean)); if(![...filterTags].every(t=>ot.has(t))) return false; }
                 return true;
               });
@@ -6659,15 +6659,15 @@
               )}
             </div>
             {/* Payment filter */}
-            {['all','prepaid','cod','advance'].map(p=>(
+            {['all','prepaid','cod','partial'].map(p=>(
               <button key={p} onClick={()=>{setFilterPayment(p);setPage(1);}} style={{
                 padding:'4px 10px',borderRadius:20,border:'none',cursor:'pointer',
                 fontSize:11,fontWeight:600,fontFamily:'var(--font-family)',
-                background: filterPayment===p ? (p==='prepaid'?'#10b981':p==='cod'?'#f59e0b':p==='advance'?'#a78bfa':'var(--indigo)') : 'var(--bg-card2)',
+                background: filterPayment===p ? (p==='prepaid'?'#10b981':p==='cod'?'#f59e0b':p==='partial'?'#a78bfa':'var(--indigo)') : 'var(--bg-card2)',
                 color: filterPayment===p ? (p==='all'?'#fff':'#000') : 'var(--text-muted)',
                 transition:'all 0.15s',
               }}>
-                {p==='all'?'All Payments':p==='prepaid'?'Prepaid':p==='cod'?'COD':'Advance'}
+                {p==='all'?'All Payments':p==='prepaid'?'Prepaid':p==='cod'?'COD':'Partial'}
               </button>
             ))}
             {(filterVendor!=='all'||filterPayment!=='all'||filterCampaign!=='all'||filterTags.size>0) && (
@@ -8431,7 +8431,7 @@
                         <span className="badge-pill" style={pillStyle(TYPE_COLOR[rq.type])}>{rq.type}</span>
                         <span className="badge-pill" style={pillStyle(STATUS_COLOR[rq.status]||'var(--text-muted)')}>{rq.status.replace(/_/g,' ')}</span>
                         {rq.payment_method==='prepaid' && <span className="badge-pill" title="Paid online — refund goes back to original payment method" style={pillStyle('#10b981')}>💳 Prepaid</span>}
-                        {rq.payment_method==='advance' && <span className="badge-pill" title="Only the ₹99 advance was paid online — rest was COD" style={pillStyle('#f59e0b')}>🔸 Advance</span>}
+                        {rq.payment_method==='partial' && <span className="badge-pill" title="Only the ₹99 advance was paid online — rest was COD" style={pillStyle('#f59e0b')}>🔸 Partial</span>}
                         {(!rq.payment_method || rq.payment_method==='cod') && <span className="badge-pill" title="Cash on delivery — no online payment to refund, needs bank details or store credit" style={pillStyle('var(--text-muted)')}>💵 COD</span>}
                         {rq.fee_paid==='waived' && <span className="badge-pill" style={pillStyle('#f59e0b')}>🔑 Admin Code</span>}
                         {rq.fee_paid===true && <span className="badge-pill" style={pillStyle('#10b981')}>💳 Fee Paid</span>}
@@ -9931,7 +9931,7 @@
                              const paidInvoices    = vendorInvoices.filter(s=>s.status==='paid');
                              const totalInvoiced   = vendorInvoices.reduce((s,i)=>s+(i.net_payable||0),0);
                              const totalPaidInv    = paidInvoices.reduce((s,i)=>s+(i.net_payable||0),0);
-                             const codOrds  = allOrds.filter(o=>o.paymentType==='cod'||o.paymentType==='advance');
+                             const codOrds  = allOrds.filter(o=>o.paymentType==='cod'||o.paymentType==='partial');
                              const prepOrds = allOrds.filter(o=>o.paymentType==='prepaid');
                              const codRev   = codOrds.reduce((s,o)=>s+(o.revenue||0),0);
                              const prepRev  = prepOrds.reduce((s,o)=>s+(o.revenue||0),0);
@@ -10143,8 +10143,8 @@
                                                <td style={{padding:'6px 8px',color:'var(--text)'}}>{ord.customer||'—'}</td>
                                                <td style={{padding:'6px 8px',color:'var(--text-muted)',fontSize:11}}>{ord.createdAt?new Date(ord.createdAt).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}):'—'}</td>
                                                <td style={{padding:'6px 8px'}}>
-                                                 <span style={{fontSize:10,padding:'2px 6px',borderRadius:4,background:ord.paymentType==='prepaid'?'rgba(99,102,241,0.15)':ord.paymentType==='advance'?'rgba(245,158,11,0.15)':'rgba(16,185,129,0.15)',color:ord.paymentType==='prepaid'?'var(--indigo)':ord.paymentType==='advance'?'var(--yellow)':'var(--green)'}}>
-                                                   {ord.paymentType==='prepaid'?'Prepaid':ord.paymentType==='advance'?'Advance':'COD'}
+                                                 <span style={{fontSize:10,padding:'2px 6px',borderRadius:4,background:ord.paymentType==='prepaid'?'rgba(99,102,241,0.15)':ord.paymentType==='partial'?'rgba(245,158,11,0.15)':'rgba(16,185,129,0.15)',color:ord.paymentType==='prepaid'?'var(--indigo)':ord.paymentType==='partial'?'var(--yellow)':'var(--green)'}}>
+                                                   {ord.paymentType==='prepaid'?'Prepaid':ord.paymentType==='partial'?'Partial':'COD'}
                                                  </span>
                                                </td>
                                                <td style={{padding:'6px 8px'}}>

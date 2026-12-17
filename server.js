@@ -3200,7 +3200,7 @@ app.post("/webhooks/orders", (req, res) => {
           // own totals (total_price - total_outstanding) rather than assuming the
           // standard ₹99 fee — same derivation already used for the snapshot above.
           const _advAmt = (() => { const a = parseFloat((parseFloat(payload.total_price || 0) - parseFloat(payload.total_outstanding || 0)).toFixed(2)); return a > 0 ? a : CONFIRM_FEE; })();
-          await OM.upsert(sid, { stage: 'confirmed', payment_type: 'advance', advance_paid: _advAmt, confirmation_paid: true, updated_at: now });
+          await OM.upsert(sid, { stage: 'confirmed', payment_type: 'partial', advance_paid: _advAmt, confirmation_paid: true, updated_at: now });
           const vendors_ = [...new Set((payload.line_items || []).map(li => li.vendor).filter(Boolean))];
           for (const vendor of vendors_) {
             await OVS.upsert(sid, vendor, { stage: 'confirmed', updated_at: now, stage_started_at: nowMs, warning_sent: 0, penalty_triggered: 0 });
@@ -10174,7 +10174,7 @@ app.get("/admin/vendor-scorecard", adminAuth, async (req, res) => {
     const stuckOrders = stuckRows.map(r => {
       const m = metaByid[r.shopify_id] || {};
       const isPrepaid = m.financial_status === 'paid' || m.payment_type === 'prepaid';
-      const isPartial = m.financial_status === 'partially_paid' || m.payment_type === 'advance';
+      const isPartial = m.financial_status === 'partially_paid' || m.payment_type === 'partial';
       return {
         ...r, order_name: m.order_name || r.shopify_id, payType: isPrepaid ? 'prepaid' : isPartial ? 'partial' : 'cod',
         customer_name: m.customer_name || '', customer_phone: m.customer_phone || '',
@@ -12647,7 +12647,7 @@ app.put("/admin/settlements/:id/orders/:rowId/payment-type", adminAuth, async (r
     const sid = parseInt(req.params.id);
     const rowId = parseInt(req.params.rowId);
     const { payment_type } = req.body || {};
-    if (!['cod', 'prepaid', 'advance'].includes(payment_type)) return res.status(400).json({ error: 'payment_type must be cod, prepaid, or advance' });
+    if (!['cod', 'prepaid', 'partial'].includes(payment_type)) return res.status(400).json({ error: 'payment_type must be cod, prepaid, or partial' });
     const row = await mdb.collection('settlement_orders').findOne({ id: rowId, settlement_id: sid });
     if (!row) return res.status(404).json({ error: 'Order not found on this invoice.' });
     const s = await mdb.collection('settlements').findOne({ id: sid });
@@ -12666,9 +12666,9 @@ app.put("/admin/settlements/:id/orders/:rowId/payment-type", adminAuth, async (r
     const orderOverrides = {};
     overrideDocs.forEach(ov => { orderOverrides[ov.line_item_id] = ov.overridden_price; });
 
-    // 'advance' uses the same COD-style commission math as 'cod' (vendor owes
+    // 'partial' uses the same COD-style commission math as 'cod' (vendor owes
     // CC); advance_paid is what actually distinguishes it, same as generation.
-    const payType = payment_type === 'advance' ? 'cod' : payment_type;
+    const payType = payment_type === 'partial' ? 'cod' : payment_type;
     const isCod = payType !== 'prepaid';
     const item = await computeVendorOrderCommission(order, vName, s.vendor_name, payType, commPct, prepaidDiscPct, orderOverrides);
 
@@ -12699,8 +12699,12 @@ app.put("/admin/settlements/:id/orders/:rowId/payment-type", adminAuth, async (r
     await mdb.collection('settlement_orders').updateOne({ id: rowId }, { $set: set });
     const totals = await recomputeSettlementTotals(sid);
     // Keep order_meta in sync so dashboards, future invoices, and the order
-    // detail panel all agree with the corrected payment mode going forward.
-    await OM.upsert(row.shopify_order_id, { payment_type: payType });
+    // detail panel all agree with the corrected payment mode going forward —
+    // store the REAL selected type (payment_type), not the commission-math
+    // coercion (payType, which folds 'partial' into 'cod' for calculation
+    // purposes only). Storing payType here previously meant correcting an
+    // order to "Partial" made every dashboard show it as plain COD instead.
+    await OM.upsert(row.shopify_order_id, { payment_type });
     auditLog("admin", "settlement_order_payment_type_edited", String(rowId), { settlement_id: sid, shopify_order_id: row.shopify_order_id, order_name: row.order_name, old_payment_type: row.payment_type, new_payment_type: payment_type });
     res.json({ success: true, row: set, totals });
   } catch (e) {
@@ -27898,7 +27902,7 @@ app.get("/order/lookup", async (req, res) => {
       already_confirmed: alreadyConfirmed,
       needs_advance_confirmation: needsAdvanceConfirmation,
       advance_paid: advancePaid,
-      payment_type: isPrepaid ? 'prepaid' : (advancePaid > 0 ? 'advance' : 'cod'),
+      payment_type: isPrepaid ? 'prepaid' : (advancePaid > 0 ? 'partial' : 'cod'),
       fee: CONFIRM_FEE,
       prepaid_savings: prepaidSavings,
       prepaid_amount_due: Math.max(0, discountedTotal - advancePaid),
@@ -29220,8 +29224,8 @@ app.get("/admin/return-requests", adminAuth, async (req, res) => {
     requests.forEach(r => {
       const m = metaBySid[r.shopify_order_id];
       const isPrepaid = m?.financial_status === 'paid' || m?.payment_type === 'prepaid';
-      const isAdvance = m?.financial_status === 'partially_paid' || m?.payment_type === 'advance' || (parseFloat(m?.advance_paid || 0) > 0 && !isPrepaid);
-      r.payment_method = isPrepaid ? 'prepaid' : isAdvance ? 'advance' : 'cod';
+      const isPartial = m?.financial_status === 'partially_paid' || m?.payment_type === 'partial' || (parseFloat(m?.advance_paid || 0) > 0 && !isPrepaid);
+      r.payment_method = isPrepaid ? 'prepaid' : isPartial ? 'partial' : 'cod';
     });
     res.json({ requests });
   } catch (err) { res.status(500).json({ error: err.message }); }

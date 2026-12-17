@@ -1174,12 +1174,6 @@
       prepaid: { label: 'PREPAID', bg: '#064e3b', color: '#10b981', border: '#065f46' },
       cod:     { label: 'COD',     bg: '#1c1208', color: '#f59e0b', border: '#92400e' },
       partial: { label: 'PARTIAL', bg: '#1a1030', color: '#a78bfa', border: '#6d28d9' },
-      // order_meta.payment_type is actually stored as 'advance' (not
-      // 'partial') for every partially-paid order (set by the orders/create
-      // webhook) — this map had no 'advance' key at all, so every single
-      // advance-paid order silently fell through to the COD fallback below
-      // instead of showing PARTIAL.
-      advance: { label: 'PARTIAL', bg: '#1a1030', color: '#a78bfa', border: '#6d28d9' },
     };
     const s = map[type] || map['cod'];
     return (
