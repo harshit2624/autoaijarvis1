@@ -25221,9 +25221,14 @@ async function shipmozoAutoRegisterOrder(vendorName, shopifyId, creds, ccToken) 
   const shipLineTitles = (o.shipping_lines || []).map(l => l.title).join(' ');
   const isExpress = /express/i.test(shipLineTitles);
   const isSuperExpress = /super/i.test(shipLineTitles);
-  const tagParts = [payType.toUpperCase()];
-  if (isSuperExpress) tagParts.push('SUPER-EXPRESS'); else if (isExpress) tagParts.push('EXPRESS');
-  const orderId = `CROSCROW-${(o.name || '').replace(/^#/, '')}-${tagParts.join('-')}`;
+  // ShipMozo's order_id field caps at 20 chars — "CROSCROW-4394-PARTIAL-
+  // SUPER-EXPRESS" blows past that on a 4-digit order already, before
+  // order numbers even reach 5 digits. Short codes instead: PP/CD/PA for
+  // payment type, EX/SX appended (no extra hyphen) for express tiers —
+  // e.g. "CROSCROW-4394-PACD" → "CROSCROW-4394-PAEX".
+  const payCode = { prepaid: 'PP', cod: 'CD', partial: 'PA' }[payType] || 'CD';
+  const exprCode = isSuperExpress ? 'SX' : isExpress ? 'EX' : '';
+  const orderId = `CROSCROW-${(o.name || '').replace(/^#/, '')}-${payCode}${exprCode}`;
 
   const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
   const smPayload = {
