@@ -170,6 +170,10 @@ async function startServer() {
       mdb.collection("order_meta").createIndex({ customer_phone: 1 }),
       mdb.collection("order_meta").createIndex({ customer_email: 1 }),
       mdb.collection("order_meta").createIndex({ order_name: 1 }),
+      // Lock collection for createReturnRequestsFromPayload's payment_id
+      // idempotency — see that function's comment for why a plain
+      // read-then-write check isn't enough on its own.
+      mdb.collection("return_request_payment_locks").createIndex({ payment_id: 1 }, { unique: true }),
     ];
     await Promise.all(idxOps.map(p => p.catch(()=>{})));
 
@@ -29300,6 +29304,30 @@ async function createReturnRequestsFromPayload(payload) {
   if (payment_id) {
     const existing = await mdb.collection('return_requests').find({ payment_id }, { projection: { request_id: 1, _id: 0 } }).toArray();
     if (existing.length) return { created: existing.map(d => ({ request_id: d.request_id })), alreadyProcessed: true };
+
+    // The check above is a plain read — two calls for the same payment_id
+    // (the client's own post-payment call AND the Razorpay webhook fallback,
+    // or a double-submit from the client) can both read "nothing yet" before
+    // either has actually inserted, both then create their own full set of
+    // request docs. Confirmed live on order #4705 (and again #4647): same
+    // payment_id, same item, two separate RR-xxxx docs ~20ms apart. A unique
+    // index on return_request_payment_locks.payment_id makes only the FIRST
+    // caller actually win; every other concurrent/duplicate call gets a
+    // duplicate-key error here and polls for the winner's docs instead of
+    // creating its own.
+    try {
+      await mdb.collection('return_request_payment_locks').insertOne({ payment_id, created_at: new Date().toISOString() });
+    } catch (e) {
+      if (e.code === 11000) {
+        for (let attempt = 0; attempt < 10; attempt++) {
+          await new Promise(r => setTimeout(r, 300));
+          const winner = await mdb.collection('return_requests').find({ payment_id }, { projection: { request_id: 1, _id: 0 } }).toArray();
+          if (winner.length) return { created: winner.map(d => ({ request_id: d.request_id })), alreadyProcessed: true };
+        }
+        // Winner hasn't finished inserting after 3s (crashed mid-request?) —
+        // fall through and let this call proceed rather than hang forever.
+      } else { throw e; }
+    }
   }
 
     // Exchange only — the replacement item's forward shipment goes here
