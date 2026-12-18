@@ -2143,6 +2143,22 @@ app.delete('/admin/staff/:username', adminAuth, async (req, res) => {
   auditLog('admin', 'staff_delete', req.params.username, {});
   res.json({ success: true });
 });
+// POST /admin/staff/:username/impersonate — "Login as" button on the Staff
+// Accounts page. Mints a real staff_sessions token for this username
+// without needing their password, gated strictly on adminAuth (not
+// requirePermission) so no staff account, however broad its permissions,
+// can ever impersonate another one. The returned token is meant to be
+// opened in a NEW browser tab (see admin.html's authStore/sessionStorage
+// handling) so it never touches the admin's own localStorage session.
+app.post('/admin/staff/:username/impersonate', adminAuth, async (req, res) => {
+  const staff = await mdb.collection('staff_accounts').findOne({ username: req.params.username });
+  if (!staff) return res.status(404).json({ error: 'Staff account not found.' });
+  const token = crypto.randomBytes(32).toString('hex');
+  const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
+  await mdb.collection('staff_sessions').insertOne({ token, username: staff.username, expiresAt, created_at: new Date(), impersonated_by_admin: true });
+  auditLog('admin', 'staff_impersonate', staff.username, {});
+  res.json({ token, name: staff.name || staff.username, permissions: staff.permissions || [] });
+});
 
 function auditLog(actor, action, targetId, details) {
   mdb.collection('audit_log').insertOne({

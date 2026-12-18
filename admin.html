@@ -1285,6 +1285,16 @@
   }
   const r2     = n => Math.round((n||0)*100)/100;
   const ls = { get:(k,d)=>{ try{const v=localStorage.getItem(k);return v?JSON.parse(v):d;}catch{return d;} }, set:(k,v)=>{ try{localStorage.setItem(k,JSON.stringify(v));}catch{} }, del:(k)=>localStorage.removeItem(k) };
+  const ss = { get:(k,d)=>{ try{const v=sessionStorage.getItem(k);return v?JSON.parse(v):d;}catch{return d;} }, set:(k,v)=>{ try{sessionStorage.setItem(k,JSON.stringify(v));}catch{} }, del:(k)=>sessionStorage.removeItem(k) };
+  // "Login as staff" (admin impersonating a staff account to preview their
+  // view) opens in a new tab via ?impersonate_token=... — that tab must
+  // NEVER touch localStorage for its session, since localStorage is shared
+  // across every tab of this origin and would silently log the admin's own
+  // tab out (or flip it to the staff's view) the moment either tab wrote to
+  // it. sessionStorage is per-tab, so the impersonation session lives there
+  // instead, completely isolated from the admin's real localStorage session.
+  const IMPERSONATE_TOKEN = new URLSearchParams(location.search).get('impersonate_token');
+  const authStore = IMPERSONATE_TOKEN ? ss : ls;
 
   const STAGES = [
     { id:'all',       label:'All Orders',     color:'indigo', icon:'◈' },
@@ -16330,6 +16340,23 @@
       load();
     };
 
+    const [impersonating, setImpersonating] = useState(null); // username currently loading
+    const loginAsStaff = async (username) => {
+      setImpersonating(username);
+      try {
+        const r = await fetch(`${API}/admin/staff/${username}/impersonate`, { method:'POST', headers:{ Authorization:'Bearer '+token } });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Failed to impersonate');
+        // New tab, not a redirect — keeps the admin's own session alive in
+        // this tab. The token rides in the URL once; admin.html's authStore
+        // picks it up into sessionStorage (this new tab only) and strips it
+        // from the address bar immediately, so it's never shared with or
+        // overwrites the admin's own localStorage session.
+        window.open(`${location.pathname}?impersonate_token=${d.token}`, '_blank');
+      } catch(e) { alert(e.message); }
+      setImpersonating(null);
+    };
+
     const chipStyle = (color, active) => ({
       display:'inline-flex', alignItems:'center', gap:5, fontSize:11, fontWeight:600,
       padding:'4px 10px', borderRadius:99, cursor:'pointer', border:'1px solid',
@@ -16447,6 +16474,7 @@
                 </div>
                 <div style={{display:'flex',gap:8}}>
                   <button className="btn btn-ghost btn-sm" onClick={()=>setExpandedUser(isExpanded?null:s.username)}>{isExpanded?'▲ Close':'✏ Fine-tune'}</button>
+                  <button className="btn btn-indigo btn-sm" disabled={impersonating===s.username} onClick={()=>loginAsStaff(s.username)} title="Opens a new tab logged in as this staff account">{impersonating===s.username?'…':'🔑 Login as'}</button>
                   <button className="btn btn-ghost btn-sm" onClick={()=>resetPassword(s.username)}>Reset PW</button>
                   <button className="btn btn-ghost btn-sm" style={{color:'#ef4444'}} onClick={()=>deleteStaff(s.username)}>Remove</button>
                 </div>
@@ -21979,10 +22007,18 @@
   }
 
   function App() {
-    const [token,      setToken]      = useState(()=>ls.get('admin_token',null));
-    const [role,       setRole]       = useState(()=>ls.get('admin_role','admin'));
-    const [permissions,setPermissions]= useState(()=>ls.get('admin_permissions',['*']));
-    const [staffName,  setStaffName]  = useState(()=>ls.get('admin_staff_name',''));
+    // First visit to an impersonation link: seed this tab's sessionStorage
+    // from the URL token once, then strip it from the address bar so a
+    // refresh of this same tab keeps working off sessionStorage instead of
+    // needing the query param again.
+    if (IMPERSONATE_TOKEN && !ss.get('admin_token', null)) {
+      ss.set('admin_token', IMPERSONATE_TOKEN);
+      history.replaceState(null, '', location.pathname);
+    }
+    const [token,      setToken]      = useState(()=>authStore.get('admin_token',null));
+    const [role,       setRole]       = useState(()=>authStore.get('admin_role','admin'));
+    const [permissions,setPermissions]= useState(()=>authStore.get('admin_permissions',['*']));
+    const [staffName,  setStaffName]  = useState(()=>authStore.get('admin_staff_name',''));
     // Sidebar Returns badge — two counts: pending (new, awaiting review) and
     // overdue (approved 48h+ ago, still no pickup) — same definition the
     // rrReminderCron WA/email alerts already use. Polled independently of
@@ -22002,8 +22038,8 @@
     // localStorage from a previous login — avoids ever mounting 'dashboard'
     // (which staff can't access) even for a split second on page reload.
     const [view,       setView]       = useState(() => {
-      const r0 = ls.get('admin_role','admin');
-      const p0 = ls.get('admin_permissions',['*']);
+      const r0 = authStore.get('admin_role','admin');
+      const p0 = authStore.get('admin_permissions',['*']);
       if (r0 !== 'admin' && !p0.includes('*') && !p0.includes('dashboard')) return p0[0] || 'dashboard';
       return 'dashboard';
     });
@@ -22065,10 +22101,10 @@
       fetch(`${API}/staff/me`, { headers:{ Authorization:`Bearer ${token}` } })
         .then(r => r.json().then(d => ({ ok: r.ok, d })))
         .then(({ ok, d }) => {
-          if (!ok) { ls.del('admin_token'); ls.del('admin_role'); ls.del('admin_permissions'); ls.del('admin_staff_name'); setToken(null); return; }
-          setRole(d.role); ls.set('admin_role', d.role);
-          setPermissions(d.permissions || []); ls.set('admin_permissions', d.permissions || []);
-          setStaffName(d.name || ''); ls.set('admin_staff_name', d.name || '');
+          if (!ok) { authStore.del('admin_token'); authStore.del('admin_role'); authStore.del('admin_permissions'); authStore.del('admin_staff_name'); setToken(null); return; }
+          setRole(d.role); authStore.set('admin_role', d.role);
+          setPermissions(d.permissions || []); authStore.set('admin_permissions', d.permissions || []);
+          setStaffName(d.name || ''); authStore.set('admin_staff_name', d.name || '');
         })
         .catch(()=>{});
     }, []);
@@ -22083,11 +22119,11 @@
         });
         const d = await r.json();
         if (!r.ok) throw new Error(d.error||'Login failed');
-        ls.set('admin_token', d.token);
+        authStore.set('admin_token', d.token);
         const r2 = isStaff ? 'staff' : 'admin';
-        setRole(r2); ls.set('admin_role', r2);
-        setPermissions(isStaff ? (d.permissions||[]) : ['*']); ls.set('admin_permissions', isStaff ? (d.permissions||[]) : ['*']);
-        setStaffName(isStaff ? (d.name||'') : ''); ls.set('admin_staff_name', isStaff ? (d.name||'') : '');
+        setRole(r2); authStore.set('admin_role', r2);
+        setPermissions(isStaff ? (d.permissions||[]) : ['*']); authStore.set('admin_permissions', isStaff ? (d.permissions||[]) : ['*']);
+        setStaffName(isStaff ? (d.name||'') : ''); authStore.set('admin_staff_name', isStaff ? (d.name||'') : '');
         // Set view in the SAME batch as role/permissions so the very first
         // render after login already lands on an allowed page — otherwise
         // 'dashboard' (the default) briefly mounts for staff, who can't
@@ -22100,7 +22136,7 @@
 
     const logout = async () => {
       await fetch(`${API}/${isAdmin?'admin':'staff'}/logout`,{method:'POST',headers:{Authorization:`Bearer ${token}`}}).catch(()=>{});
-      ls.del('admin_token'); ls.del('admin_role'); ls.del('admin_permissions'); ls.del('admin_staff_name'); setToken(null);
+      authStore.del('admin_token'); authStore.del('admin_role'); authStore.del('admin_permissions'); authStore.del('admin_staff_name'); setToken(null);
     };
 
     // Built as a value rather than an early `return` here — every hook below
