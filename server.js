@@ -174,6 +174,7 @@ async function startServer() {
       // idempotency — see that function's comment for why a plain
       // read-then-write check isn't enough on its own.
       mdb.collection("return_request_payment_locks").createIndex({ payment_id: 1 }, { unique: true }),
+      mdb.collection("shipmozo_pending_registration").createIndex({ shopify_id: 1, vendor_name: 1 }, { unique: true }),
     ];
     await Promise.all(idxOps.map(p => p.catch(()=>{})));
 
@@ -25285,6 +25286,39 @@ setInterval(shipmozoPendingRegistrationCronGuarded, 5 * 60 * 1000);
 // just picks a courier on their own ShipMozo panel; shipmozoPendingRegistrationCron
 // (above) pulls the AWB+courier back automatically once they do.
 async function shipmozoAutoRegisterOrder(vendorName, shopifyId, creds, ccToken) {
+  // Lock BEFORE doing anything else — nothing previously stopped two
+  // concurrent callers (the 5-min cron racing a manual admin trigger, or
+  // two overlapping cron ticks) from both reaching the push-order call
+  // below for the same order, each creating its own real ShipMozo order;
+  // whichever DB write landed last silently overwrote the other's
+  // sm_order_id, orphaning the first push with no record of it anywhere.
+  // Confirmed live: 15 of 24 ODD GRAB orders bulk-registered got pushed
+  // twice this way on 2026-12-17. The unique index on
+  // {shopify_id, vendor_name} makes only the first caller's insert
+  // succeed; every other caller gets a duplicate-key error and must not
+  // proceed to push-order at all.
+  try {
+    await mdb.collection('shipmozo_pending_registration').insertOne({
+      shopify_id: String(shopifyId), vendor_name: vendorName, status: 'registering', registered_at: Date.now(),
+    });
+  } catch (e) {
+    if (e.code === 11000) throw new Error('Already registered (or registration in progress) on ShipMozo for this order.');
+    throw e;
+  }
+
+  // From here on, any thrown error must release the lock first — otherwise
+  // a transient failure (Shopify fetch hiccup, address-too-long, ShipMozo
+  // timeout) would permanently block every future retry for this order,
+  // since the unique index never lets a second insert through again.
+  try {
+    return await shipmozoAutoRegisterOrderInner(vendorName, shopifyId, creds, ccToken);
+  } catch (e) {
+    await mdb.collection('shipmozo_pending_registration').deleteOne({ shopify_id: String(shopifyId), vendor_name: vendorName, status: 'registering' }).catch(() => {});
+    throw e;
+  }
+}
+
+async function shipmozoAutoRegisterOrderInner(vendorName, shopifyId, creds, ccToken) {
   const oRes = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/orders/${shopifyId}.json`, { headers: { 'X-Shopify-Access-Token': ccToken } });
   const o = (await oRes.json()).order;
   if (!o) throw new Error('Order not found on Shopify');
