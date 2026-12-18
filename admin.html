@@ -5536,7 +5536,7 @@
                       <div key={t._id||i} className="ticket-row" style={{background:sev.bg,borderColor:sev.bdr}}>
                         <span className="ticket-badge" style={{background:sev.c+'22',color:sev.c}}>{sev.label}</span>
                         <div className="ticket-body">
-                          <div className="ticket-title">{t.order_name||'No order'} — {t.last_customer_msg ? t.last_customer_msg.slice(0,70) : (t.context_note||'—').slice(0,70)}</div>
+                          <div className="ticket-title">{t.order_name||'No order'} — {(t.last_message || t.context_note || '—').slice(0,70)}</div>
                           <div className="ticket-meta">{t.issue_category||'general'} · {t.created_at ? new Date(t.created_at).toLocaleDateString('en-IN',{day:'numeric',month:'short'}) : ''}</div>
                         </div>
                         <div style={{display:'flex',flexDirection:'column',gap:4,flexShrink:0}}>
@@ -17395,7 +17395,17 @@
       textDim:   '#667781',
       text:      '#111b21',
     };
-    const custLabel = (c) => c?.customer_name || c?.order_name || c?.customer_phone || c?.customer_email || 'New chat';
+    // Prefer the real customer name matched by phone against actual order
+    // data (like a saved contact) over whatever the chat itself carries —
+    // a WhatsApp pushname is often a single initial or nickname, and a chat
+    // created before any order existed never gets a name otherwise.
+    const custName  = (c) => c?.matched_customer_name || c?.customer_name || null;
+    const custOrder = (c) => c?.matched_order_name || c?.order_name || null;
+    const custLabel = (c) => {
+      const name = custName(c), order = custOrder(c);
+      if (name && order) return `${name} ${order.startsWith('#') ? order : '#'+order}`;
+      return name || order || c?.customer_phone || c?.customer_email || 'New chat';
+    };
 
     const CATEGORY_KEYS = ['dispatch_delay','return_exchange','refund','cancellation','general'];
     const CATEGORY_META = {
@@ -17535,19 +17545,36 @@
     const TicketsPanel = ({ token, now, onOpenChat }) => {
       const [tickets, setTickets] = React.useState(null);
       const [filter, setFilter] = React.useState('active'); // 'active' | 'closed'
+      const [catFilter, setCatFilter] = React.useState('all');
       const [closing, setClosing] = React.useState(null);
+      const [escalating, setEscalating] = React.useState(null);
 
       const load = () => {
-        const qs = filter === 'closed' ? '?status=closed' : '';
-        fetch(`/admin/support/tickets${qs}`, { headers:{ Authorization:'Bearer '+token } })
+        const qs = new URLSearchParams();
+        if (filter === 'closed') qs.set('status', 'closed');
+        if (catFilter !== 'all') qs.set('category', catFilter);
+        fetch(`/admin/support/tickets?${qs}`, { headers:{ Authorization:'Bearer '+token } })
           .then(r=>r.json()).then(d=>setTickets(d.tickets||[])).catch(()=>setTickets([]));
       };
-      React.useEffect(load, [filter]);
+      React.useEffect(load, [filter, catFilter]);
 
       const closeTicket = async (id) => {
         setClosing(id);
         await fetch(`/admin/support/tickets/${id}/close`, { method:'POST', headers:{ Authorization:'Bearer '+token } });
         setClosing(null);
+        load();
+      };
+
+      const toggleEscalate = async (t) => {
+        const id = String(t._id);
+        setEscalating(id);
+        if (t.escalated_to_admin) {
+          await fetch(`/admin/support/tickets/${id}/unescalate`, { method:'POST', headers:{ Authorization:'Bearer '+token } });
+        } else {
+          const tag = window.prompt('Why escalate this to admin? (e.g. "vendor unresponsive", "angry customer", "needs refund approval")', '') || '';
+          await fetch(`/admin/support/tickets/${id}/escalate`, { method:'POST', headers:{ 'Content-Type':'application/json', Authorization:'Bearer '+token }, body: JSON.stringify({ tag }) });
+        }
+        setEscalating(null);
         load();
       };
 
@@ -17561,18 +17588,25 @@
       };
 
       const STATUS_COLOR = { open:'#60a5fa', in_progress:'#f59e0b', overdue:'#ef4444', closed:'#22c55e' };
-      const CAT_LABEL = { dispatch_delay:'⏳ Dispatch delay', return_exchange:'🔄 Return / Exchange', refund:'💰 Refund', general:'💬 General' };
+      const CAT_FILTERS = [['all','All types','💬'],['dispatch_delay','Delay','⏳'],['return_exchange','Exchange','🔄'],['refund','Refund','💰'],['cancellation','Cancellation','❌'],['general','General','💬']];
+      const CAT_LABEL = { dispatch_delay:'⏳ Dispatch delay', return_exchange:'🔄 Return / Exchange', refund:'💰 Refund', cancellation:'❌ Cancellation', general:'💬 General' };
 
       return (
-        <div style={{padding:'14px 16px',overflowY:'auto',WebkitOverflowScrolling:'touch',flex:1}}>
-          <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:14,flexWrap:'wrap',gap:8}}>
+        <div style={{padding:'14px 16px',overflowY:'auto',WebkitOverflowScrolling:'touch',flex:1,fontFamily:'var(--font-family)'}}>
+          <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:12,flexWrap:'wrap',gap:8}}>
             <div style={{fontWeight:700,fontSize:15}}>Support Tickets</div>
             <div style={{display:'flex',gap:6}}>
               {[['active','Active'],['closed','Closed']].map(([v,l])=>(
-                <button key={v} onClick={()=>setFilter(v)} style={{padding:'8px 16px',borderRadius:8,border:'1px solid var(--border)',background:filter===v?'var(--indigo)':'var(--bg-card)',color:filter===v?'#fff':'var(--text)',cursor:'pointer',fontSize:13,fontWeight:600}}>{l}</button>
+                <button key={v} onClick={()=>setFilter(v)} style={{padding:'8px 16px',borderRadius:8,border:'1px solid var(--border)',background:filter===v?'var(--indigo)':'var(--bg-card)',color:filter===v?'#fff':'var(--text)',cursor:'pointer',fontSize:13,fontWeight:600,fontFamily:'var(--font-family)'}}>{l}</button>
               ))}
-              <button onClick={load} style={{padding:'8px 14px',borderRadius:8,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--text)',cursor:'pointer',fontSize:13}}>↻</button>
+              <button onClick={load} style={{padding:'8px 14px',borderRadius:8,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--text)',cursor:'pointer',fontSize:13,fontFamily:'var(--font-family)'}}>↻</button>
             </div>
+          </div>
+
+          <div style={{display:'flex',gap:6,flexWrap:'wrap',marginBottom:14}}>
+            {CAT_FILTERS.map(([v,l,icon])=>(
+              <button key={v} onClick={()=>setCatFilter(v)} style={{padding:'5px 11px',borderRadius:99,fontSize:11,fontWeight:700,border:'1px solid '+(catFilter===v?'var(--indigo)':'var(--border)'),background:catFilter===v?'rgba(99,102,241,0.12)':'transparent',color:catFilter===v?'var(--indigo)':'var(--text-muted)',cursor:'pointer',fontFamily:'var(--font-family)'}}>{icon} {l}</button>
+            ))}
           </div>
 
           {tickets === null && <div style={{color:'var(--text-muted)',fontSize:13,padding:'32px 0',textAlign:'center'}}>Loading…</div>}
@@ -17584,16 +17618,21 @@
             const cd = fmtCountdown(t.sla_deadline);
             const statusColor = STATUS_COLOR[t.status] || '#94a3b8';
             const isOverdue = t.status === 'overdue';
+            const tid = String(t._id);
             return (
-              <div key={String(t._id)} style={{background:'var(--bg-card)',border:`1px solid ${isOverdue?'rgba(239,68,68,0.3)':'var(--border)'}`,borderLeft:`4px solid ${statusColor}`,borderRadius:12,padding:'14px 16px',marginBottom:12}}>
+              <div key={tid} style={{background:'var(--bg-card)',border:`1px solid ${t.escalated_to_admin?'rgba(168,85,247,0.4)':isOverdue?'rgba(239,68,68,0.3)':'var(--border)'}`,borderLeft:`4px solid ${t.escalated_to_admin?'#a855f7':statusColor}`,borderRadius:12,padding:'14px 16px',marginBottom:12}}>
                 <div style={{display:'flex',gap:8,marginBottom:8,flexWrap:'wrap',alignItems:'center'}}>
                   <span style={{background:statusColor+'22',color:statusColor,fontSize:10,fontWeight:700,padding:'3px 9px',borderRadius:99,textTransform:'uppercase',letterSpacing:'.06em'}}>{t.status.replace('_',' ')}</span>
+                  {t.escalated_to_admin && <span style={{background:'rgba(168,85,247,0.15)',color:'#a855f7',fontSize:10,fontWeight:700,padding:'3px 9px',borderRadius:99}}>🚨 ESCALATED{t.escalation_tag?`: ${t.escalation_tag}`:''}</span>}
                   <span style={{fontSize:12,color:'var(--text-muted)'}}>{CAT_LABEL[t.issue_category]||'💬'}</span>
-                  {t.order_name && <span style={{fontSize:13,fontWeight:700,color:'var(--text)'}}>{t.order_name}</span>}
-                  {t.customer_phone && <span style={{fontSize:12,color:'#60a5fa'}}>+91{t.customer_phone}</span>}
                   {filter === 'active' && <span style={{marginLeft:'auto',fontSize:13,fontWeight:700,color:cd.color,fontVariantNumeric:'tabular-nums'}}>{cd.text}</span>}
                 </div>
-                {t.last_customer_msg && <div style={{fontSize:13,color:'var(--text)',marginBottom:8,lineHeight:1.5,wordBreak:'break-word'}}>"{t.last_customer_msg}"</div>}
+                <div style={{display:'flex',alignItems:'baseline',gap:8,marginBottom:4,flexWrap:'wrap'}}>
+                  {t.customer_name && <span style={{fontSize:14,fontWeight:700,color:'var(--text)'}}>{t.customer_name}</span>}
+                  {t.order_name && <span style={{fontSize:13,fontWeight:600,color:'var(--indigo)'}}>{t.order_name.startsWith('#')?t.order_name:'#'+t.order_name}</span>}
+                  {t.customer_phone && <span style={{fontSize:12,color:'#60a5fa'}}>+91{t.customer_phone}</span>}
+                </div>
+                {(t.last_message || t.last_customer_msg) && <div style={{fontSize:13,color:'var(--text)',marginBottom:8,lineHeight:1.5,wordBreak:'break-word'}}>"{(t.last_message || t.last_customer_msg).slice(0,200)}"</div>}
                 {t.context_note && <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:6}}>Context: {t.context_note.slice(0,120)}</div>}
                 <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:10,display:'flex',flexWrap:'wrap',gap:8}}>
                   <span>{new Date(t.created_at).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</span>
@@ -17601,8 +17640,10 @@
                   {t.vendor_pinged_at && <span>📲 Vendor pinged</span>}
                 </div>
                 <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-                  {t.chat_id && <button onClick={()=>onOpenChat(t.chat_id)} style={{flex:'1 1 auto',padding:'9px 14px',borderRadius:8,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--indigo)',cursor:'pointer',fontSize:13,fontWeight:600}}>View chat →</button>}
-                  {filter === 'active' && <button onClick={()=>closeTicket(String(t._id))} disabled={closing===String(t._id)} style={{flex:'1 1 auto',padding:'9px 14px',borderRadius:8,border:'none',background:'rgba(34,197,94,0.15)',color:'#22c55e',cursor:'pointer',fontSize:13,fontWeight:600}}>{closing===String(t._id)?'Closing…':'✓ Close'}</button>}
+                  {t.chat_id && <button onClick={()=>onOpenChat(t.chat_id)} style={{flex:'1 1 auto',padding:'9px 14px',borderRadius:8,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--indigo)',cursor:'pointer',fontSize:13,fontWeight:600,fontFamily:'var(--font-family)'}}>💬 View chat</button>}
+                  {t.customer_phone && (()=>{ const wa = waLink(t.customer_phone); return wa ? <a href={wa} target="_blank" rel="noreferrer" style={{flex:'1 1 auto',padding:'9px 14px',borderRadius:8,border:'1px solid rgba(37,211,102,0.4)',background:'rgba(37,211,102,0.08)',color:'#25D366',cursor:'pointer',fontSize:13,fontWeight:600,textAlign:'center',textDecoration:'none'}}>📱 WhatsApp</a> : null; })()}
+                  {filter === 'active' && <button onClick={()=>closeTicket(tid)} disabled={closing===tid} style={{flex:'1 1 auto',padding:'9px 14px',borderRadius:8,border:'none',background:'rgba(34,197,94,0.15)',color:'#22c55e',cursor:'pointer',fontSize:13,fontWeight:600,fontFamily:'var(--font-family)'}}>{closing===tid?'Closing…':'✓ Resolve'}</button>}
+                  <button onClick={()=>toggleEscalate(t)} disabled={escalating===tid} style={{flex:'1 1 auto',padding:'9px 14px',borderRadius:8,border:'1px solid rgba(168,85,247,0.4)',background:t.escalated_to_admin?'rgba(168,85,247,0.15)':'transparent',color:'#a855f7',cursor:'pointer',fontSize:13,fontWeight:600,fontFamily:'var(--font-family)'}}>{escalating===tid?'…':t.escalated_to_admin?'Un-escalate':'🚨 Escalate'}</button>
                 </div>
               </div>
             );
@@ -18128,7 +18169,6 @@
                       <span style={{fontSize:14,fontWeight:c.unread?800:600,color:WA.text,flex:1,minWidth:0,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{custLabel(c)}</span>
                       <span style={{fontSize:10,color: c.unread?WA.accent:WA.textDim,fontWeight:c.unread?700:400,whiteSpace:'nowrap'}}>{elapsed(c.last_message?.created_at || c.created_at)}</span>
                     </div>
-                    {c.customer_name && c.order_name && <div style={{fontSize:10,color:WA.textDim,marginBottom:2}}>{c.order_name}</div>}
                     {c.last_message && <div style={{fontSize:12,color: c.unread?WA.text:WA.textDim,fontWeight:c.unread?600:400,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',marginBottom:5}}>
                       {c.last_message.sender!=='customer' ? '✓ ' : ''}{c.last_message.text}
                     </div>}
@@ -18172,7 +18212,6 @@
                     <div style={{flex:1,minWidth:0}}>
                       <div style={{fontSize:15,fontWeight:700,color:WA.text,display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
                         <span>{custLabel(selected)}</span>
-                        {selected.customer_name && selected.order_name && <span style={{fontSize:12,color:WA.textDim,fontWeight:500}}>· {selected.order_name}</span>}
                         {selected.vendor_names?.length > 0 && <span style={{fontSize:12,color:WA.textDim}}>· {selected.vendor_names.join(', ')}</span>}
                         <SourceBadge src={selected.source} />
                       </div>

@@ -33503,8 +33503,35 @@ app.post('/support/vendor-view/reply', async (req, res) => {
 // stage_started_at/dispatched_at fields the vendor's Orders page already
 // shows) so the chat list can surface "confirmed 14h ago, not dispatched
 // yet" without the vendor needing to flip over to the orders tab.
+// A WhatsApp chat's only identity at creation is the customer's own WA
+// profile pushname — often a single initial, nickname, or blank — so the
+// chat list showed that instead of anything useful whenever the chat wasn't
+// already linked to a specific order. order_meta is indexed by phone and
+// has every real order on file; matching it here (DB-only, no Shopify API
+// call, safe to run on every chat-list fetch) gives every chat a real
+// customer name + order number the same way a saved contact would, without
+// needing the chat to have been created from an order-linked flow at all.
+async function scMatchChatsToOrdersByPhone(chats) {
+  const phones = [...new Set(chats.map(c => {
+    const digits = String(c.customer_phone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
+    return digits.length === 10 ? digits : null;
+  }).filter(Boolean))];
+  if (!phones.length) return {};
+  const matches = await mdb.collection('order_meta').find(
+    { customer_phone: { $in: phones.map(p => new RegExp(p + '$')) } },
+    { projection: { customer_phone: 1, customer_name: 1, order_name: 1, shopify_created_at: 1, _id: 0 } }
+  ).sort({ shopify_created_at: -1 }).toArray();
+  const byPhone = {};
+  for (const m of matches) {
+    const digits = String(m.customer_phone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
+    if (digits.length === 10 && !byPhone[digits]) byPhone[digits] = m; // first = most recent, since sorted desc
+  }
+  return byPhone;
+}
+
 async function scEnrichChatsWithDispatchInfo(chats) {
   const orderIds = [...new Set(chats.map(c => c.shopify_order_id).filter(Boolean))];
+  const phoneMatches = await scMatchChatsToOrdersByPhone(chats);
   const stages = orderIds.length ? await mdb.collection('order_vendor_stage').find(
     { shopify_id: { $in: orderIds } },
     { projection: { shopify_id: 1, vendor_name: 1, stage: 1, stage_started_at: 1, dispatched_at: 1, _id: 0 } }
@@ -33545,9 +33572,19 @@ async function scEnrichChatsWithDispatchInfo(chats) {
     // always counts as "seen" since someone on our side was just in there.
     const unread = !!(last && last.sender === 'customer' &&
       (!c.admin_read_at || new Date(last.created_at).getTime() > new Date(c.admin_read_at).getTime()));
+    const digits = String(c.customer_phone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
+    const matched = digits.length === 10 ? phoneMatches[digits] : null;
     return {
       ...c, dispatch_info, category, unread,
       last_message: last ? { text: last.text, sender: last.sender, created_at: last.created_at } : null,
+      // The real customer name + their most recent order, matched by phone
+      // from order_meta — falls back to whatever was already on the chat
+      // (e.g. a WA pushname or a flow that already linked an order) when no
+      // match exists. matched_order_name is reported separately from
+      // order_name so the UI can show both when they disagree (the chat's
+      // own linked order vs. a more recent one from the same phone).
+      matched_customer_name: matched?.customer_name || null,
+      matched_order_name: matched?.order_name || null,
     };
   });
 }
@@ -34962,9 +34999,50 @@ app.post('/admin/support/chats/:id/category', requirePermission('supportchats'),
 app.get('/admin/support/tickets', requirePermission('supportchats'), async (req, res) => {
   try {
     const status = req.query.status; // 'open','in_progress','overdue','closed' or omit for all active
+    const category = req.query.category; // one of TICKET_CATEGORY_LABELS keys, or omit for all
     const query = status ? { status } : { status: { $in: ['open','in_progress','overdue'] } };
-    const tickets = await mdb.collection('support_tickets').find(query).sort({ created_at: -1 }).limit(100).toArray();
-    res.json({ tickets });
+    if (category && category !== 'all') query.issue_category = category;
+    const tickets = await mdb.collection('support_tickets').find(query).sort({ created_at: -1 }).limit(200).toArray();
+    // Same phone→order_meta match used for the chat list — a ticket's
+    // stored customer_name is often blank (set from whatever the chat had
+    // at creation time), so resolve the real name here too instead of
+    // showing just a phone number or nothing.
+    const phoneMatches = await scMatchChatsToOrdersByPhone(tickets);
+    const enriched = tickets.map(t => {
+      const digits = String(t.customer_phone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
+      const matched = digits.length === 10 ? phoneMatches[digits] : null;
+      return { ...t, customer_name: t.customer_name || matched?.customer_name || null, order_name: t.order_name || matched?.order_name || null };
+    });
+    res.json({ tickets: enriched });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// POST /admin/support/tickets/:id/escalate — flag a ticket for admin's own
+// direct attention (beyond the normal support-staff queue), with a short tag
+// explaining why (e.g. "vendor unresponsive", "angry customer", "needs
+// refund approval"). Purely a visibility flag — doesn't change status/SLA.
+app.post('/admin/support/tickets/:id/escalate', requirePermission('supportchats'), async (req, res) => {
+  try {
+    const { tag } = req.body || {};
+    const now = new Date().toISOString();
+    const r = await mdb.collection('support_tickets').updateOne(
+      { _id: new ObjectId(req.params.id) },
+      { $set: { escalated_to_admin: true, escalation_tag: (tag || '').slice(0, 80), escalated_at: now, updated_at: now } }
+    );
+    if (!r.matchedCount) return res.status(404).json({ error: 'Ticket not found' });
+    const t = await mdb.collection('support_tickets').findOne({ _id: new ObjectId(req.params.id) });
+    waAdminAlert(`🚨 Ticket escalated${tag ? ` — ${tag}` : ''}\nOrder: ${t?.order_name || '—'}\nPhone: ${t?.customer_phone || '—'}`, 'ticket_escalated').catch(() => {});
+    res.json({ success: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+// POST /admin/support/tickets/:id/unescalate — clear the flag once handled.
+app.post('/admin/support/tickets/:id/unescalate', requirePermission('supportchats'), async (req, res) => {
+  try {
+    await mdb.collection('support_tickets').updateOne(
+      { _id: new ObjectId(req.params.id) },
+      { $set: { escalated_to_admin: false, updated_at: new Date().toISOString() } }
+    );
+    res.json({ success: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -40710,20 +40788,32 @@ async function createSupportTicket(chat, contextNote) {
   if (existing) return existing;
   const allMsgs = await SC.messages(chat._id).catch(() => []);
   const custMsgs = allMsgs.filter(m => m.sender === 'customer').slice(-5);
+  // last_customer_msg kept as the full pipe-joined context (used nowhere as
+  // a display title) — last_message is the single most recent one, which is
+  // what any ticket list/title should actually show. Joining all 5 into one
+  // string and showing THAT as the title is what produced garbage like
+  // "is my order out ?|1|4580|4" whenever a customer split their message
+  // (or just their order number) across a few separate WhatsApp texts.
   const lastCust = custMsgs.map(m => (m.text || '').slice(0, 200)).join(' | ');
+  const lastMessage = (custMsgs[custMsgs.length - 1]?.text || '').slice(0, 300);
   const category = scTicketCategory(chat, custMsgs.map(m => m.text).join(' \n '));
   const now = new Date().toISOString();
   const slaDeadline = new Date(Date.now() + 8 * 3600000).toISOString(); // 8h SLA
   const r = await mdb.collection('support_tickets').insertOne({
     chat_id: String(chat._id),
     order_name: chat.order_name || null,
+    customer_name: chat.customer_name || null,
     customer_phone: chat.customer_phone || null,
     issue_category: category,
     context_tags: chat.tags || [],
     context_note: contextNote || '',
     last_customer_msg: lastCust.slice(0, 800),
+    last_message: lastMessage,
     status: 'open',
     assigned_to: null,
+    escalated_to_admin: false,
+    escalation_tag: null,
+    escalated_at: null,
     sla_deadline: slaDeadline,
     reminder_sent_at: null,
     vendor_pinged_at: null,
