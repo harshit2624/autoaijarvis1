@@ -35000,8 +35000,13 @@ app.get('/admin/support/tickets', requirePermission('supportchats'), async (req,
   try {
     const status = req.query.status; // 'open','in_progress','overdue','closed' or omit for all active
     const category = req.query.category; // one of TICKET_CATEGORY_LABELS keys, or omit for all
-    const query = status ? { status } : { status: { $in: ['open','in_progress','overdue'] } };
+    const onlyEscalated = req.query.escalated === '1';
+    // ?escalated=1 — the dedicated Escalated Tickets page wants every
+    // escalated ticket regardless of status (open or already closed), not
+    // just the default open/in_progress/overdue set.
+    const query = status ? { status } : (onlyEscalated ? {} : { status: { $in: ['open','in_progress','overdue'] } });
     if (category && category !== 'all') query.issue_category = category;
+    if (onlyEscalated) query.escalated_to_admin = true;
     const tickets = await mdb.collection('support_tickets').find(query).sort({ created_at: -1 }).limit(200).toArray();
     // Same phone→order_meta match used for the chat list — a ticket's
     // stored customer_name is often blank (set from whatever the chat had

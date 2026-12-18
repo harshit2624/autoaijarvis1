@@ -17259,6 +17259,136 @@
   /* ══════════════════════════════════
      SUPPORT CHATS — WhatsApp-style admin inbox
   ══════════════════════════════════ */
+  // Hoisted to module scope so it can be rendered standalone (Staff
+  // Tickets page, Escalated Tickets page) as well as inside the SupportChats
+  // drawer, which still just calls <TicketsPanel .../> unchanged.
+  const TicketsPanel = ({ token, now, onOpenChat, onlyEscalated }) => {
+    const [tickets, setTickets] = React.useState(null);
+    const [filter, setFilter] = React.useState('active'); // 'active' | 'closed'
+    const [catFilter, setCatFilter] = React.useState('all');
+    const [closing, setClosing] = React.useState(null);
+    const [escalating, setEscalating] = React.useState(null);
+
+    const load = () => {
+      const qs = new URLSearchParams();
+      if (filter === 'closed') qs.set('status', 'closed');
+      if (catFilter !== 'all') qs.set('category', catFilter);
+      if (onlyEscalated) qs.set('escalated', '1');
+      fetch(`/admin/support/tickets?${qs}`, { headers:{ Authorization:'Bearer '+token } })
+        .then(r=>r.json()).then(d=>setTickets(d.tickets||[])).catch(()=>setTickets([]));
+    };
+    React.useEffect(load, [filter, catFilter]);
+
+    const closeTicket = async (id) => {
+      setClosing(id);
+      await fetch(`/admin/support/tickets/${id}/close`, { method:'POST', headers:{ Authorization:'Bearer '+token } });
+      setClosing(null);
+      load();
+    };
+
+    const toggleEscalate = async (t) => {
+      const id = String(t._id);
+      setEscalating(id);
+      if (t.escalated_to_admin) {
+        await fetch(`/admin/support/tickets/${id}/unescalate`, { method:'POST', headers:{ Authorization:'Bearer '+token } });
+      } else {
+        const tag = window.prompt('Why escalate this to admin? (e.g. "vendor unresponsive", "angry customer", "needs refund approval")', '') || '';
+        await fetch(`/admin/support/tickets/${id}/escalate`, { method:'POST', headers:{ 'Content-Type':'application/json', Authorization:'Bearer '+token }, body: JSON.stringify({ tag }) });
+      }
+      setEscalating(null);
+      load();
+    };
+
+    const fmtCountdown = (deadline) => {
+      const ms = new Date(deadline).getTime() - now;
+      if (ms <= 0) return { text: 'Overdue', color: '#ef4444' };
+      const h = Math.floor(ms / 3600000);
+      const m = Math.floor((ms % 3600000) / 60000);
+      const color = h < 2 ? '#ef4444' : h < 5 ? '#f59e0b' : '#22c55e';
+      return { text: `${h}h ${m}m left`, color };
+    };
+
+    const STATUS_COLOR = { open:'#60a5fa', in_progress:'#f59e0b', overdue:'#ef4444', closed:'#22c55e' };
+    const CAT_FILTERS = [['all','All types','💬'],['dispatch_delay','Delay','⏳'],['return_exchange','Exchange','🔄'],['refund','Refund','💰'],['cancellation','Cancellation','❌'],['general','General','💬']];
+    const CAT_LABEL = { dispatch_delay:'⏳ Dispatch delay', return_exchange:'🔄 Return / Exchange', refund:'💰 Refund', cancellation:'❌ Cancellation', general:'💬 General' };
+
+    return (
+      <div style={{padding:'14px 16px',overflowY:'auto',WebkitOverflowScrolling:'touch',flex:1,fontFamily:'var(--font-family)'}}>
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:12,flexWrap:'wrap',gap:8}}>
+          <div style={{fontWeight:700,fontSize:15}}>{onlyEscalated ? '🚨 Escalated Tickets' : 'Support Tickets'}</div>
+          <div style={{display:'flex',gap:6}}>
+            {[['active','Active'],['closed','Closed']].map(([v,l])=>(
+              <button key={v} onClick={()=>setFilter(v)} style={{padding:'8px 16px',borderRadius:8,border:'1px solid var(--border)',background:filter===v?'var(--indigo)':'var(--bg-card)',color:filter===v?'#fff':'var(--text)',cursor:'pointer',fontSize:13,fontWeight:600,fontFamily:'var(--font-family)'}}>{l}</button>
+            ))}
+            <button onClick={load} style={{padding:'8px 14px',borderRadius:8,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--text)',cursor:'pointer',fontSize:13,fontFamily:'var(--font-family)'}}>↻</button>
+          </div>
+        </div>
+
+        <div style={{display:'flex',gap:6,flexWrap:'wrap',marginBottom:14}}>
+          {CAT_FILTERS.map(([v,l,icon])=>(
+            <button key={v} onClick={()=>setCatFilter(v)} style={{padding:'5px 11px',borderRadius:99,fontSize:11,fontWeight:700,border:'1px solid '+(catFilter===v?'var(--indigo)':'var(--border)'),background:catFilter===v?'rgba(99,102,241,0.12)':'transparent',color:catFilter===v?'var(--indigo)':'var(--text-muted)',cursor:'pointer',fontFamily:'var(--font-family)'}}>{icon} {l}</button>
+          ))}
+        </div>
+
+        {tickets === null && <div style={{color:'var(--text-muted)',fontSize:13,padding:'32px 0',textAlign:'center'}}>Loading…</div>}
+        {tickets?.length === 0 && <div style={{color:'var(--text-muted)',fontSize:13,padding:'40px 0',textAlign:'center'}}>
+          {filter === 'active' ? '✅ No open tickets right now' : 'No closed tickets found'}
+        </div>}
+
+        {tickets?.map(t => {
+          const cd = fmtCountdown(t.sla_deadline);
+          const statusColor = STATUS_COLOR[t.status] || '#94a3b8';
+          const isOverdue = t.status === 'overdue';
+          const tid = String(t._id);
+          return (
+            <div key={tid} style={{background:'var(--bg-card)',border:`1px solid ${t.escalated_to_admin?'rgba(168,85,247,0.4)':isOverdue?'rgba(239,68,68,0.3)':'var(--border)'}`,borderLeft:`4px solid ${t.escalated_to_admin?'#a855f7':statusColor}`,borderRadius:12,padding:'14px 16px',marginBottom:12}}>
+              <div style={{display:'flex',gap:8,marginBottom:8,flexWrap:'wrap',alignItems:'center'}}>
+                <span style={{background:statusColor+'22',color:statusColor,fontSize:10,fontWeight:700,padding:'3px 9px',borderRadius:99,textTransform:'uppercase',letterSpacing:'.06em'}}>{t.status.replace('_',' ')}</span>
+                {t.escalated_to_admin && <span style={{background:'rgba(168,85,247,0.15)',color:'#a855f7',fontSize:10,fontWeight:700,padding:'3px 9px',borderRadius:99}}>🚨 ESCALATED{t.escalation_tag?`: ${t.escalation_tag}`:''}</span>}
+                <span style={{fontSize:12,color:'var(--text-muted)'}}>{CAT_LABEL[t.issue_category]||'💬'}</span>
+                {filter === 'active' && <span style={{marginLeft:'auto',fontSize:13,fontWeight:700,color:cd.color,fontVariantNumeric:'tabular-nums'}}>{cd.text}</span>}
+              </div>
+              <div style={{display:'flex',alignItems:'baseline',gap:8,marginBottom:4,flexWrap:'wrap'}}>
+                {t.customer_name && <span style={{fontSize:14,fontWeight:700,color:'var(--text)'}}>{t.customer_name}</span>}
+                {t.order_name && <span style={{fontSize:13,fontWeight:600,color:'var(--indigo)'}}>{t.order_name.startsWith('#')?t.order_name:'#'+t.order_name}</span>}
+                {t.customer_phone && <span style={{fontSize:12,color:'#60a5fa'}}>+91{t.customer_phone}</span>}
+              </div>
+              {(t.last_message || t.last_customer_msg) && <div style={{fontSize:13,color:'var(--text)',marginBottom:8,lineHeight:1.5,wordBreak:'break-word'}}>"{(t.last_message || t.last_customer_msg).slice(0,200)}"</div>}
+              {t.context_note && <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:6}}>Context: {t.context_note.slice(0,120)}</div>}
+              <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:10,display:'flex',flexWrap:'wrap',gap:8}}>
+                <span>{new Date(t.created_at).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</span>
+                {t.reminder_sent_at && <span>⏰ Reminded</span>}
+                {t.vendor_pinged_at && <span>📲 Vendor pinged</span>}
+              </div>
+              <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+                {t.chat_id && <button onClick={()=>onOpenChat(t.chat_id)} style={{flex:'1 1 auto',padding:'9px 14px',borderRadius:8,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--indigo)',cursor:'pointer',fontSize:13,fontWeight:600,fontFamily:'var(--font-family)'}}>💬 View chat</button>}
+                {t.customer_phone && (()=>{ const wa = waLink(t.customer_phone); return wa ? <a href={wa} target="_blank" rel="noreferrer" style={{flex:'1 1 auto',padding:'9px 14px',borderRadius:8,border:'1px solid rgba(37,211,102,0.4)',background:'rgba(37,211,102,0.08)',color:'#25D366',cursor:'pointer',fontSize:13,fontWeight:600,textAlign:'center',textDecoration:'none'}}>📱 WhatsApp</a> : null; })()}
+                {filter === 'active' && <button onClick={()=>closeTicket(tid)} disabled={closing===tid} style={{flex:'1 1 auto',padding:'9px 14px',borderRadius:8,border:'none',background:'rgba(34,197,94,0.15)',color:'#22c55e',cursor:'pointer',fontSize:13,fontWeight:600,fontFamily:'var(--font-family)'}}>{closing===tid?'Closing…':'✓ Resolve'}</button>}
+                <button onClick={()=>toggleEscalate(t)} disabled={escalating===tid} style={{flex:'1 1 auto',padding:'9px 14px',borderRadius:8,border:'1px solid rgba(168,85,247,0.4)',background:t.escalated_to_admin?'rgba(168,85,247,0.15)':'transparent',color:'#a855f7',cursor:'pointer',fontSize:13,fontWeight:600,fontFamily:'var(--font-family)'}}>{escalating===tid?'…':t.escalated_to_admin?'Un-escalate':'🚨 Escalate'}</button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  // Standalone full-page wrapper around TicketsPanel — used by the
+  // "Support Tickets" (staff, gated on the supportchats permission) and
+  // "Escalated Tickets" (admin-only) nav items, so support staff get a
+  // dedicated list of open tickets (WhatsApp / Resolve / Escalate) without
+  // needing full chat-inbox access.
+  function StandaloneTicketsPage({ token, onlyEscalated, onGoToChat }) {
+    const [now, setNow] = useState(Date.now());
+    useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
+    const onOpenChat = (chatId) => { window.__openSupportChatId = chatId; onGoToChat(); };
+    return (
+      <div className="card" style={{padding:0,maxWidth:820,margin:'0 auto'}}>
+        <TicketsPanel token={token} now={now} onOpenChat={onOpenChat} onlyEscalated={onlyEscalated} />
+      </div>
+    );
+  }
+
   function SupportChats({ token }) {
     const [chats,      setChats]      = useState([]);
     const [loading,    setLoading]    = useState(true);
@@ -17310,6 +17440,18 @@
         .then(r => r.json()).then(d => setChats(d.chats || [])).catch(()=>{}).finally(() => { if (!silent) setLoading(false); });
     };
     useEffect(() => { loadChats(); const t = setInterval(() => loadChats(null, { silent: true }), 8000); return () => clearInterval(t); }, [source]);
+
+    // Handoff from the standalone Support Tickets / Escalated Tickets pages'
+    // "View chat" button — same window-global pattern already used for
+    // Orders→Returns (window.__openReturnRequestId) and Delays→Orders
+    // (window.__openOrderId), since this chat list lives in its own
+    // component with no direct prop path from those other pages.
+    useEffect(() => {
+      if (!window.__openSupportChatId) return;
+      setSelectedId(window.__openSupportChatId);
+      setMobileShowDetail(true);
+      window.__openSupportChatId = null;
+    }, [chats]);
 
     const switchSource = (s) => { setSource(s); setSelectedId(null); loadChats(s); };
 
@@ -17542,115 +17684,6 @@
     const SEV_COLOR = { high:'#ef4444', medium:'#f59e0b', low:'#6366f1' };
     const CAT_LABEL = { wrong_answer:'Wrong Answer', bot_confusion:'Bot Confused', customer_frustration:'Frustrated Customer', unresolved_escalation:'Unresolved Escalation', repeated_issue:'Repeated Issue', missing_info:'Missing Info', slow_response:'Slow Response', other:'Other' };
 
-    const TicketsPanel = ({ token, now, onOpenChat }) => {
-      const [tickets, setTickets] = React.useState(null);
-      const [filter, setFilter] = React.useState('active'); // 'active' | 'closed'
-      const [catFilter, setCatFilter] = React.useState('all');
-      const [closing, setClosing] = React.useState(null);
-      const [escalating, setEscalating] = React.useState(null);
-
-      const load = () => {
-        const qs = new URLSearchParams();
-        if (filter === 'closed') qs.set('status', 'closed');
-        if (catFilter !== 'all') qs.set('category', catFilter);
-        fetch(`/admin/support/tickets?${qs}`, { headers:{ Authorization:'Bearer '+token } })
-          .then(r=>r.json()).then(d=>setTickets(d.tickets||[])).catch(()=>setTickets([]));
-      };
-      React.useEffect(load, [filter, catFilter]);
-
-      const closeTicket = async (id) => {
-        setClosing(id);
-        await fetch(`/admin/support/tickets/${id}/close`, { method:'POST', headers:{ Authorization:'Bearer '+token } });
-        setClosing(null);
-        load();
-      };
-
-      const toggleEscalate = async (t) => {
-        const id = String(t._id);
-        setEscalating(id);
-        if (t.escalated_to_admin) {
-          await fetch(`/admin/support/tickets/${id}/unescalate`, { method:'POST', headers:{ Authorization:'Bearer '+token } });
-        } else {
-          const tag = window.prompt('Why escalate this to admin? (e.g. "vendor unresponsive", "angry customer", "needs refund approval")', '') || '';
-          await fetch(`/admin/support/tickets/${id}/escalate`, { method:'POST', headers:{ 'Content-Type':'application/json', Authorization:'Bearer '+token }, body: JSON.stringify({ tag }) });
-        }
-        setEscalating(null);
-        load();
-      };
-
-      const fmtCountdown = (deadline) => {
-        const ms = new Date(deadline).getTime() - now;
-        if (ms <= 0) return { text: 'Overdue', color: '#ef4444' };
-        const h = Math.floor(ms / 3600000);
-        const m = Math.floor((ms % 3600000) / 60000);
-        const color = h < 2 ? '#ef4444' : h < 5 ? '#f59e0b' : '#22c55e';
-        return { text: `${h}h ${m}m left`, color };
-      };
-
-      const STATUS_COLOR = { open:'#60a5fa', in_progress:'#f59e0b', overdue:'#ef4444', closed:'#22c55e' };
-      const CAT_FILTERS = [['all','All types','💬'],['dispatch_delay','Delay','⏳'],['return_exchange','Exchange','🔄'],['refund','Refund','💰'],['cancellation','Cancellation','❌'],['general','General','💬']];
-      const CAT_LABEL = { dispatch_delay:'⏳ Dispatch delay', return_exchange:'🔄 Return / Exchange', refund:'💰 Refund', cancellation:'❌ Cancellation', general:'💬 General' };
-
-      return (
-        <div style={{padding:'14px 16px',overflowY:'auto',WebkitOverflowScrolling:'touch',flex:1,fontFamily:'var(--font-family)'}}>
-          <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:12,flexWrap:'wrap',gap:8}}>
-            <div style={{fontWeight:700,fontSize:15}}>Support Tickets</div>
-            <div style={{display:'flex',gap:6}}>
-              {[['active','Active'],['closed','Closed']].map(([v,l])=>(
-                <button key={v} onClick={()=>setFilter(v)} style={{padding:'8px 16px',borderRadius:8,border:'1px solid var(--border)',background:filter===v?'var(--indigo)':'var(--bg-card)',color:filter===v?'#fff':'var(--text)',cursor:'pointer',fontSize:13,fontWeight:600,fontFamily:'var(--font-family)'}}>{l}</button>
-              ))}
-              <button onClick={load} style={{padding:'8px 14px',borderRadius:8,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--text)',cursor:'pointer',fontSize:13,fontFamily:'var(--font-family)'}}>↻</button>
-            </div>
-          </div>
-
-          <div style={{display:'flex',gap:6,flexWrap:'wrap',marginBottom:14}}>
-            {CAT_FILTERS.map(([v,l,icon])=>(
-              <button key={v} onClick={()=>setCatFilter(v)} style={{padding:'5px 11px',borderRadius:99,fontSize:11,fontWeight:700,border:'1px solid '+(catFilter===v?'var(--indigo)':'var(--border)'),background:catFilter===v?'rgba(99,102,241,0.12)':'transparent',color:catFilter===v?'var(--indigo)':'var(--text-muted)',cursor:'pointer',fontFamily:'var(--font-family)'}}>{icon} {l}</button>
-            ))}
-          </div>
-
-          {tickets === null && <div style={{color:'var(--text-muted)',fontSize:13,padding:'32px 0',textAlign:'center'}}>Loading…</div>}
-          {tickets?.length === 0 && <div style={{color:'var(--text-muted)',fontSize:13,padding:'40px 0',textAlign:'center'}}>
-            {filter === 'active' ? '✅ No open tickets right now' : 'No closed tickets found'}
-          </div>}
-
-          {tickets?.map(t => {
-            const cd = fmtCountdown(t.sla_deadline);
-            const statusColor = STATUS_COLOR[t.status] || '#94a3b8';
-            const isOverdue = t.status === 'overdue';
-            const tid = String(t._id);
-            return (
-              <div key={tid} style={{background:'var(--bg-card)',border:`1px solid ${t.escalated_to_admin?'rgba(168,85,247,0.4)':isOverdue?'rgba(239,68,68,0.3)':'var(--border)'}`,borderLeft:`4px solid ${t.escalated_to_admin?'#a855f7':statusColor}`,borderRadius:12,padding:'14px 16px',marginBottom:12}}>
-                <div style={{display:'flex',gap:8,marginBottom:8,flexWrap:'wrap',alignItems:'center'}}>
-                  <span style={{background:statusColor+'22',color:statusColor,fontSize:10,fontWeight:700,padding:'3px 9px',borderRadius:99,textTransform:'uppercase',letterSpacing:'.06em'}}>{t.status.replace('_',' ')}</span>
-                  {t.escalated_to_admin && <span style={{background:'rgba(168,85,247,0.15)',color:'#a855f7',fontSize:10,fontWeight:700,padding:'3px 9px',borderRadius:99}}>🚨 ESCALATED{t.escalation_tag?`: ${t.escalation_tag}`:''}</span>}
-                  <span style={{fontSize:12,color:'var(--text-muted)'}}>{CAT_LABEL[t.issue_category]||'💬'}</span>
-                  {filter === 'active' && <span style={{marginLeft:'auto',fontSize:13,fontWeight:700,color:cd.color,fontVariantNumeric:'tabular-nums'}}>{cd.text}</span>}
-                </div>
-                <div style={{display:'flex',alignItems:'baseline',gap:8,marginBottom:4,flexWrap:'wrap'}}>
-                  {t.customer_name && <span style={{fontSize:14,fontWeight:700,color:'var(--text)'}}>{t.customer_name}</span>}
-                  {t.order_name && <span style={{fontSize:13,fontWeight:600,color:'var(--indigo)'}}>{t.order_name.startsWith('#')?t.order_name:'#'+t.order_name}</span>}
-                  {t.customer_phone && <span style={{fontSize:12,color:'#60a5fa'}}>+91{t.customer_phone}</span>}
-                </div>
-                {(t.last_message || t.last_customer_msg) && <div style={{fontSize:13,color:'var(--text)',marginBottom:8,lineHeight:1.5,wordBreak:'break-word'}}>"{(t.last_message || t.last_customer_msg).slice(0,200)}"</div>}
-                {t.context_note && <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:6}}>Context: {t.context_note.slice(0,120)}</div>}
-                <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:10,display:'flex',flexWrap:'wrap',gap:8}}>
-                  <span>{new Date(t.created_at).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</span>
-                  {t.reminder_sent_at && <span>⏰ Reminded</span>}
-                  {t.vendor_pinged_at && <span>📲 Vendor pinged</span>}
-                </div>
-                <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-                  {t.chat_id && <button onClick={()=>onOpenChat(t.chat_id)} style={{flex:'1 1 auto',padding:'9px 14px',borderRadius:8,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--indigo)',cursor:'pointer',fontSize:13,fontWeight:600,fontFamily:'var(--font-family)'}}>💬 View chat</button>}
-                  {t.customer_phone && (()=>{ const wa = waLink(t.customer_phone); return wa ? <a href={wa} target="_blank" rel="noreferrer" style={{flex:'1 1 auto',padding:'9px 14px',borderRadius:8,border:'1px solid rgba(37,211,102,0.4)',background:'rgba(37,211,102,0.08)',color:'#25D366',cursor:'pointer',fontSize:13,fontWeight:600,textAlign:'center',textDecoration:'none'}}>📱 WhatsApp</a> : null; })()}
-                  {filter === 'active' && <button onClick={()=>closeTicket(tid)} disabled={closing===tid} style={{flex:'1 1 auto',padding:'9px 14px',borderRadius:8,border:'none',background:'rgba(34,197,94,0.15)',color:'#22c55e',cursor:'pointer',fontSize:13,fontWeight:600,fontFamily:'var(--font-family)'}}>{closing===tid?'Closing…':'✓ Resolve'}</button>}
-                  <button onClick={()=>toggleEscalate(t)} disabled={escalating===tid} style={{flex:'1 1 auto',padding:'9px 14px',borderRadius:8,border:'1px solid rgba(168,85,247,0.4)',background:t.escalated_to_admin?'rgba(168,85,247,0.15)':'transparent',color:'#a855f7',cursor:'pointer',fontSize:13,fontWeight:600,fontFamily:'var(--font-family)'}}>{escalating===tid?'…':t.escalated_to_admin?'Un-escalate':'🚨 Escalate'}</button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      );
-    };
 
     const StaffPerformancePanel = ({ token }) => {
       const [staff, setStaff] = React.useState(null);
@@ -22125,6 +22158,8 @@
       { id:'leakage',     icon:'🔻', label:'Revenue Leakage', section:'finance' },
       { id:'brains',      icon:'🧠', label:'Brains',        section:'finance' },
       { id:'supportchats', icon:'💬', label:'Support Chats', section:'main' },
+      { id:'supporttickets', icon:'🎫', label:'Support Tickets', section:'main', permId:'supportchats' },
+      { id:'escalatedtickets', icon:'🚨', label:'Escalated Tickets', section:'main', adminOnly:true },
       { id:'whatsapp',    icon:'📱', label:'WhatsApp Bot',  section:'main' },
       { id:'pixeltracker', icon:'🎯', label:'Pixel Tracker',  section:'main' },
       { id:'siteanalytics', icon:'📈', label:'Site Analytics', section:'main' },
@@ -22150,7 +22185,7 @@
       { id:'brandreport',      icon:'📄', label:'Brand Report',          section:'vendors' },
       { id:'careers',          icon:'🧑‍💼', label:'Job Applications',   section:'finance', external:'/careers-applications.html' },
     ];
-    const visibleNavItems = navItems.filter(n => n.adminOnly ? isAdmin : canSee(n.id));
+    const visibleNavItems = navItems.filter(n => n.adminOnly ? isAdmin : canSee(n.permId || n.id));
     const sections = [...new Set(visibleNavItems.map(n=>n.section))];
     const sectionLabels = { main:'Management', finance:'Finance & Logs', vendors:'Vendors & Reports' };
 
@@ -22269,6 +22304,8 @@
           {view==='reports'     && <Reports token={token}/>}
           {view==='brains'      && <Brains token={token}/>}
           {view==='supportchats' && <SupportChats token={token}/>}
+          {view==='supporttickets' && <StandaloneTicketsPage token={token} onGoToChat={()=>setView('supportchats')}/>}
+          {view==='escalatedtickets' && <StandaloneTicketsPage token={token} onlyEscalated onGoToChat={()=>setView('supportchats')}/>}
           {view==='whatsapp'    && <WhatsAppSettings token={token}/>}
           {view==='pixeltracker' && <PixelTracker token={token}/>}
           {view==='siteanalytics' && <SiteAnalytics token={token}/>}
