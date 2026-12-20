@@ -125,7 +125,14 @@ const onboardUpload = multer({ storage: multer.memoryStorage(), limits: { fileSi
 }});
 
 // ── MongoDB connection ─────────────────────────────────────────────────────
-const MONGO_URI = process.env.MONGO_URI || "mongodb+srv://sicos2725:Harshit4321@cluster27.i8cmlu4.mongodb.net/jarvis?appName=Cluster27";
+// No hardcoded fallback here — a real connection string with live
+// credentials used to be committed in source. There's no safe "degraded"
+// mode for a missing DB, so this fails loudly at boot instead.
+if (!process.env.MONGO_URI) {
+  console.error("❌ MONGO_URI is not set. Set it in your environment before starting the server.");
+  process.exit(1);
+}
+const MONGO_URI = process.env.MONGO_URI;
 let mdb = null; // MongoDB database handle — null until connected
 
 async function startServer() {
@@ -2013,8 +2020,20 @@ setInterval(() => {
   }
 }, 30 * 60 * 1000).unref();
 
+// Secrets/passwords must come from env vars — no hardcoded literal fallback
+// (several used to ship a real literal default in source, which is now
+// public). If an env var is missing, generate a random per-boot value
+// instead of crashing, so a misconfigured deploy degrades (that login/
+// feature needs the env var set) rather than failing the whole server.
+function envSecretOrRandom(name, fallbackLenBytes = 24) {
+  const v = process.env[name];
+  if (v) return v;
+  console.warn(`⚠️  ${name} not set — using a random per-boot value. Set ${name} in your environment to fix this.`);
+  return crypto.randomBytes(fallbackLenBytes).toString('hex');
+}
+
 // ── Admin auth ────────────────────────────────────────────────────────────
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "CROSCROWAdmin@00";
+const ADMIN_PASSWORD = envSecretOrRandom('ADMIN_PASSWORD');
 // Admin sessions stored in MongoDB — survives server restarts/redeploys
 async function adminAuth(req, res, next) {
   const token = ((req.headers.authorization || "").replace("Bearer ", "") || req.query.token || "").trim();
@@ -6877,7 +6896,7 @@ app.post("/jarvis", async (req, res) => {
 // VENDOR PORTAL
 // ══════════════════════════════════════════════════════════════════════════
 
-const VENDOR_PASSWORD      = process.env.VENDOR_PASSWORD || "Croscrow@00";
+const VENDOR_PASSWORD      = envSecretOrRandom('VENDOR_PASSWORD');
 const DEFAULT_VENDOR_PASS  = "Croscrow@00";
 const vendorSessions       = new Map(); // token → { vendorName, expiresAt }
 
@@ -9205,7 +9224,7 @@ app.post("/admin/orders/:id/tag", requirePermission('orders'), async (req, res) 
 // Demo login for client-facing panels (e.g. Antortiq CDC demo) — separate password, full read token
 app.post("/demo/login", loginRateLimit('demo'), async (req, res) => {
   const { password } = req.body || {};
-  const DEMO_PASS = process.env.DEMO_PASSWORD || "crew2025";
+  const DEMO_PASS = envSecretOrRandom('DEMO_PASSWORD');
   if (password !== DEMO_PASS) return res.status(401).json({ error: "Invalid demo password." });
   const token = crypto.randomBytes(32).toString("hex");
   const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -19313,7 +19332,7 @@ app.get("/admin/vendor-sync/croscrow-products", adminAuth, async (req, res) => {
 });
 
 // ── Penalty helpers ───────────────────────────────────────────────────────
-const PENALTY_SECRET = process.env.PENALTY_SECRET || "jarvis-penalty-secret-2024";
+const PENALTY_SECRET = envSecretOrRandom('PENALTY_SECRET', 32);
 
 function penaltyToken(shopifyId, vendorName) {
   return crypto.createHmac('sha256', PENALTY_SECRET)
@@ -21836,7 +21855,7 @@ app.get('/diwali-soiree/check-in', (req, res) => {
 // password — deliberately separate and lower-privilege. Its token only
 // ever authorizes the two ticket-scan endpoints below, never the admin
 // panel, the dashboard, or anything financial.
-const DIWALI_GATE_PASSWORD = process.env.DIWALI_GATE_PASSWORD || 'creates';
+const DIWALI_GATE_PASSWORD = envSecretOrRandom('DIWALI_GATE_PASSWORD', 12);
 app.post('/event/diwali-soiree/gate-login', async (req, res) => {
   try {
     const { password } = req.body || {};
@@ -32929,7 +32948,7 @@ const SC = {
 
 function signSupportToken(chatId, vendorName) {
   const payload = `${chatId}.${Buffer.from(vendorName).toString('base64url')}.${Date.now() + 30*24*3600*1000}`;
-  const sig = crypto.createHmac('sha256', process.env.VENDOR_APP_SECRET || 'fallback-secret').update(payload).digest('hex').slice(0, 24);
+  const sig = crypto.createHmac('sha256', envSecretOrRandom('VENDOR_APP_SECRET', 32)).update(payload).digest('hex').slice(0, 24);
   return Buffer.from(`${payload}.${sig}`).toString('base64url');
 }
 function verifySupportToken(token) {
@@ -32937,7 +32956,7 @@ function verifySupportToken(token) {
     const decoded = Buffer.from(token, 'base64url').toString('utf8');
     const [chatId, vendorB64, expiry, sig] = decoded.split('.');
     const payload = `${chatId}.${vendorB64}.${expiry}`;
-    const expectedSig = crypto.createHmac('sha256', process.env.VENDOR_APP_SECRET || 'fallback-secret').update(payload).digest('hex').slice(0, 24);
+    const expectedSig = crypto.createHmac('sha256', envSecretOrRandom('VENDOR_APP_SECRET', 32)).update(payload).digest('hex').slice(0, 24);
     if (sig !== expectedSig) return null;
     if (Date.now() > parseInt(expiry)) return null;
     return { chatId, vendorName: Buffer.from(vendorB64, 'base64url').toString('utf8') };
