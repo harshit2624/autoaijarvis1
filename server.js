@@ -23,6 +23,18 @@ const express    = require("express");
 const cors       = require("cors");
 const crypto     = require("crypto");
 const path       = require("path");
+
+// Escapes regex metacharacters in untrusted input before it's ever dropped
+// into `new RegExp(...)` — confirmed live that /vendor/login built a regex
+// directly from the raw submitted username with zero escaping, so a
+// username like ".*" matched the FIRST vendor_profiles doc in collection
+// order regardless of the real username (regex/NoSQL injection), and a
+// catastrophic-backtracking pattern could hang the query (ReDoS), both
+// reachable unauthenticated. Every `new RegExp(<user input>)` call site in
+// this file must go through this first.
+function escapeRegex(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 const fs         = require("fs");
 const fetch      = (...a) => import("node-fetch").then(({ default: f }) => f(...a));
 const nodemailer = require("nodemailer");
@@ -1966,6 +1978,41 @@ async function applyTagMappings(orderId, tags, financialStatus) {
   }
 }
 
+// ── Login brute-force throttle ───────────────────────────────────────────
+// Simple in-memory sliding-window limiter, keyed per (scope + IP + username),
+// shared by the admin/vendor/staff login endpoints — none of them had any
+// rate limiting before, so any password could be brute-forced with no
+// lockout, delay or CAPTCHA. Not distributed-safe (per-process only), but
+// this app runs a single instance, so that's acceptable.
+const loginAttempts = new Map(); // key → { count, firstAt }
+const LOGIN_WINDOW_MS = 10 * 60 * 1000; // 10 min window
+const LOGIN_MAX_ATTEMPTS = 8;
+function loginRateLimit(scope) {
+  return (req, res, next) => {
+    const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+    const uname = String((req.body && req.body.username) || '').toLowerCase().trim();
+    const key = `${scope}:${ip}:${uname}`;
+    const now = Date.now();
+    const entry = loginAttempts.get(key);
+    if (entry && now - entry.firstAt < LOGIN_WINDOW_MS) {
+      if (entry.count >= LOGIN_MAX_ATTEMPTS) {
+        const retryAfterSec = Math.ceil((entry.firstAt + LOGIN_WINDOW_MS - now) / 1000);
+        return res.status(429).json({ error: `Too many login attempts. Try again in ${Math.ceil(retryAfterSec / 60)} minute(s).` });
+      }
+      entry.count++;
+    } else {
+      loginAttempts.set(key, { count: 1, firstAt: now });
+    }
+    next();
+  };
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, entry] of loginAttempts) {
+    if (now - entry.firstAt > LOGIN_WINDOW_MS) loginAttempts.delete(key);
+  }
+}, 30 * 60 * 1000).unref();
+
 // ── Admin auth ────────────────────────────────────────────────────────────
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "CROSCROWAdmin@00";
 // Admin sessions stored in MongoDB — survives server restarts/redeploys
@@ -1991,16 +2038,43 @@ async function adminAuth(req, res, next) {
 // ['orders']) — the sidebar only renders pages they have permission for,
 // and (critically) the backend enforces it too via requirePermission(),
 // so hiding the UI isn't the only protection.
+// Per-user-salted, memory-hard password hashing (scrypt). New/changed
+// passwords are stored as `scrypt$<salt>$<hash>`. verifyPasswordAny() still
+// accepts the old static-salt SHA-256 hashes so existing accounts keep
+// working, and callers re-hash to the new format on a successful legacy
+// login (transparent migration — see staffLoginHandler/vendor login below).
+function hashPasswordScrypt(plain) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(plain), salt, 64).toString('hex');
+  return `scrypt$${salt}$${hash}`;
+}
+function verifyPasswordAny(plain, stored, legacySalt) {
+  if (typeof stored === 'string' && stored.startsWith('scrypt$')) {
+    const [, salt, hash] = stored.split('$');
+    if (!salt || !hash) return false;
+    const hashBuf = Buffer.from(hash, 'hex');
+    const testBuf = crypto.scryptSync(String(plain), salt, 64);
+    return hashBuf.length === testBuf.length && crypto.timingSafeEqual(hashBuf, testBuf);
+  }
+  const legacy = crypto.createHash('sha256').update(String(plain) + legacySalt).digest('hex');
+  const legacyBuf = Buffer.from(legacy, 'hex');
+  const storedBuf = Buffer.from(String(stored || ''), 'hex');
+  return legacyBuf.length === storedBuf.length && crypto.timingSafeEqual(legacyBuf, storedBuf);
+}
+
 function hashStaffPassword(plain) {
-  return crypto.createHash('sha256').update(plain + 'jarvis-staff-salt-2024').digest('hex');
+  return hashPasswordScrypt(plain);
 }
 
 async function staffLoginHandler(req, res) {
   const { username, password } = req.body || {};
   if (!username || !password) return res.status(400).json({ error: 'Username and password required.' });
   const staff = await mdb.collection('staff_accounts').findOne({ username: username.trim() });
-  if (!staff || staff.password_hash !== hashStaffPassword(password)) {
+  if (!staff || !verifyPasswordAny(password, staff.password_hash, 'jarvis-staff-salt-2024')) {
     return res.status(401).json({ error: 'Invalid username or password.' });
+  }
+  if (!String(staff.password_hash).startsWith('scrypt$')) {
+    await mdb.collection('staff_accounts').updateOne({ _id: staff._id }, { $set: { password_hash: hashPasswordScrypt(password) } }).catch(() => {});
   }
   const token = crypto.randomBytes(32).toString('hex');
   const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
@@ -2082,7 +2156,7 @@ function requireAnyPermission(perms) {
   };
 }
 
-app.post('/staff/login', staffLoginHandler);
+app.post('/staff/login', loginRateLimit('staff'), staffLoginHandler);
 app.post('/staff/logout', async (req, res) => {
   const token = (req.headers.authorization || "").replace("Bearer ", "").trim();
   await mdb.collection('staff_sessions').deleteOne({ token });
@@ -3125,7 +3199,16 @@ app.delete("/admin/webhooks/:id", adminAuth, async (req, res) => {
 // ══════════════════════════════════════════════════════════════════════════
 function verifyShopifyHmac(req) {
   const hmac = req.headers["x-shopify-hmac-sha256"];
-  if (!CLIENT_SECRET || !hmac) return true; // skip check if not configured
+  // Only skip verification when CLIENT_SECRET itself isn't configured at
+  // all (local dev convenience) — previously this ALSO returned true (i.e.
+  // "verified") whenever the request simply had no HMAC header, meaning
+  // anyone could POST straight to /webhooks/orders (and every other
+  // webhook using this function) with a forged payload and no signature at
+  // all, and it would be accepted as a genuine Shopify event. Confirmed
+  // CLIENT_SECRET is set in production, so a missing header here now
+  // correctly fails closed instead of silently passing.
+  if (!CLIENT_SECRET) return true;
+  if (!hmac) return false;
   const computed = crypto.createHmac("sha256", CLIENT_SECRET).update(req.body).digest("base64");
   const hmacBuf = Buffer.from(hmac);
   const computedBuf = Buffer.from(computed);
@@ -6799,7 +6882,7 @@ const DEFAULT_VENDOR_PASS  = "Croscrow@00";
 const vendorSessions       = new Map(); // token → { vendorName, expiresAt }
 
 function hashPassword(plain) {
-  return crypto.createHash('sha256').update(plain + 'jarvis-vendor-salt-2024').digest('hex');
+  return hashPasswordScrypt(plain);
 }
 
 function generateUsername(vendorName) {
@@ -6843,18 +6926,24 @@ async function getVendorList() {
 }
 
 // ── POST /vendor/login ────────────────────────────────────────────────────
-app.post("/vendor/login", async (req, res) => {
+app.post("/vendor/login", loginRateLimit('vendor'), async (req, res) => {
   const { username, password } = req.body || {};
   if (!username || !password) return res.status(400).json({ error: "Username and password required." });
   try {
     // Check username-based credentials in vendor_profiles
     const credDoc = await mdb.collection('vendor_profiles').findOne(
-      { username: { $regex: new RegExp(`^${username.trim()}$`, 'i') } },
+      { username: { $regex: new RegExp(`^${escapeRegex(username.trim())}$`, 'i') } },
       { projection: { vendor_name: 1, password_hash: 1, must_change_password: 1, _id: 0 } }
     );
     if (credDoc) {
-      if (credDoc.password_hash !== hashPassword(password))
+      if (!verifyPasswordAny(password, credDoc.password_hash, 'jarvis-vendor-salt-2024'))
         return res.status(401).json({ error: "Invalid password." });
+      if (!String(credDoc.password_hash).startsWith('scrypt$')) {
+        await mdb.collection('vendor_profiles').updateOne(
+          { vendor_name: credDoc.vendor_name },
+          { $set: { password_hash: hashPasswordScrypt(password) } }
+        ).catch(() => {});
+      }
       const token = crypto.randomBytes(32).toString("hex");
       vendorSessions.set(token, { vendorName: credDoc.vendor_name, expiresAt: Date.now() + 24 * 60 * 60 * 1000 });
       console.log(`🔓  Vendor login (creds): ${credDoc.vendor_name}`);
@@ -6881,7 +6970,7 @@ app.post("/vendor/change-password", vendorAuth, async (req, res) => {
   try {
     const doc = await mdb.collection('vendor_profiles').findOne({ vendor_name: req.vendor }, { projection: { password_hash: 1, _id: 0 } });
     const expectedHash = doc?.password_hash || hashPassword(DEFAULT_VENDOR_PASS);
-    if (hashPassword(current_password) !== expectedHash)
+    if (!verifyPasswordAny(current_password, expectedHash, 'jarvis-vendor-salt-2024'))
       return res.status(401).json({ error: "Current password is incorrect." });
     await mdb.collection('vendor_profiles').updateOne(
       { vendor_name: req.vendor },
@@ -9114,7 +9203,7 @@ app.post("/admin/orders/:id/tag", requirePermission('orders'), async (req, res) 
 // ══════════════════════════════════════════════════════════════════════════
 
 // Demo login for client-facing panels (e.g. Antortiq CDC demo) — separate password, full read token
-app.post("/demo/login", async (req, res) => {
+app.post("/demo/login", loginRateLimit('demo'), async (req, res) => {
   const { password } = req.body || {};
   const DEMO_PASS = process.env.DEMO_PASSWORD || "crew2025";
   if (password !== DEMO_PASS) return res.status(401).json({ error: "Invalid demo password." });
@@ -9124,7 +9213,7 @@ app.post("/demo/login", async (req, res) => {
   res.json({ token });
 });
 
-app.post("/admin/login", async (req, res) => {
+app.post("/admin/login", loginRateLimit('admin'), async (req, res) => {
   const { password } = req.body || {};
   if (password !== ADMIN_PASSWORD) return res.status(401).json({ error: "Invalid admin password." });
   const token = crypto.randomBytes(32).toString("hex");
@@ -13386,7 +13475,7 @@ app.post("/admin/tag-mappings", adminAuth, async (req, res) => {
   if (!shopify_tag || !stage) return res.status(400).json({ error: "shopify_tag and stage required." });
   const VALID_STAGES = ["new","confirmed","partial","ready","pickup","transit","delivered","rto","hold","cancelled","misc"];
   if (!VALID_STAGES.includes(stage)) return res.status(400).json({ error: `Invalid stage '${stage}'. Valid: ${VALID_STAGES.join(", ")}` });
-  const existing = await mdb.collection('tag_mappings').findOne({ shopify_tag: { $regex: new RegExp(`^${shopify_tag.trim()}$`, 'i') } });
+  const existing = await mdb.collection('tag_mappings').findOne({ shopify_tag: { $regex: new RegExp(`^${escapeRegex(shopify_tag.trim())}$`, 'i') } });
   if (existing) return res.status(400).json({ error: "A mapping for this tag already exists." });
   const id = await nextId('tag_mappings');
   await mdb.collection('tag_mappings').insertOne({ id, shopify_tag: shopify_tag.trim(), stage, priority: Number(priority), created_at: new Date().toISOString() });
@@ -17084,7 +17173,7 @@ app.post("/vendor/shopify/connect", vendorAuth, async (req, res) => {
 app.get("/vendor/shopify/status", vendorAuth, async (req, res) => {
   // Try exact match first, then case-insensitive
   let conn = await VSC.get(req.vendor);
-  if (!conn) conn = await mdb.collection('vendor_shopify_connections').findOne({ vendor_name: { $regex: new RegExp(`^${req.vendor}$`, 'i') } }, { projection: { _id: 0 } });
+  if (!conn) conn = await mdb.collection('vendor_shopify_connections').findOne({ vendor_name: { $regex: new RegExp(`^${escapeRegex(req.vendor)}$`, 'i') } }, { projection: { _id: 0 } });
   res.json({ connected: !!conn, connection: conn ? { shop_domain: conn.shop_domain, scope: conn.scope, installed_at: conn.installed_at, sync_enabled: conn.sync_enabled } : null });
 });
 
@@ -18303,7 +18392,7 @@ app.put('/admin/shopify-app/connections/:shop/claim', adminAuth, async (req, res
 // ── Vendor: browse own products (so vendor can see what will be synced) ───
 app.get("/vendor/shopify/products", vendorAuth, async (req, res) => {
   let conn = await VSC.get(req.vendor);
-  if (!conn) conn = await mdb.collection('vendor_shopify_connections').findOne({ vendor_name: { $regex: new RegExp(`^${req.vendor}$`, 'i') } }, { projection: { _id: 0 } });
+  if (!conn) conn = await mdb.collection('vendor_shopify_connections').findOne({ vendor_name: { $regex: new RegExp(`^${escapeRegex(req.vendor)}$`, 'i') } }, { projection: { _id: 0 } });
   if (!conn) return res.status(404).json({ error: "Shopify store not connected." });
   try {
     const products = await vendorShopifyRESTPaginated(conn, '/products.json?limit=250&fields=id,title,variants,images,status,product_type,vendor', 'products');
@@ -18928,7 +19017,7 @@ app.post("/admin/vendor-sync/smart-map", adminAuth, async (req, res) => {
 
   // Fetch vendor product once to get inventory_item_ids, images etc.
   let conn = await VSC.get(vendor_name);
-  if (!conn) conn = await mdb.collection('vendor_shopify_connections').findOne({ vendor_name: { $regex: new RegExp(`^${vendor_name}$`, 'i') } }, { projection: { _id: 0 } });
+  if (!conn) conn = await mdb.collection('vendor_shopify_connections').findOne({ vendor_name: { $regex: new RegExp(`^${escapeRegex(vendor_name)}$`, 'i') } }, { projection: { _id: 0 } });
   let vProductData = null;
   if (conn) {
     try { vProductData = (await vendorShopifyRESTByConn(conn, `/products/${vendor_product_id}.json?fields=id,title,variants,images`)).product; } catch {}
@@ -19055,7 +19144,7 @@ app.get("/admin/vendor-sync/vendor-product-variants", adminAuth, async (req, res
   const { vendor_name, product_id } = req.query;
   if (!vendor_name || !product_id) return res.status(400).json({ error: 'vendor_name and product_id required' });
   let conn = await VSC.get(vendor_name);
-  if (!conn) conn = await mdb.collection('vendor_shopify_connections').findOne({ vendor_name: { $regex: new RegExp(`^${vendor_name}$`, 'i') } }, { projection: { _id: 0 } });
+  if (!conn) conn = await mdb.collection('vendor_shopify_connections').findOne({ vendor_name: { $regex: new RegExp(`^${escapeRegex(vendor_name)}$`, 'i') } }, { projection: { _id: 0 } });
   if (!conn) return res.status(404).json({ error: 'Vendor store not connected' });
   try {
     const data = await vendorShopifyRESTByConn(conn, `/products/${product_id}.json?fields=id,title,variants,images`);
@@ -22238,7 +22327,10 @@ app.post('/webhooks/razorpay', async (req, res) => {
       const signature = req.headers['x-razorpay-signature'];
       const secret = process.env.RAZORPAY_WEBHOOK_SECRET || '';
       const expected = crypto.createHmac('sha256', secret).update(raw).digest('hex');
-      if (!secret || signature !== expected) { console.error('❌ Razorpay webhook: signature mismatch, ignoring'); return; }
+      const sigBuf = Buffer.from(signature || '', 'utf8');
+      const expBuf = Buffer.from(expected, 'utf8');
+      const sigValid = sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf);
+      if (!secret || !signature || !sigValid) { console.error('❌ Razorpay webhook: signature mismatch, ignoring'); return; }
       body = JSON.parse(raw.toString('utf8'));
     }
 
