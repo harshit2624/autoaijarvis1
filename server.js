@@ -2621,7 +2621,12 @@ async function issueShopifyStoreCredit(customerId, amount, currencyCode = 'INR')
 // itself — so it behaves like real compensation (can't be stacked on a tiny
 // order to extract more value than intended) while still being simple to
 // reason about: "spend at least what we're crediting you."
-async function createShopifyDiscountCode(customerId, amount, currency = 'INR', orderName = '') {
+// collectionId (optional): restricts the code to that one collection instead
+// of sitewide — used for the swap "owed to customer" credit, so a customer
+// who swapped INTO a pricier item from Brand X can only spend the
+// difference back on Brand X's own products, not use it as free-floating
+// cash on any other vendor's unrelated, possibly cheaper catalog.
+async function createShopifyDiscountCode(customerId, amount, currency = 'INR', orderName = '', collectionId = null) {
   const token = await getAccessToken();
   const amt = parseFloat(amount).toFixed(2);
   const code = `CC${String(orderName).replace(/[^0-9]/g, '') || Math.floor(Math.random()*90000+10000)}${Math.random().toString(36).slice(2,6).toUpperCase()}`;
@@ -2641,7 +2646,8 @@ async function createShopifyDiscountCode(customerId, amount, currency = 'INR', o
     price_rule: {
       title: `Store credit — ${orderName || 'RR'} — ${code}`,
       target_type: 'line_item',
-      target_selection: 'all',
+      target_selection: collectionId ? 'entitled' : 'all',
+      ...(collectionId && { entitled_collection_ids: [Number(collectionId)] }),
       allocation_method: 'across',
       value_type: 'fixed_amount',
       value: `-${amt}`,
@@ -2668,7 +2674,7 @@ async function createShopifyDiscountCode(customerId, amount, currency = 'INR', o
   const dcData = await dcRes.json();
   if (!dcRes.ok || !dcData.discount_code) throw new Error(`Discount code create failed: ${JSON.stringify(dcData.errors || dcData)}`);
 
-  return { code: dcData.discount_code.code, priceRuleId, discountCodeId: dcData.discount_code.id, amount: amt, currency, minOrderAmount: amt };
+  return { code: dcData.discount_code.code, priceRuleId, discountCodeId: dcData.discount_code.id, amount: amt, currency, minOrderAmount: amt, restrictedToCollectionId: collectionId || null };
 }
 
 // ── Admin manual item edits — overlay merged onto every order we read ──────
@@ -11086,7 +11092,57 @@ app.get("/admin/tracking/manual-review", requirePermission('orders'), async (req
     frozen.sort((a, b) => (b.days_since_update || 0) - (a.days_since_update || 0));
     ndr.sort((a, b) => (b.days_since_update || 0) - (a.days_since_update || 0));
 
-    res.json({ frozen, ndr });
+    // ── Unregistered on ShipSagar — a real blind spot the above misses
+    // entirely: frozen/ndr only ever look at stage stuck/cancelled/ofd/
+    // transit, so a shipment that reached delivered/rto WITHOUT ever being
+    // successfully registered for tracking in the first place (confirmed
+    // live 2026-12-21: 20 such SICOS/ELHANAN/ODD AFFAIR/ODD GRAB orders in
+    // one 30-day window, zero of them visible anywhere in this panel) had
+    // no surface at all. Proxy for "never registered": a logged push
+    // failure for this AWB (not a benign "already exists" duplicate) AND
+    // zero real tracking scans ever received — a cheap DB-only check here
+    // rather than a live ShipSagar API call per row (see the slower
+    // /admin/shipsagar/check-unregistered background job for the
+    // ground-truth live version, which only covers active/non-closed
+    // shipments for the same reason — speed).
+    const sinceDate = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
+    const recentRows = await mdb.collection('order_vendor_stage').find(
+      { awb: { $exists: true, $ne: '' }, updated_at: { $gte: sinceDate } },
+      { projection: { shopify_id: 1, vendor_name: 1, awb: 1, courier: 1, stage: 1, tracking_history: 1, updated_at: 1, _id: 0 } }
+    ).toArray();
+    const zeroHistoryAwbs = recentRows.filter(r => !(r.tracking_history || []).length).map(r => r.awb);
+    const relevantFailures = zeroHistoryAwbs.length
+      ? await mdb.collection('shipsagar_push_failures').find(
+          { awb: { $in: zeroHistoryAwbs }, reason: { $ne: 'Tracking No Already Exist !' } },
+          { projection: { awb: 1, reason: 1, courier_code: 1, created_at: 1, _id: 0 } }
+        ).toArray()
+      : [];
+    const failureByAwb = {};
+    relevantFailures.forEach(f => { if (!failureByAwb[f.awb] || f.created_at > failureByAwb[f.awb].created_at) failureByAwb[f.awb] = f; });
+
+    const unregMetaIds = [...new Set(recentRows.filter(r => failureByAwb[r.awb]).map(r => r.shopify_id))];
+    const unregMetas = await mdb.collection('order_meta').find(
+      { shopify_id: { $in: unregMetaIds } },
+      { projection: { shopify_id: 1, order_name: 1, customer_name: 1, customer_phone: 1, _id: 0 } }
+    ).toArray();
+    const unregMetaById = new Map(unregMetas.map(m => [m.shopify_id, m]));
+
+    const unregistered = [];
+    for (const r of recentRows) {
+      const f = failureByAwb[r.awb];
+      if (!f) continue;
+      if (dismissedSet.has(`${r.shopify_id}::${r.vendor_name}`)) continue;
+      const meta = unregMetaById.get(r.shopify_id) || {};
+      unregistered.push({
+        shopify_id: r.shopify_id, order_name: meta.order_name || `#${r.shopify_id}`,
+        vendor_name: r.vendor_name, awb: r.awb, courier: r.courier || '', stage: r.stage,
+        customer_name: meta.customer_name || '', customer_phone: meta.customer_phone || '',
+        failure_reason: f.reason, failed_courier_code: f.courier_code, failed_at: f.created_at,
+      });
+    }
+    unregistered.sort((a, b) => new Date(b.failed_at) - new Date(a.failed_at));
+
+    res.json({ frozen, ndr, unregistered });
   } catch (e) {
     console.error('manual-review fetch error:', e.message);
     res.status(500).json({ error: e.message });
@@ -11618,6 +11674,7 @@ app.post("/admin/settlements/generate", adminAuth, async (req, res) => {
       bear_cod_discount: false, cod_discount_total: 0,
       rto_credit_total: 0, rto_credit_included: false,
       fee_credit_total: 0, fee_credit_scope: null,
+      swap_diff_total: 0, swap_diff_scope: null,
     });
 
     if (orderDetails.length > 0) {
@@ -12751,8 +12808,32 @@ app.get("/admin/settlements/:id", adminAuth, async (req, res) => {
   const orders = await mdb.collection('settlement_orders').find({ settlement_id: sid }, { projection: { _id: 0 } }).toArray();
   const croscrow = await mdb.collection('croscrow_profile').findOne({ id: 1 }, { projection: { _id: 0 } }) || {};
   const vendorProfile = await mdb.collection('vendor_profiles').findOne({ vendor_name: settlement.vendor_name }, { projection: { _id: 0 } }) || {};
-  res.json({ settlement, orders, croscrow, vendorProfile });
+  const swapDiffDetails = await buildSwapDiffDetails(sid);
+  res.json({ settlement, orders, croscrow, vendorProfile, swapDiffDetails });
 });
+
+// Per-swap breakdown for the invoice view — which specific order/swap
+// contributed what to swap_diff_total, in the order the swap happened, so
+// a vendor isn't just handed one lump number with no way to trace it back.
+async function buildSwapDiffDetails(sid) {
+  const creditDocs = await mdb.collection('settlement_swap_diff_credits').find({ settlement_id: sid }, { projection: { _id: 0 } }).sort({ id: 1 }).toArray();
+  if (!creditDocs.length) return [];
+  const rrs = await mdb.collection('return_requests').find(
+    { request_id: { $in: creditDocs.map(d => d.request_id) } },
+    { projection: { request_id: 1, order_name: 1, created_at: 1, price_diff_total: 1, _id: 0 } }
+  ).toArray();
+  const rrMap = Object.fromEntries(rrs.map(r => [r.request_id, r]));
+  return creditDocs.map(d => {
+    const rr = rrMap[d.request_id] || {};
+    return {
+      request_id: d.request_id,
+      order_name: rr.order_name || '',
+      created_at: rr.created_at || null,
+      price_diff_total: rr.price_diff_total ?? -d.amount, // what the customer paid(+)/was owed(-)
+      amount: d.amount, // what's actually applied to net_payable (vendor owes more(+)/less(-))
+    };
+  }).sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0));
+}
 
 // Re-sums a settlement's totals from its current settlement_orders rows plus
 // the settlement-level adjustment fields already saved (penalty, waiver,
@@ -12778,6 +12859,7 @@ async function recomputeSettlementTotals(sid) {
     + (s.shipping_adjustment || 0)
     - (s.rto_credit_total || 0)
     - (s.fee_credit_total || 0)
+    + (s.swap_diff_total || 0)
   ).toFixed(2));
   await mdb.collection('settlements').updateOne({ id: sid }, { $set: {
     commission, gst_amount: gst, gross_revenue: grossRevenue, total_shipping: totalShipping,
@@ -13077,6 +13159,48 @@ app.get("/admin/settlements/:id/outstanding-fee-credit", adminAuth, async (req, 
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// ── GET /admin/settlements/:id/outstanding-swap-diff ─────────────────────
+// Preview the net swap price-difference adjustment for this vendor's style
+// swaps raised in this invoice's period — the vendor shipped a DIFFERENT
+// product than the one settlement was originally computed on, so the value
+// difference needs to flow through here instead of silently disappearing:
+//   • customer paid extra (price_diff_total > 0, vendor shipped a pricier
+//     item) → vendor is credited that amount (reduces what they owe / adds
+//     to what CROSCROW owes them)
+//   • customer is owed money back (price_diff_total < 0, vendor shipped a
+//     cheaper item) → vendor is debited that amount (they were already
+//     settled on the costlier original item, so they owe the difference
+//     back)
+// The returned `amount` is already signed the way it gets ADDED directly to
+// net_payable (positive = vendor owes more, negative = vendor owes less) —
+// i.e. amount = -price_diff_total, summed. No commission is skimmed off
+// this adjustment, same simplification as the RR fee credit above (a
+// deliberate call for simplicity, not an oversight).
+app.get("/admin/settlements/:id/outstanding-swap-diff", adminAuth, async (req, res) => {
+  try {
+    const sid = parseInt(req.params.id);
+    const scope = req.query.scope === 'completed' ? 'completed' : 'all';
+    const s = await mdb.collection('settlements').findOne({ id: sid }, { projection: { vendor_name: 1, period_start: 1, period_end: 1, _id: 0 } });
+    if (!s) return res.status(404).json({ error: "Not found." });
+    const query = {
+      vendor_name: s.vendor_name, price_diff_total: { $exists: true, $ne: 0 },
+      created_at: { $gte: istDayStart(s.period_start).toISOString(), $lte: istDayEnd(s.period_end).toISOString() },
+    };
+    if (scope === 'completed') query.status = 'completed';
+    const rrs = await mdb.collection('return_requests').find(query, { projection: { request_id: 1, price_diff_total: 1, _id: 0 } }).toArray();
+    if (rrs.length === 0) return res.json({ count: 0, amount: 0 });
+    const alreadyAppliedDocs = await mdb.collection('settlement_swap_diff_credits').find({}, { projection: { request_id: 1, _id: 0 } }).toArray();
+    const alreadyApplied = new Set(alreadyAppliedDocs.map(d => d.request_id));
+    let count = 0, amount = 0;
+    for (const rr of rrs) {
+      if (alreadyApplied.has(rr.request_id)) continue;
+      amount += -(rr.price_diff_total || 0);
+      count++;
+    }
+    res.json({ count, amount: parseFloat(amount.toFixed(2)) });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 // ── PUT /admin/settlements/:id/edit ───────────────────────────────────────
 app.put("/admin/settlements/:id/edit", adminAuth, async (req, res) => {
   const sid = parseInt(req.params.id);
@@ -13096,6 +13220,8 @@ app.put("/admin/settlements/:id/edit", adminAuth, async (req, res) => {
     include_rto_partial_collected = false, // credit back the advance/partial payment collected on this vendor's RTO orders, to cover their logistics loss
     include_fee_collected_all = false,       // credit back the RR fee collected on ALL this vendor's paid return/exchange requests
     include_fee_collected_completed = false, // credit back the RR fee collected only on requests that reached 'completed'
+    include_swap_diff_all = false,       // apply the net swap price-difference adjustment for ALL this vendor's style swaps
+    include_swap_diff_completed = false, // ...only for swaps that reached 'completed'
   } = req.body || {};
 
   // ── Return/exchange fee credit ──────────────────────────────────────────
@@ -13134,6 +13260,39 @@ app.put("/admin/settlements/:id/edit", adminAuth, async (req, res) => {
     }
   }
   const feeCreditTotal = parseFloat(((s.fee_credit_total || 0) + addedFeeCreditAmount).toFixed(2));
+
+  // ── Swap price-difference adjustment ────────────────────────────────────
+  // See /admin/settlements/:id/outstanding-swap-diff for the full reasoning.
+  // addedSwapDiffAmount is already signed to be ADDED to net_payable directly
+  // (positive = vendor owes more, because they shipped a cheaper replacement
+  // than what settlement was based on; negative = vendor owes less, because
+  // they shipped a pricier one and are owed that difference back).
+  let addedSwapDiffAmount = 0;
+  let addedSwapDiffRequestIds = [];
+  const swapDiffScope = include_swap_diff_all ? 'all' : (include_swap_diff_completed ? 'completed' : null);
+  if (swapDiffScope) {
+    const swapQuery = {
+      vendor_name: s.vendor_name, price_diff_total: { $exists: true, $ne: 0 },
+      created_at: { $gte: istDayStart(s.period_start).toISOString(), $lte: istDayEnd(s.period_end).toISOString() },
+    };
+    if (swapDiffScope === 'completed') swapQuery.status = 'completed';
+    const eligibleSwapRRs = await mdb.collection('return_requests').find(swapQuery, { projection: { request_id: 1, price_diff_total: 1, _id: 0 } }).toArray();
+    if (eligibleSwapRRs.length > 0) {
+      const alreadyAppliedDocs = await mdb.collection('settlement_swap_diff_credits').find({}, { projection: { request_id: 1, _id: 0 } }).toArray();
+      const alreadyApplied = new Set(alreadyAppliedDocs.map(d => d.request_id));
+      const diffDocs = [];
+      for (const rr of eligibleSwapRRs) {
+        if (alreadyApplied.has(rr.request_id)) continue;
+        const adjustment = -(rr.price_diff_total || 0);
+        addedSwapDiffAmount += adjustment;
+        addedSwapDiffRequestIds.push(rr.request_id);
+        diffDocs.push({ id: await nextId('settlement_swap_diff_credits'), settlement_id: sid, request_id: rr.request_id, amount: adjustment });
+      }
+      addedSwapDiffAmount = parseFloat(addedSwapDiffAmount.toFixed(2));
+      if (diffDocs.length) await mdb.collection('settlement_swap_diff_credits').insertMany(diffDocs);
+    }
+  }
+  const swapDiffTotal = parseFloat(((s.swap_diff_total || 0) + addedSwapDiffAmount).toFixed(2));
 
   // ── RTO partial-payment credit ──────────────────────────────────────────
   // The customer's online advance/partial payment on a COD order is collected
@@ -13319,6 +13478,7 @@ app.put("/admin/settlements/:id/edit", adminAuth, async (req, res) => {
     + parseFloat(shipping_adjustment || 0)
     - rtoCreditTotal
     - feeCreditTotal
+    + swapDiffTotal
   ).toFixed(2));
 
   await mdb.collection('settlements').updateOne({ id: sid }, { $set: {
@@ -13338,6 +13498,8 @@ app.put("/admin/settlements/:id/edit", adminAuth, async (req, res) => {
     rto_credit_included: !!include_rto_partial_collected,
     fee_credit_total:    feeCreditTotal,
     fee_credit_scope:    feeScope || s.fee_credit_scope || null,
+    swap_diff_total:     swapDiffTotal,
+    swap_diff_scope:     swapDiffScope || s.swap_diff_scope || null,
     net_payable: adjustedNet,
   }});
 
@@ -13347,11 +13509,14 @@ app.put("/admin/settlements/:id/edit", adminAuth, async (req, res) => {
   if (addedRtoOrderIds.length) {
     auditLog("admin", "settlement_rto_credit_added", req.params.id, { vendor: s.vendor_name, addedRtoCreditAmount, orderIds: addedRtoOrderIds });
   }
+  if (addedSwapDiffRequestIds.length) {
+    auditLog("admin", "settlement_swap_diff_added", req.params.id, { vendor: s.vendor_name, addedSwapDiffAmount, scope: swapDiffScope, requestIds: addedSwapDiffRequestIds });
+  }
   if (addedFeeRequestIds.length) {
     auditLog("admin", "settlement_fee_credit_added", req.params.id, { vendor: s.vendor_name, addedFeeCreditAmount, scope: feeScope, requestIds: addedFeeRequestIds });
   }
   auditLog("admin", "settlement_edited", req.params.id, req.body);
-  res.json({ success: true, netPayable: adjustedNet, commission: newCommission, gst: newGst, waiverAmount, addedPenaltyAmount, penaltyDeductionTotal, addedRtoCreditAmount, rtoCreditTotal, addedFeeCreditAmount, feeCreditTotal });
+  res.json({ success: true, netPayable: adjustedNet, commission: newCommission, gst: newGst, waiverAmount, addedPenaltyAmount, penaltyDeductionTotal, addedRtoCreditAmount, rtoCreditTotal, addedFeeCreditAmount, feeCreditTotal, addedSwapDiffAmount, swapDiffTotal });
 });
 
 // ── PUT /admin/settlements/:id/mark-paid ──────────────────────────────────
@@ -14259,7 +14424,8 @@ app.get("/vendor/settlements/:id", vendorAuth, async (req, res) => {
   // their original commission/GST, which doesn't reconcile against the
   // invoice totals above it.
   const orders = allOrders.filter(o => !o.removed);
-  res.json({ settlement: s, orders, croscrow, vendorProfile });
+  const swapDiffDetails = await buildSwapDiffDetails(sid);
+  res.json({ settlement: s, orders, croscrow, vendorProfile, swapDiffDetails });
 });
 
 // ── Shipping Partners ──────────────────────────────────────────────────────
@@ -23570,6 +23736,13 @@ function toShipSagarCourierCode(courier) {
   if (c.includes('ekart'))                             return 'EKART';
   if (c.includes('shiprocket'))                        return '';  // aggregator, no single code
   if (c.includes('shipmozo'))                          return '';
+  // Regional couriers confirmed present in ShipSagar's own GetCourier list
+  // (2026-12-21) — previously fell through to the raw-uppercase pass-through
+  // below, which doesn't match ShipSagar's actual code and silently failed
+  // every push with "Courier Code not Exist!" for any order on these.
+  if (c.includes('a1 travel') || c.includes('a1travel') || c.includes('speed parcel')) return 'A1PARCEL';
+  if (c.includes('shree maruti'))                      return 'SMC';
+  if (c.includes('shree tirupati'))                    return 'STC';
   return courier.toUpperCase();  // pass through as-is
 }
 
@@ -24988,9 +25161,22 @@ app.post("/admin/shipsagar/retry-failed", adminAuth, async (req, res) => {
   // De-dupe by AWB — the same shipment can have failed more than once.
   const byAwb = {};
   failures.forEach(f => { byAwb[f.awb] = f; });
+  // Re-resolve each AWB's CURRENT courier from order_vendor_stage instead of
+  // blindly replaying the courier_code cached at the time of the original
+  // failure — confirmed live (2026-12-21) that a batch of SICOS/BlueDart
+  // orders failed once with a stale "Other" value, got corrected in
+  // order_vendor_stage afterward, but this endpoint kept re-submitting the
+  // same original bad value on every retry, so they could never succeed
+  // through this path no matter how many times it ran.
+  const ovsRows = await mdb.collection('order_vendor_stage').find(
+    { awb: { $in: Object.keys(byAwb) } },
+    { projection: { awb: 1, courier: 1, _id: 0 } }
+  ).toArray();
+  const currentCourierByAwb = Object.fromEntries(ovsRows.map(r => [r.awb, r.courier]));
   let success = 0, stillFailing = 0;
   for (const f of Object.values(byAwb)) {
-    const result = await shipsagarPushShipment({ awb: f.awb, courierCode: f.courier_code, orderNo: f.order_no });
+    const courierCode = currentCourierByAwb[f.awb] || f.courier_code;
+    const result = await shipsagarPushShipment({ awb: f.awb, courierCode, orderNo: f.order_no });
     if (result.ok) {
       success++;
       await mdb.collection('shipsagar_push_failures').deleteMany({ awb: f.awb });
@@ -28027,7 +28213,7 @@ function templateRRCompletedCustomer({ req }) {
 // checkout with a different email, and gives the customer something
 // concrete to hold onto. Min order amount is set equal to the credit
 // value itself.
-function templateRRStoreCreditCustomer({ req, amount, code, minOrderAmount, currency }) {
+function templateRRStoreCreditCustomer({ req, amount, code, minOrderAmount, currency, restrictedToVendor }) {
   const cur = currency === 'INR' ? '₹' : (currency || '');
   const body = `
     <div style="font-size:17px;font-weight:700;color:#f0f0f0;margin-bottom:6px;">Your credit code is here! 🎁</div>
@@ -28037,6 +28223,7 @@ function templateRRStoreCreditCustomer({ req, amount, code, minOrderAmount, curr
       <div style="font-size:10px;color:#666;letter-spacing:1px;text-transform:uppercase;margin-bottom:6px;">Your Code</div>
       <div style="font-size:26px;font-weight:800;color:#7eb8f7;letter-spacing:2px;font-family:monospace;">${code}</div>
       <div style="font-size:11px;color:#888;margin-top:10px;">Worth ${cur}${Number(amount).toFixed(0)} · Minimum order ${cur}${Number(minOrderAmount ?? amount).toFixed(0)} · One-time use</div>
+      ${restrictedToVendor ? `<div style="font-size:11px;color:#e0a030;margin-top:8px;">Valid only on <strong>${restrictedToVendor}</strong> products — this covers the extra you paid when swapping to a pricier item from this brand.</div>` : ''}
     </div>
     <div style="font-size:12px;color:#555;line-height:1.7;">Thank you for shopping with CROSCROW 🙏</div>`;
   return rrEmailSky('CREDIT CODE<br>ISSUED.', 'RETURN &amp; EXCHANGE', body);
@@ -31053,7 +31240,23 @@ async function issueStoreCreditForRR(request_id, amountOverride, { additional = 
   const amount = parseFloat(amountOverride) > 0 ? parseFloat(amountOverride) : defaultAmount;
   const currency = order.currency || 'INR';
 
-  const credit = await createShopifyDiscountCode(customerId, amount, currency, rr.order_name);
+  // A swap's "owed to customer" credit is scoped to the vendor's own brand
+  // collection — see createShopifyDiscountCode's comment. Any other store
+  // credit (a plain refund, a goodwill gesture) stays sitewide as before.
+  // vendor_profiles.collection_id is never actually populated (confirmed
+  // 2026-12-21: 0 of 107 vendors have it set — it's only written by a
+  // newer onboarding path nothing has gone through yet), so resolve the
+  // collection live via the same GraphQL lookup the vendor brand page uses,
+  // and pull the numeric ID out of its gid://shopify/Collection/<id> form.
+  let swapCollectionId = null;
+  if (rr.price_diff_resolution === 'owed_to_customer' && rr.vendor_name) {
+    try {
+      const col = await resolveVendorCollection(rr.vendor_name);
+      const numericId = col?.id?.match(/(\d+)$/)?.[1];
+      if (numericId) swapCollectionId = numericId;
+    } catch (e) { console.error('resolveVendorCollection (store credit scoping) error:', e.message); }
+  }
+  const credit = await createShopifyDiscountCode(customerId, amount, currency, rr.order_name, swapCollectionId);
 
   const now = new Date().toISOString();
   const ledgerEntry = {
@@ -31072,6 +31275,7 @@ async function issueStoreCreditForRR(request_id, amountOverride, { additional = 
     discount_detected: discountDetected,
     issued_by: 'admin',
     issued_at: now,
+    ...(credit.restrictedToCollectionId && { restricted_to_collection_id: credit.restrictedToCollectionId, restricted_to_vendor: rr.vendor_name }),
   };
   await mdb.collection('store_credits').insertOne(ledgerEntry);
 
@@ -31089,7 +31293,7 @@ async function issueStoreCreditForRR(request_id, amountOverride, { additional = 
   );
   await rrPushHistory(rr.request_id, { event: 'store_credit_issued', status: 'completed', note: `₹${amount.toFixed(0)} discount code issued (${credit.code})`, source: 'admin' });
 
-  sendRREmail('store_credit', { ...rr, resolution: 'store_credit' }, { amount, code: credit.code, minOrderAmount: credit.minOrderAmount, currency }).catch(e => console.error('RR store credit email error:', e.message));
+  sendRREmail('store_credit', { ...rr, resolution: 'store_credit' }, { amount, code: credit.code, minOrderAmount: credit.minOrderAmount, currency, restrictedToVendor: credit.restrictedToCollectionId ? rr.vendor_name : null }).catch(e => console.error('RR store credit email error:', e.message));
   sendRRWANotif(rr, 'store_credit_issued', { amount, code: credit.code }).catch(() => {});
   auditLog('admin', 'rr_store_credit_issued', rr.request_id, { amount, currency, customerId, code: credit.code });
 

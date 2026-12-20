@@ -3196,7 +3196,7 @@
   /* ══════════════════════════════════
      INVOICE MODAL
   ══════════════════════════════════ */
-  function InvoiceModal({ settlement, orders, croscrow={}, vendorProfile={}, token, onUpdated, onClose }) {
+  function InvoiceModal({ settlement, orders, croscrow={}, vendorProfile={}, swapDiffDetails=[], token, onUpdated, onClose }) {
     const s = settlement;
     const [editingPayRow, setEditingPayRow] = useState(null); // settlement_orders row id currently being edited
     const [payMsg, setPayMsg] = useState(null);
@@ -3495,6 +3495,17 @@
                     {(s.shipping_adjustment||0)!==0 && <div className="inv-row"><span>Shipping Adj.</span><span>{s.shipping_adjustment>0?'+':'−'}₹{Math.abs(s.shipping_adjustment).toFixed(2)}</span></div>}
                     {(s.rto_credit_total||0)>0 && <div className="inv-row" style={{color:'#3b82f6',fontWeight:600}}><span>✓ RTO Partial Payment Credited</span><span>−₹{(s.rto_credit_total).toFixed(2)}</span></div>}
                     {(s.fee_credit_total||0)>0 && <div className="inv-row" style={{color:'#a855f7',fontWeight:600}}><span>✓ Return/Exchange Fee Credited</span><span>−₹{(s.fee_credit_total).toFixed(2)}</span></div>}
+                    {(s.swap_diff_total||0)!==0 && <div className="inv-row" style={{color:'#f59e0b',fontWeight:600}}><span>⇄ Swap Price Difference</span><span>{s.swap_diff_total>0?'+':'−'}₹{Math.abs(s.swap_diff_total).toFixed(2)}</span></div>}
+                    {swapDiffDetails.length>0 && (
+                      <div style={{marginTop:2,marginBottom:2,paddingLeft:12,borderLeft:'2px solid #fde68a'}}>
+                        {swapDiffDetails.map(d => (
+                          <div key={d.request_id} className="inv-row" style={{fontSize:9.5,color:'#92400e'}}>
+                            <span>{d.order_name || d.request_id} — {d.price_diff_total>0 ? 'customer paid extra' : 'customer owed back'} ₹{Math.abs(d.price_diff_total).toFixed(2)}</span>
+                            <span>{d.amount>0?'+':'−'}₹{Math.abs(d.amount).toFixed(2)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <div className="inv-row inv-total">
                     <span>{isCredit ? '↑ CROSCROW Pays Vendor' : '↓ Vendor Pays CROSCROW'}</span>
@@ -3547,6 +3558,12 @@
                     <div className="inv-pay-row">
                       <span style={{color:'#a855f7'}}>✓ Return/Exchange Fee Credited</span>
                       <span style={{fontWeight:700,color:'#a855f7'}}>−₹{(s.fee_credit_total).toFixed(2)}</span>
+                    </div>
+                  )}
+                  {(s.swap_diff_total||0)!==0 && (
+                    <div className="inv-pay-row">
+                      <span style={{color:'#f59e0b'}}>⇄ Swap Price Difference ({swapDiffDetails.length} swap{swapDiffDetails.length===1?'':'s'})</span>
+                      <span style={{fontWeight:700,color:'#f59e0b'}}>{s.swap_diff_total>0?'+':'−'}₹{Math.abs(s.swap_diff_total).toFixed(2)}</span>
                     </div>
                   )}
                   <div className="inv-pay-row" style={{borderTop:'2px solid #ddd',fontWeight:700}}>
@@ -7935,9 +7952,9 @@
   }
 
   function ManualReview({ token }) {
-    const [data, setData] = useState({ frozen: [], ndr: [] });
+    const [data, setData] = useState({ frozen: [], ndr: [], unregistered: [] });
     const [loading, setLoading] = useState(true);
-    const [tab, setTab] = useState('frozen'); // frozen | ndr
+    const [tab, setTab] = useState('frozen'); // frozen | ndr | unregistered
     const [busyKey, setBusyKey] = useState(null);
     const [bulkBusy, setBulkBusy] = useState(false);
     const [msg, setMsg] = useState(null);
@@ -7950,9 +7967,24 @@
     const load = () => {
       setLoading(true);
       fetch(`${API}/admin/tracking/manual-review`, { headers:{ Authorization:`Bearer ${token}` } })
-        .then(r=>r.json()).then(d=>{ setData({ frozen: d.frozen||[], ndr: d.ndr||[] }); setSelected(new Set()); }).catch(()=>{}).finally(()=>setLoading(false));
+        .then(r=>r.json()).then(d=>{ setData({ frozen: d.frozen||[], ndr: d.ndr||[], unregistered: d.unregistered||[] }); setSelected(new Set()); }).catch(()=>{}).finally(()=>setLoading(false));
     };
     useEffect(load, []);
+
+    const retryUnregistered = async (r) => {
+      setBusyKey(keyOf(r)); setMsg(null);
+      try {
+        const res = await fetch(`${API}/admin/shipsagar/push`, {
+          method:'POST', headers:{ 'Content-Type':'application/json', Authorization:`Bearer ${token}` },
+          body: JSON.stringify({ awb: r.awb, courierCode: r.courier, orderNo: r.order_name }),
+        });
+        const d = await res.json();
+        if (!d.ok) throw new Error(d.response?.message || d.reason || 'Still failed');
+        setMsg({ type:'success', text:`${r.order_name} registered on ShipSagar.` });
+        load();
+      } catch(e) { setMsg({ type:'error', text: `${r.order_name}: ${e.message}` }); }
+      setBusyKey(null);
+    };
 
     const dismiss = async (r, days) => {
       setBusyKey(keyOf(r)); setMsg(null);
@@ -8010,6 +8042,34 @@
     const STAGE_OPTIONS = ['ready','pickup','transit','ofd','delivered','rto','stuck','cancelled'];
     const STAGE_COLORS = { stuck:'#f59e0b', cancelled:'#ef4444', ofd:'#6366f1', transit:'#6366f1', delivered:'#22c55e', rto:'#ef4444', ready:'#6366f1', pickup:'#6366f1' };
     const allChecked = rows.length>0 && selected.size===rows.length;
+
+    // Separate, simpler row for "unregistered on ShipSagar" — different
+    // fields than frozen/ndr (no days_since_update/stage-change workflow,
+    // just the failed push reason and a one-click retry using the order's
+    // CURRENT courier, since that's exactly what fixed most of these).
+    const UnregRow = (r) => {
+      const k = keyOf(r);
+      const phone = (r.customer_phone||'').replace(/\D/g,'');
+      return (
+        <div key={k} style={{padding:'14px 16px',borderBottom:'1px solid var(--border)',display:'flex',justifyContent:'space-between',alignItems:'flex-start',flexWrap:'wrap',gap:8}}>
+          <div>
+            <div style={{fontWeight:600,fontSize:13}}>{r.order_name} · <span style={{color:'var(--text-muted)',fontWeight:400}}>{r.vendor_name}</span></div>
+            <div style={{fontSize:11,color:'var(--text-muted)',marginTop:4,display:'flex',gap:6,alignItems:'center',flexWrap:'wrap'}}>
+              <span>{r.courier || 'courier unknown'} · AWB {r.awb}</span>
+              <span style={{padding:'2px 7px',borderRadius:5,fontSize:10,fontWeight:700,textTransform:'uppercase',background:`${STAGE_COLORS[r.stage]||'#888'}22`,color:STAGE_COLORS[r.stage]||'#888'}}>{r.stage}</span>
+            </div>
+            <div style={{fontSize:12,marginTop:4,color:'#ef4444'}}>
+              Push failed: {r.failure_reason} (sent as "{r.failed_courier_code}") · {new Date(r.failed_at).toLocaleDateString()}
+            </div>
+          </div>
+          <div style={{display:'flex',gap:6,flexWrap:'wrap',alignItems:'center'}}>
+            <button className="btn btn-indigo btn-sm" style={{fontSize:11}} disabled={busyKey===k} onClick={()=>retryUnregistered(r)}>↻ Retry with current courier</button>
+            {phone.length>=10 && <a href={`tel:${phone}`} className="btn btn-ghost btn-sm" style={{fontSize:11,border:'1px solid #22c55e',color:'#22c55e'}}>📞 Call {r.customer_name||'customer'}</a>}
+            <button className="btn btn-ghost btn-sm" style={{fontSize:11}} disabled={busyKey===k} onClick={()=>dismiss(r,7)}>Snooze 7d</button>
+          </div>
+        </div>
+      );
+    };
 
     const Row = (r) => {
       const k = keyOf(r);
@@ -8072,8 +8132,9 @@
         <div style={{display:'flex',gap:8,marginBottom:12}}>
           <button className={`btn ${tab==='frozen'?'btn-indigo':'btn-ghost'} btn-sm`} onClick={()=>{setTab('frozen');setSelected(new Set());}}>🧊 Frozen / Needs Check ({data.frozen.length})</button>
           <button className={`btn ${tab==='ndr'?'btn-indigo':'btn-ghost'} btn-sm`} onClick={()=>{setTab('ndr');setSelected(new Set());}}>📞 Needs Customer Call ({data.ndr.length})</button>
+          <button className={`btn ${tab==='unregistered'?'btn-indigo':'btn-ghost'} btn-sm`} onClick={()=>{setTab('unregistered');setSelected(new Set());}}>📦 Unregistered on ShipSagar ({data.unregistered.length})</button>
         </div>
-        {rows.length > 0 && (
+        {tab !== 'unregistered' && rows.length > 0 && (
           <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:10,padding:'8px 12px',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:8,flexWrap:'wrap'}}>
             <label style={{display:'flex',alignItems:'center',gap:6,fontSize:12,cursor:'pointer'}}>
               <input type="checkbox" checked={allChecked} onChange={()=>toggleAll(rows)} style={{width:14,height:14,accentColor:'var(--indigo)'}}/>
@@ -8093,6 +8154,7 @@
         <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:12,overflow:'hidden'}}>
           {loading ? <div style={{padding:24,textAlign:'center',color:'var(--text-muted)'}}>Loading…</div>
             : rows.length === 0 ? <div style={{padding:24,textAlign:'center',color:'var(--text-muted)'}}>Nothing here right now 🎉</div>
+            : tab === 'unregistered' ? rows.map(UnregRow)
             : rows.map(Row)}
         </div>
       </div>
@@ -8992,6 +9054,10 @@
     const [outstandingFeeCompleted, setOutstandingFeeCompleted] = useState(null); // { count, amount } — uncredited RR fee, completed only
     const [includeFeeAll,       setIncludeFeeAll]       = useState(false);
     const [includeFeeCompleted, setIncludeFeeCompleted] = useState(false);
+    const [outstandingSwapAll,       setOutstandingSwapAll]       = useState(null); // { count, amount } — un-applied swap price-diff, any status
+    const [outstandingSwapCompleted, setOutstandingSwapCompleted] = useState(null); // ...completed only
+    const [includeSwapAll,       setIncludeSwapAll]       = useState(false);
+    const [includeSwapCompleted, setIncludeSwapCompleted] = useState(false);
     const [orderRows,     setOrderRows]     = useState(null); // settlement_orders for this invoice
     const [editingRowId,  setEditingRowId]  = useState(null);
     const [rowEdit,       setRowEdit]       = useState({});
@@ -9077,6 +9143,7 @@
     const outstandingAmt = includeOutstanding ? (outstandingPen?.amount || 0) : 0;
     const rtoCreditAmt = includeRtoCredit ? (outstandingRto?.amount || 0) : 0;
     const feeCreditAmt = includeFeeAll ? (outstandingFeeAll?.amount || 0) : (includeFeeCompleted ? (outstandingFeeCompleted?.amount || 0) : 0);
+    const swapDiffAmt = includeSwapAll ? (outstandingSwapAll?.amount || 0) : (includeSwapCompleted ? (outstandingSwapCompleted?.amount || 0) : 0);
 
     // Fetch how many outstanding (incl. non-delivered-order) penalties exist for this vendor
     useEffect(()=>{
@@ -9088,6 +9155,10 @@
         .then(r=>r.json()).then(d=>setOutstandingFeeAll(d)).catch(()=>{});
       fetch(`${API}/admin/settlements/${init.id}/outstanding-fee-credit?scope=completed`, { headers:{ Authorization:`Bearer ${token}` } })
         .then(r=>r.json()).then(d=>setOutstandingFeeCompleted(d)).catch(()=>{});
+      fetch(`${API}/admin/settlements/${init.id}/outstanding-swap-diff?scope=all`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>setOutstandingSwapAll(d)).catch(()=>{});
+      fetch(`${API}/admin/settlements/${init.id}/outstanding-swap-diff?scope=completed`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>setOutstandingSwapCompleted(d)).catch(()=>{});
     },[]);
 
     // Live preview (simplified — full recalc happens server-side)
@@ -9102,9 +9173,9 @@
         + (init.extra_advance||0)
         - (init.shipping_adjustment||0)
         + (init.penalty_waiver_amount||0);
-      const adjusted = parseFloat((baseNet + outstandingAmt - disc - adv + ship - waiver - rtoCreditAmt - feeCreditAmt).toFixed(2));
+      const adjusted = parseFloat((baseNet + outstandingAmt - disc - adv + ship - waiver - rtoCreditAmt - feeCreditAmt + swapDiffAmt).toFixed(2));
       setPreview({ netPayable: adjusted, waiverAmt: waiver });
-    },[discount, shipping, extraAdv, waiverPct, includeOutstanding, outstandingPen, includeRtoCredit, outstandingRto, includeFeeAll, includeFeeCompleted, outstandingFeeAll, outstandingFeeCompleted]);
+    },[discount, shipping, extraAdv, waiverPct, includeOutstanding, outstandingPen, includeRtoCredit, outstandingRto, includeFeeAll, includeFeeCompleted, outstandingFeeAll, outstandingFeeCompleted, includeSwapAll, includeSwapCompleted, outstandingSwapAll, outstandingSwapCompleted]);
 
     const save = async () => {
       setSaving(true); setMsg(null);
@@ -9120,6 +9191,8 @@
           include_rto_partial_collected: includeRtoCredit,
           include_fee_collected_all:       includeFeeAll,
           include_fee_collected_completed: includeFeeCompleted,
+          include_swap_diff_all:       includeSwapAll,
+          include_swap_diff_completed: includeSwapCompleted,
         };
         if (commPct.trim()) body.custom_commission_pct = parseFloat(commPct);
         if (ppDisc.trim())  body.prepaid_discount_pct  = parseFloat(ppDisc);
@@ -9351,6 +9424,41 @@
                 <div style={{fontSize:10,color:'var(--yellow)',marginTop:10}}>Both checked — "All" already includes completed requests, so only the all-requests amount will be credited (no double-counting).</div>
               )}
               <div style={{fontSize:10,color:'var(--text-muted)',marginTop:10}}>Each request's fee is credited only once, ever, across all settlements.</div>
+            </div>
+
+            {/* Section: Swap price-difference adjustment — same two-scope
+                pattern as the fee credit above. Positive amount = vendor
+                owes more (they shipped a cheaper replacement than what
+                settlement was based on); negative = vendor owes less (they
+                shipped a pricier one and are owed that difference back). */}
+            <div style={{background:'rgba(245,158,11,0.05)',border:'1px solid rgba(245,158,11,0.2)',borderRadius:8,padding:14,marginBottom:16}}>
+              <div style={{fontSize:12,fontWeight:600,color:'var(--text)',marginBottom:10}}>Swap Price Difference (this period)</div>
+              <label style={{display:'flex',alignItems:'flex-start',gap:10,cursor: outstandingSwapAll?.count>0 ? 'pointer':'default',marginBottom:10,opacity: outstandingSwapAll?.count>0 ? 1:0.5}}>
+                <input type="checkbox" disabled={!(outstandingSwapAll?.count>0)} checked={includeSwapAll} onChange={e=>setIncludeSwapAll(e.target.checked)} style={{marginTop:2}}/>
+                <div>
+                  <div style={{fontSize:12,fontWeight:600,color:'var(--text)'}}>
+                    Apply swap diff in period — {outstandingSwapAll?.count||0} swap{outstandingSwapAll?.count===1?'':'s'}, net <strong style={{color:'#f59e0b'}}>{(outstandingSwapAll?.amount||0)>0?'+':'−'}₹{Math.abs(outstandingSwapAll?.amount||0).toFixed(2)}</strong>
+                  </div>
+                  <div style={{fontSize:10,color:'var(--text-muted)',marginTop:3}}>
+                    Every style-swap exchange raised in this invoice's period where the replacement item's price differed from the original — vendor is credited extra paid by the customer, debited money owed back to the customer, regardless of status.
+                  </div>
+                </div>
+              </label>
+              <label style={{display:'flex',alignItems:'flex-start',gap:10,cursor: outstandingSwapCompleted?.count>0 ? 'pointer':'default',opacity: outstandingSwapCompleted?.count>0 ? 1:0.5}}>
+                <input type="checkbox" disabled={!(outstandingSwapCompleted?.count>0)} checked={includeSwapCompleted} onChange={e=>setIncludeSwapCompleted(e.target.checked)} style={{marginTop:2}}/>
+                <div>
+                  <div style={{fontSize:12,fontWeight:600,color:'var(--text)'}}>
+                    Apply completed swap diff only — {outstandingSwapCompleted?.count||0} swap{outstandingSwapCompleted?.count===1?'':'s'}, net <strong style={{color:'#f59e0b'}}>{(outstandingSwapCompleted?.amount||0)>0?'+':'−'}₹{Math.abs(outstandingSwapCompleted?.amount||0).toFixed(2)}</strong>
+                  </div>
+                  <div style={{fontSize:10,color:'var(--text-muted)',marginTop:3}}>
+                    Only swaps that have fully reached "Completed" in this period.
+                  </div>
+                </div>
+              </label>
+              {includeSwapAll && includeSwapCompleted && (
+                <div style={{fontSize:10,color:'var(--yellow)',marginTop:10}}>Both checked — "All" already includes completed swaps, so only the all-swaps amount will be applied (no double-counting).</div>
+              )}
+              <div style={{fontSize:10,color:'var(--text-muted)',marginTop:10}}>Each swap is applied only once, ever, across all settlements. No commission is taken off this adjustment.</div>
             </div>
 
             {/* Section: Penalty Waiver */}
@@ -10968,7 +11076,7 @@
         )}
 
         {editing && <EditSettlementModal settlement={editing} token={token} onClose={()=>setEditing(null)} onSaved={()=>{ setEditing(null); loadInvoices(); loadSummary(); }}/>}
-        {invoice  && <InvoiceModal settlement={invoice.settlement} orders={invoice.orders} croscrow={invoice.croscrow||{}} vendorProfile={invoice.vendorProfile||{}} token={token} onUpdated={()=>viewInvoice(invoice.settlement.id)} onClose={()=>setInvoice(null)}/>}
+        {invoice  && <InvoiceModal settlement={invoice.settlement} orders={invoice.orders} croscrow={invoice.croscrow||{}} vendorProfile={invoice.vendorProfile||{}} swapDiffDetails={invoice.swapDiffDetails||[]} token={token} onUpdated={()=>viewInvoice(invoice.settlement.id)} onClose={()=>setInvoice(null)}/>}
         {gstInvView && <GstInvoiceModal inv={gstInvView} croscrow={ccProfile} onClose={()=>setGstInvView(null)}/>}
       </div>
     );

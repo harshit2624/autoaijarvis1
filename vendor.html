@@ -2306,10 +2306,20 @@
         else if(stage==='rr_exchanged')        l=l.filter(o=>o.rrStage==='exchanged');
         else l=l.filter(o=>(o.stage||'new')===stage);
       }
+      const orderNum = o => parseInt(String(o.id).replace(/\D/g,''),10) || 0;
       l.sort((a,b)=>{
         if(sort==='amount')return dir==='desc'?b.myRevenue-a.myRevenue:a.myRevenue-b.myRevenue;
         if(sort==='customer')return dir==='asc'?a.customer.localeCompare(b.customer):b.customer.localeCompare(a.customer);
-        return dir==='desc'?new Date(b.date)-new Date(a.date):new Date(a.date)-new Date(b.date);
+        if(sort==='id')return dir==='desc'?orderNum(b)-orderNum(a):orderNum(a)-orderNum(b);
+        // date: many orders share the same coarse timestamp (e.g. a batch
+        // dispatch time), so ties fell back to whatever order the backend
+        // happened to return them in — which could look ascending-by-order-
+        // number inside a single grouped day even though the list overall
+        // reads newest-first. Break ties by order number (same direction as
+        // the date sort) so a grouped day never looks "backwards".
+        const dateDiff = dir==='desc'?new Date(b.date)-new Date(a.date):new Date(a.date)-new Date(b.date);
+        if (dateDiff !== 0) return dateDiff;
+        return dir==='desc'?orderNum(b)-orderNum(a):orderNum(a)-orderNum(b);
       });
       return l;
     },[pool,search,stage,sort,dir]);
@@ -3044,7 +3054,7 @@
      as admin's downloadable invoice (InvoiceModal in admin.html), so a
      vendor sees and can download the exact same statement admin does.
   ══════════════════════════════════ */
-  function VendorInvoiceModal({ settlement, orders, croscrow={}, vendorProfile={}, onClose }) {
+  function VendorInvoiceModal({ settlement, orders, croscrow={}, vendorProfile={}, swapDiffDetails=[], onClose }) {
     const s = settlement;
     // net_payable already contains everything: commissions, GST, advance, shipping, penalty (all baked in at generation)
     const displayNet = parseFloat((s.net_payable||0).toFixed(2));
@@ -3312,6 +3322,17 @@
                     {(s.shipping_adjustment||0)!==0 && <div className="inv-row"><span>Shipping Adj.</span><span>{s.shipping_adjustment>0?'+':'−'}₹{Math.abs(s.shipping_adjustment).toFixed(2)}</span></div>}
                     {(s.rto_credit_total||0)>0 && <div className="inv-row" style={{color:'#3b82f6',fontWeight:600}}><span>✓ RTO Partial Payment Credited</span><span>−₹{(s.rto_credit_total).toFixed(2)}</span></div>}
                     {(s.fee_credit_total||0)>0 && <div className="inv-row" style={{color:'#a855f7',fontWeight:600}}><span>✓ Return/Exchange Fee Credited</span><span>−₹{(s.fee_credit_total).toFixed(2)}</span></div>}
+                    {(s.swap_diff_total||0)!==0 && <div className="inv-row" style={{color:'#f59e0b',fontWeight:600}}><span>⇄ Swap Price Difference</span><span>{s.swap_diff_total>0?'+':'−'}₹{Math.abs(s.swap_diff_total).toFixed(2)}</span></div>}
+                    {swapDiffDetails.length>0 && (
+                      <div style={{marginTop:2,marginBottom:2,paddingLeft:12,borderLeft:'2px solid #fde68a'}}>
+                        {swapDiffDetails.map(d => (
+                          <div key={d.request_id} className="inv-row" style={{fontSize:9.5,color:'#92400e'}}>
+                            <span>{d.order_name || d.request_id} — {d.price_diff_total>0 ? 'customer paid extra' : 'customer owed back'} ₹{Math.abs(d.price_diff_total).toFixed(2)}</span>
+                            <span>{d.amount>0?'+':'−'}₹{Math.abs(d.amount).toFixed(2)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <div className="inv-row inv-total">
                     <span>{isCredit ? '↑ CROSCROW Pays Vendor' : '↓ Vendor Pays CROSCROW'}</span>
@@ -3364,6 +3385,12 @@
                     <div className="inv-pay-row">
                       <span style={{color:'#a855f7'}}>✓ Return/Exchange Fee Credited</span>
                       <span style={{fontWeight:700,color:'#a855f7'}}>−₹{(s.fee_credit_total).toFixed(2)}</span>
+                    </div>
+                  )}
+                  {(s.swap_diff_total||0)!==0 && (
+                    <div className="inv-pay-row">
+                      <span style={{color:'#f59e0b'}}>⇄ Swap Price Difference ({swapDiffDetails.length} swap{swapDiffDetails.length===1?'':'s'})</span>
+                      <span style={{fontWeight:700,color:'#f59e0b'}}>{s.swap_diff_total>0?'+':'−'}₹{Math.abs(s.swap_diff_total).toFixed(2)}</span>
                     </div>
                   )}
                   <div className="inv-pay-row" style={{borderTop:'2px solid #ddd',fontWeight:700}}>
@@ -3539,7 +3566,7 @@
         )}
 
         {/* Invoice detail modal — same printable statement admin downloads */}
-        {detail && <VendorInvoiceModal settlement={detail.settlement} orders={detail.orders} croscrow={detail.croscrow||{}} vendorProfile={detail.vendorProfile||{}} onClose={()=>setDetail(null)}/>}
+        {detail && <VendorInvoiceModal settlement={detail.settlement} orders={detail.orders} croscrow={detail.croscrow||{}} vendorProfile={detail.vendorProfile||{}} swapDiffDetails={detail.swapDiffDetails||[]} onClose={()=>setDetail(null)}/>}
       </div>
     );
   }
