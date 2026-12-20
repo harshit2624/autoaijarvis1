@@ -172,11 +172,19 @@ html,body{min-height:100%;background:var(--bg);color:var(--text);
 .rr-card-row{display:flex;justify-content:space-between;align-items:center}
 .rr-card-label{font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.04em;text-transform:uppercase}
 .rr-card-val{font-size:12px;font-weight:700;color:var(--text)}
-.rr-progress{padding:0 16px 14px;display:flex;gap:0}
-.rr-step{flex:1;height:3px;border-radius:100px;margin:0 2px}
-.rr-step.done{background:var(--green)}
-.rr-step.active{background:var(--blue)}
-.rr-step.pending-step{background:var(--border)}
+.rr-progress{padding:18px 18px 16px;display:flex;align-items:flex-start}
+.rr-progress-step{flex:1;display:flex;flex-direction:column;align-items:center;position:relative;min-width:0}
+.rr-progress-line{position:absolute;top:9px;left:-50%;width:100%;height:2px;background:var(--border);z-index:0}
+.rr-progress-step:first-child .rr-progress-line{display:none}
+.rr-progress-line.done{background:var(--green)}
+.rr-progress-dot{width:19px;height:19px;border-radius:50%;background:var(--card);border:2px solid var(--border);
+  z-index:1;display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:all .2s}
+.rr-progress-dot.done{background:var(--green);border-color:var(--green)}
+.rr-progress-dot.active{background:var(--blue);border-color:var(--blue);box-shadow:0 0 0 4px var(--blue-light)}
+.rr-progress-dot svg{width:10px;height:10px}
+.rr-progress-label{font-size:9px;font-weight:600;color:var(--muted);text-align:center;margin-top:6px;
+  letter-spacing:.02em;line-height:1.3;padding:0 2px}
+.rr-progress-label.done,.rr-progress-label.active{color:var(--text);font-weight:700}
 .rr-timeline{padding:0 16px 16px;display:flex;flex-direction:column;gap:8px}
 .rr-tl-row{display:flex;align-items:flex-start;gap:10px}
 .rr-tl-dot{width:8px;height:8px;border-radius:50%;margin-top:4px;flex-shrink:0}
@@ -188,6 +196,42 @@ html,body{min-height:100%;background:var(--bg);color:var(--text);
 .rr-track-row{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px;flex-wrap:wrap;
   padding:0 16px 12px}
 .rr-track-link{color:var(--blue);font-weight:600;text-decoration:none}
+
+/* Item detail — what's being returned/exchanged, for what, photos */
+.rr-items-box{margin:0 16px 14px;border:1px solid var(--border);border-radius:12px;overflow:hidden}
+.rr-item-detail{padding:12px;display:flex;flex-direction:column;gap:8px}
+.rr-item-detail+.rr-item-detail{border-top:1px solid var(--border)}
+.rr-item-main{display:flex;gap:10px;align-items:flex-start}
+.rr-item-thumb{width:44px;height:44px;border-radius:8px;object-fit:cover;flex-shrink:0;border:1px solid var(--border);background:var(--bg)}
+.rr-item-thumb-ph{width:44px;height:44px;border-radius:8px;flex-shrink:0;background:var(--bg);border:1px solid var(--border)}
+.rr-item-info{flex:1;min-width:0}
+.rr-item-title{font-size:12.5px;font-weight:700;color:var(--text);line-height:1.4}
+.rr-item-meta{font-size:11px;color:var(--muted);margin-top:1px}
+.rr-item-price{font-size:12px;font-weight:700;color:var(--text);flex-shrink:0;white-space:nowrap}
+.rr-swap-box{display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--border);
+  border-radius:10px;padding:8px 10px}
+.rr-swap-from,.rr-swap-to{display:flex;align-items:center;gap:6px;min-width:0;flex:1}
+.rr-swap-thumb{width:28px;height:28px;border-radius:6px;object-fit:cover;flex-shrink:0;border:1px solid var(--border)}
+.rr-swap-label{font-size:10px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.04em;flex-shrink:0}
+.rr-swap-title{font-size:11px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rr-swap-arrow{color:var(--muted);flex-shrink:0}
+.rr-swap-arrow svg{width:13px;height:13px}
+.rr-exchange-size{margin-left:54px;font-size:11.5px;color:var(--body);display:flex;align-items:center;gap:6px}
+.rr-exchange-size b{color:var(--text);font-weight:700}
+.rr-photos-row{margin-left:54px;display:flex;gap:6px;flex-wrap:wrap}
+.rr-photo-thumb{width:40px;height:40px;border-radius:7px;object-fit:cover;border:1px solid var(--border);cursor:pointer}
+
+/* Payment / fee / refund summary */
+.rr-pay-box{margin:0 16px 14px;border:1px solid var(--border);border-radius:12px;padding:12px 14px;
+  background:var(--bg);display:flex;flex-direction:column;gap:7px}
+.rr-pay-row{display:flex;justify-content:space-between;align-items:center;font-size:12px}
+.rr-pay-label{color:var(--muted);font-weight:600}
+.rr-pay-val{font-weight:700;color:var(--text)}
+.rr-pay-val.green{color:var(--green)}
+.rr-pay-val.amber{color:var(--amber)}
+.rr-pay-divider{height:1px;background:var(--border);margin:1px 0}
+.rr-credit-code{display:inline-block;font-family:monospace;font-weight:700;background:var(--green-light);
+  color:var(--green);border:1px solid var(--green-border);border-radius:6px;padding:2px 8px;font-size:11.5px;letter-spacing:.02em}
 
 /* Real courier scan log — ported from order.html so return/exchange
    shipments get the same live tracking detail as forward orders. */
@@ -1238,15 +1282,24 @@ async function refreshRRShipmentUpdates(btn, requestId, direction) {
   }
 }
 
+const IC_CHECK_SM = `<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+const IC_SWAP_ARROW = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>`;
+
 function renderRRCard(rr) {
   const date = new Date(rr.created_at).toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'});
   const isTerminalNeg = rr.status==='rejected' || rr.status==='cancelled';
   const sIdx = RR_STAGE_RANK[rr.status] ?? 0;
-  const doneLabel = rr.type==='exchange' ? 'Replacement Sent' : 'Refund Issued';
-  const steps = ['Submitted','Approved','Picked Up','Quality Check', doneLabel];
-  const progressDots = steps.map((_,i) => {
-    const cls = isTerminalNeg && i>0 ? 'pending-step' : i<sIdx ? 'done' : i===sIdx ? 'active' : 'pending-step';
-    return `<div class="rr-step ${cls}"></div>`;
+  const doneLabel = rr.type==='exchange' ? 'Replacement\nSent' : 'Refund\nIssued';
+  const steps = ['Submitted','Approved','Picked\nUp','Quality\nCheck', doneLabel];
+  const progressSteps = steps.map((label,i) => {
+    const done = !isTerminalNeg && i < sIdx;
+    const active = !isTerminalNeg && i === sIdx;
+    const lineCls = !isTerminalNeg && i <= sIdx && i > 0 ? 'done' : '';
+    return `<div class="rr-progress-step">
+      <div class="rr-progress-line ${lineCls}"></div>
+      <div class="rr-progress-dot ${done?'done':active?'active':''}">${done?IC_CHECK_SM:''}</div>
+      <div class="rr-progress-label ${done?'done':active?'active':''}">${esc(label).replace('\n','<br>')}</div>
+    </div>`;
   }).join('');
 
   const timelineItems = [
@@ -1256,6 +1309,69 @@ function renderRRCard(rr) {
     {text: 'Quality check at our warehouse', done: sIdx >= 3},
     {text: rr.type==='return' ? 'Refund / store credit issued' : 'Replacement dispatched', done: sIdx >= 4},
   ];
+
+  // ── Item detail: what's being returned/exchanged, size/style swap info, photos
+  const itemRows = (rr.items || []).map(it => {
+    const qty = it.quantity || it.qty || 1;
+    const price = parseFloat(it.price || 0) * qty;
+    const thumb = it.image_url
+      ? `<img class="rr-item-thumb" src="${esc(it.image_url)}" alt="">`
+      : `<div class="rr-item-thumb-ph"></div>`;
+    let detailBox = '';
+    if (it.swap_product_title) {
+      // Style swap: original product → different product, with price diff
+      const diff = parseFloat(it.price_diff || 0);
+      detailBox = `<div class="rr-swap-box">
+        <div class="rr-swap-from">${it.image_url?`<img class="rr-swap-thumb" src="${esc(it.image_url)}" alt="">`:''}<span class="rr-swap-label">From</span><span class="rr-swap-title">${esc(it.title)}${it.variant_title?' · '+esc(it.variant_title):''}</span></div>
+        <div class="rr-swap-arrow">${IC_SWAP_ARROW}</div>
+        <div class="rr-swap-to">${it.swap_image_url?`<img class="rr-swap-thumb" src="${esc(it.swap_image_url)}" alt="">`:''}<span class="rr-swap-title">${esc(it.swap_product_title)}${it.swap_variant_title?' · '+esc(it.swap_variant_title):''}</span></div>
+      </div>
+      ${diff !== 0 ? `<div class="rr-exchange-size">${diff > 0 ? `Extra <b>₹${fmt(diff)}</b> paid for this swap` : `<b>₹${fmt(Math.abs(diff))}</b> owed back to you for this swap`}</div>` : ''}`;
+    } else if (it.exchange_size_label || it.exchange_for) {
+      // Simple size/variant exchange: same product, different size — one
+      // photo suffices since it's the same product both sides, just a
+      // different size, so no separate "to" image to show.
+      const fromSize = it.variant_title || '—';
+      const toSize = it.exchange_size_label || it.exchange_for;
+      detailBox = `<div class="rr-exchange-size">Size <b>${esc(fromSize)}</b> ${IC_SWAP_ARROW ? '→' : ''} <b>${esc(toSize)}</b></div>`;
+    }
+    return `<div class="rr-item-detail">
+      <div class="rr-item-main">
+        ${thumb}
+        <div class="rr-item-info">
+          <div class="rr-item-title">${esc(it.title || '')}</div>
+          <div class="rr-item-meta">${it.variant_title?esc(it.variant_title)+' · ':''}Qty ${qty}</div>
+        </div>
+        <div class="rr-item-price">₹${fmt(price)}</div>
+      </div>
+      ${detailBox}
+    </div>`;
+  }).join('');
+  const itemsBox = itemRows ? `<div class="rr-items-box">${itemRows}</div>` : '';
+
+  // Customer's own uploaded condition photos (separate from product/swap images)
+  const photosRow = (rr.image_urls && rr.image_urls.length)
+    ? `<div style="margin:0 16px 14px"><div class="rr-card-label" style="margin-bottom:6px">Photos you uploaded</div>
+       <div class="rr-photos-row" style="margin-left:0">${rr.image_urls.map(u => `<img class="rr-photo-thumb" src="${esc(u)}" onclick="window.open('${esc(u)}','_blank')" alt="">`).join('')}</div></div>`
+    : '';
+
+  // ── Payment / fee / refund summary
+  const payRows = [];
+  if (rr.fee_waived_by_admin) {
+    payRows.push(`<div class="rr-pay-row"><span class="rr-pay-label">${rr.type==='return'?'Return':'Exchange'} fee</span><span class="rr-pay-val green">Waived</span></div>`);
+  } else if (rr.fee_amount > 0) {
+    payRows.push(`<div class="rr-pay-row"><span class="rr-pay-label">${rr.type==='return'?'Return':'Exchange'} fee ${rr.fee_paid===true?'(paid)':''}</span><span class="rr-pay-val">₹${fmt(rr.fee_amount)}</span></div>`);
+  }
+  if (rr.price_diff_total) {
+    const owedToCustomer = rr.price_diff_resolution === 'owed_to_customer';
+    payRows.push(`<div class="rr-pay-row"><span class="rr-pay-label">${owedToCustomer?'Owed to you (swap)':'Extra paid for swap'}</span><span class="rr-pay-val ${owedToCustomer?'green':''}">₹${fmt(Math.abs(rr.price_diff_total))}</span></div>`);
+  }
+  if (rr.resolution === 'store_credit' && rr.store_credit) {
+    if (payRows.length) payRows.push(`<div class="rr-pay-divider"></div>`);
+    payRows.push(`<div class="rr-pay-row"><span class="rr-pay-label">Store credit issued</span><span class="rr-pay-val green">₹${fmt(rr.store_credit.amount)}</span></div>`);
+    if (rr.store_credit.code) payRows.push(`<div class="rr-pay-row"><span class="rr-pay-label">Discount code</span><span class="rr-credit-code">${esc(rr.store_credit.code)}</span></div>`);
+  }
+  const payBox = payRows.length ? `<div class="rr-pay-box">${payRows.join('')}</div>` : '';
 
   const revAwb = rr.reverse_shipment?.awb || '';
   const revTrack = rr.reverse_shipment?.tracking_url || trackingUrlFromCourier(rr.reverse_shipment?.courier, revAwb);
@@ -1284,13 +1400,16 @@ function renderRRCard(rr) {
       </div>
       <div class="rr-status ${rr.status}">${rr.status}</div>
     </div>
-    <div class="rr-progress">${progressDots}</div>
+    <div class="rr-progress">${progressSteps}</div>
     <div class="rr-timeline">
       ${timelineItems.map(t => `<div class="rr-tl-row">
         <div class="rr-tl-dot ${t.done?'done':'waiting'}"></div>
         <div class="rr-tl-text ${t.done?'':''}"> ${t.text}</div>
       </div>`).join('')}
     </div>
+    ${itemsBox}
+    ${photosRow}
+    ${payBox}
     ${trackRows}
     ${revScanLog}
     ${fwdScanLog}
