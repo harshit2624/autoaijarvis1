@@ -1294,7 +1294,16 @@
   // it. sessionStorage is per-tab, so the impersonation session lives there
   // instead, completely isolated from the admin's real localStorage session.
   const IMPERSONATE_TOKEN = new URLSearchParams(location.search).get('impersonate_token');
-  const authStore = IMPERSONATE_TOKEN ? ss : ls;
+  // Refreshing the impersonation tab re-runs this whole script against
+  // whatever URL is CURRENTLY in the address bar — and the history.replaceState
+  // below strips ?impersonate_token= right after the first load, so a refresh
+  // always saw IMPERSONATE_TOKEN as null and silently fell back to ls (the
+  // admin's own real localStorage session), bouncing the impersonated tab
+  // back to the admin's view instead of staying as the staff account. A
+  // sessionStorage flag (set alongside the token, below) survives refreshes
+  // of this same tab without needing the URL param to still be there.
+  const IS_IMPERSONATING = !!IMPERSONATE_TOKEN || ss.get('is_impersonating', false);
+  const authStore = IS_IMPERSONATING ? ss : ls;
 
   const STAGES = [
     { id:'all',       label:'All Orders',     color:'indigo', icon:'◈' },
@@ -22131,6 +22140,7 @@
     // needing the query param again.
     if (IMPERSONATE_TOKEN && !ss.get('admin_token', null)) {
       ss.set('admin_token', IMPERSONATE_TOKEN);
+      ss.set('is_impersonating', true);
       history.replaceState(null, '', location.pathname);
     }
     const [token,      setToken]      = useState(()=>authStore.get('admin_token',null));
