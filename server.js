@@ -29826,11 +29826,16 @@ app.post("/track/request", async (req, res) => {
 app.get("/admin/return-requests/counts", requirePermission('returns'), async (req, res) => {
   try {
     const ago48 = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
-    const [pending, overdue] = await Promise.all([
+    // in_progress mirrors the Returns page's own MOVING_STATUSES tab
+    // predicate (picked_up/in_transit) — kept in sync with that definition
+    // so the sidebar badge and the page's own "In Progress" tab never show
+    // two different numbers for the same thing.
+    const [pending, overdue, in_progress] = await Promise.all([
       mdb.collection('return_requests').countDocuments({ status: 'pending' }),
       mdb.collection('return_requests').countDocuments({ status: { $in: ['approved', 'pickup_scheduled'] }, approved_at: { $lt: ago48 } }),
+      mdb.collection('return_requests').countDocuments({ status: { $in: ['picked_up', 'in_transit'] } }),
     ]);
-    res.json({ pending, overdue });
+    res.json({ pending, overdue, in_progress });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
