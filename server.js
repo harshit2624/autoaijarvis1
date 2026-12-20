@@ -29823,7 +29823,7 @@ app.post("/track/request", async (req, res) => {
 // badge always matches what the WA/email reminder cron would also flag —
 // computed live here, not gated on wa_notif_sent like the cron is, so it
 // stays accurate even after that one-time alert has already fired.
-app.get("/admin/return-requests/counts", adminAuth, async (req, res) => {
+app.get("/admin/return-requests/counts", requirePermission('returns'), async (req, res) => {
   try {
     const ago48 = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
     const [pending, overdue] = await Promise.all([
@@ -29842,7 +29842,7 @@ app.get("/admin/return-requests/counts", adminAuth, async (req, res) => {
 // predate full_request_payload being stashed), so this can only surface
 // them for manual follow-up, not silently recreate a request — admin needs
 // to actually see the customer and reason out what request they intended.
-app.get("/admin/return-requests/orphaned-payments", adminAuth, async (req, res) => {
+app.get("/admin/return-requests/orphaned-payments", requirePermission('returns'), async (req, res) => {
   try {
     const days = parseInt(req.query.days) || 60;
     const from = Math.floor((Date.now() - days * 86400000) / 1000);
@@ -29871,7 +29871,7 @@ app.get("/admin/return-requests/orphaned-payments", adminAuth, async (req, res) 
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.get("/admin/return-requests", adminAuth, async (req, res) => {
+app.get("/admin/return-requests", requirePermission('returns'), async (req, res) => {
   try {
     const { status } = req.query;
     const q = status && status !== 'all' ? { status } : {};
@@ -29897,7 +29897,7 @@ app.get("/admin/return-requests", adminAuth, async (req, res) => {
 });
 
 // ── Admin: remove a shipment from a return request ───────────────────────
-app.delete("/admin/return-requests/:id/shipment/:direction", adminAuth, async (req, res) => {
+app.delete("/admin/return-requests/:id/shipment/:direction", requirePermission('returns'), async (req, res) => {
   try {
     const { direction } = req.params;
     if (!['reverse','forward'].includes(direction)) return res.status(400).json({ error: 'direction must be reverse or forward' });
@@ -29925,7 +29925,7 @@ async function sendRRShipmentEmail(rr, direction, awb, courier) {
   } catch(e) { console.error('RR shipment email error:', e.message); }
 }
 
-app.put("/admin/return-requests/:id/awb", adminAuth, async (req, res) => {
+app.put("/admin/return-requests/:id/awb", requirePermission('returns'), async (req, res) => {
   try {
     const { direction, awb, courier, destination = 'cc' } = req.body || {};
     if (!direction || !awb) return res.status(400).json({ error: 'direction and awb required' });
@@ -31062,7 +31062,7 @@ async function receiveReturnAtCC(rr, { force = false, source = 'admin' } = {}) {
   return { alreadyReceived: false, added };
 }
 
-app.post("/admin/return-requests/:id/receive-at-cc", adminAuth, async (req, res) => {
+app.post("/admin/return-requests/:id/receive-at-cc", requirePermission('returns'), async (req, res) => {
   try {
     const force = req.body?.force === true;
     const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { _id: 0 } });
@@ -31077,7 +31077,7 @@ app.post("/admin/return-requests/:id/receive-at-cc", adminAuth, async (req, res)
 // Same gap as the vendor-side endpoint of the same name — admin needs this
 // too, for when a vendor has the item in hand but hasn't logged into their
 // own portal to confirm it.
-app.post("/admin/return-requests/:id/receive-at-warehouse", adminAuth, async (req, res) => {
+app.post("/admin/return-requests/:id/receive-at-warehouse", requirePermission('returns'), async (req, res) => {
   try {
     const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { received_at_vendor: 1, _id: 0 } });
     if (!rr) return res.status(404).json({ error: "Request not found." });
@@ -31092,7 +31092,7 @@ app.post("/admin/return-requests/:id/receive-at-warehouse", adminAuth, async (re
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-app.put("/admin/return-requests/:id", adminAuth, async (req, res) => {
+app.put("/admin/return-requests/:id", requirePermission('returns'), async (req, res) => {
   try {
     const { status, admin_note, force, silent } = req.body;
     const before = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { status: 1 } });
@@ -31140,7 +31140,7 @@ app.put("/admin/return-requests/:id", adminAuth, async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-app.delete("/admin/return-requests/:id", adminAuth, async (req, res) => {
+app.delete("/admin/return-requests/:id", requirePermission('returns'), async (req, res) => {
   try {
     const result = await mdb.collection('return_requests').deleteOne({ request_id: req.params.id });
     if (result.deletedCount === 0) return res.status(404).json({ error: 'Request not found' });
@@ -31207,7 +31207,7 @@ function computeRRCreditAmounts(rr, order) {
   return { grossAmount, netAmount, discountDetected, paidRatio, defaultAmount: netAmount || grossAmount };
 }
 
-app.get("/admin/return-requests/:id/credit-preview", adminAuth, async (req, res) => {
+app.get("/admin/return-requests/:id/credit-preview", requirePermission('returns'), async (req, res) => {
   try {
     const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { _id: 0 } });
     if (!rr) return res.status(404).json({ error: 'Request not found' });
@@ -31300,7 +31300,7 @@ async function issueStoreCreditForRR(request_id, amountOverride, { additional = 
   return { amount, currency, code: credit.code, minOrderAmount: credit.minOrderAmount, grossAmount, netAmount, discountDetected };
 }
 
-app.post("/admin/return-requests/:id/store-credit", adminAuth, async (req, res) => {
+app.post("/admin/return-requests/:id/store-credit", requirePermission('returns'), async (req, res) => {
   try {
     const result = await issueStoreCreditForRR(req.params.id, req.body?.amount);
     res.json({ success: true, ...result });
@@ -31776,7 +31776,7 @@ async function shipmozoRateCheckForRR(creds, rr, { direction, weight, length, br
   };
 }
 
-app.post("/admin/return-requests/:id/rate-check", adminAuth, async (req, res) => {
+app.post("/admin/return-requests/:id/rate-check", requirePermission('returns'), async (req, res) => {
   try {
     const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, pickup_location, destination = 'cc', direction = 'reverse' } = req.body || {};
     const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { customer_pincode:1, vendor_name:1, items:1, shopify_order_id:1, _id:0 } });
@@ -31809,7 +31809,7 @@ app.post("/admin/return-requests/:id/rate-check", adminAuth, async (req, res) =>
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post("/admin/return-requests/:id/create-shipment", adminAuth, async (req, res) => {
+app.post("/admin/return-requests/:id/create-shipment", requirePermission('returns'), async (req, res) => {
   try {
     const { direction, partner, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', warehouseId, warehouseName, destination = 'cc', courier_id } = req.body || {};
     if (!direction || !partner) return res.status(400).json({ error: 'direction and partner required' });
