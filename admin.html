@@ -2992,7 +2992,7 @@
                               {connectedPartners.map(p=><option key={p.partner} value={p.partner}>{p.partner}</option>)}
                             </optgroup>
                             {vendorShipPartners.length>0 && (
-                              <optgroup label={`${shipVendorName || 'Vendor'}'s Own Account`}>
+                              <optgroup label={(shipVendorName || 'Vendor') + "'s Own Account"}>
                                 {vendorShipPartners.map(p=><option key={'v-'+p.partner} value={`vendor:${p.partner}`}>{p.partner}</option>)}
                               </optgroup>
                             )}
@@ -3044,7 +3044,7 @@
 
                       {shipPartner && (
                         <div style={{fontSize:10.5,fontWeight:700,color:shipCredsSource==='vendor'?'var(--purple,#a855f7)':'var(--text-muted)',marginBottom:8,letterSpacing:.03em,textTransform:'uppercase'}}>
-                          {shipCredsSource==='vendor' ? `⚠ Shipping on ${shipVendorName}'s own account` : "Shipping on CROSCROW's account"}
+                          {shipCredsSource==='vendor' ? ('⚠ Shipping on ' + shipVendorName + "'s own account") : "Shipping on CROSCROW's account"}
                         </div>
                       )}
                       {(shipPartnerCode==='delhivery' || shipPartnerCode==='shipmozo') && (
@@ -24103,7 +24103,7 @@
                       <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap',gap:8}}>
                         <div style={{fontSize:11,color:'var(--green)'}}>✓ Approved {ob.approved_at?.slice(0,10)} · Commission: {ob.commission_pct}% · Vendor: {ob.vendor_name}</div>
                         <button disabled={saving} onClick={async()=>{
-                          if(!window.confirm(`Remove ${ob.vendor_name}'s panel access? Their Shopify products will NOT be deleted. The application will go back to pending so you can re-approve with corrected details.`)) return;
+                          if(!window.confirm('Remove ' + ob.vendor_name + "'s panel access? Their Shopify products will NOT be deleted. The application will go back to pending so you can re-approve with corrected details.")) return;
                           setSaving(true); setMsg(null);
                           try {
                             const r = await fetch(`${API}/admin/onboards/${encodeURIComponent(ob.email)}/vendor-account`,{method:'DELETE',headers:{Authorization:`Bearer ${token}`}});
