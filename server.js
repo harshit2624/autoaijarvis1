@@ -11002,12 +11002,39 @@ app.post("/admin/orders/bulk-update", requirePermission('orders'), async (req, r
 });
 
 // ── PUT /admin/orders/:id/vendor-stage — set stage for one vendor in an order ──
+// Reasons offered whenever staff move an order to cancelled/misc — kept as
+// a fixed set of codes (plus a free-text "other") so the reasons are
+// actually analyzable later (GROUP BY reason_code) instead of every staffer
+// phrasing the same cause differently in a free-text box. Every
+// cancel/misc change is logged to stage_change_reasons regardless of which
+// of the several admin.html screens triggered it (Orders detail, Delays
+// quick actions, Manual Review), so none of them can silently skip it.
+const STAGE_CHANGE_REASON_CODES = {
+  oos: 'Out of stock',
+  vendor_delay: 'Vendor delay',
+  courier_unavailable: 'Courier not available / not serviceable',
+  high_risk: 'High-risk / suspected fraud order',
+  customer_request: 'Customer requested cancellation',
+  duplicate: 'Duplicate order',
+  pricing_error: 'Pricing / listing error',
+  other: 'Other',
+};
+
 app.put("/admin/orders/:id/vendor-stage", requirePermission('orders'), async (req, res) => {
   const { id } = req.params;
-  const { vendor_name, stage } = req.body || {};
+  const { vendor_name, stage, reason_code, remark } = req.body || {};
   const VALID = ["new","confirmed","partial","ready","pickup","transit","ofd","delivered","rto","stuck","hold","cancelled","misc","returned"];
   if (!vendor_name) return res.status(400).json({ error: "vendor_name required." });
   if (!VALID.includes(stage)) return res.status(400).json({ error: "Invalid stage." });
+  // Cancelling or moving an order to Misc needs a reason on record — this is
+  // the whole point: without it there was no way afterward to tell whether
+  // cancellations cluster around OOS, vendor delay, courier coverage, fraud,
+  // etc. "Other" additionally requires the free-text remark actually say
+  // something, otherwise it's as useless as having no reason at all.
+  if (['cancelled', 'misc'].includes(stage)) {
+    if (!reason_code || !STAGE_CHANGE_REASON_CODES[reason_code]) return res.status(400).json({ error: "A reason is required to cancel or move an order to Misc." });
+    if (reason_code === 'other' && !remark?.trim()) return res.status(400).json({ error: "Enter a remark for 'Other'." });
+  }
 
   const now = new Date().toISOString();
   const nowMs = Date.now();
@@ -11022,8 +11049,15 @@ app.put("/admin/orders/:id/vendor-stage", requirePermission('orders'), async (re
   // terminal correction; a forward in-progress correction (e.g. the manual
   // review page unsticking stuck→transit) should let cron resume tracking.
   const isTerminalOverride = LOCKING_OVERRIDE_STAGES.has(stage);
-  await OVS.upsert(id, vendor_name, { stage, updated_at: now, stage_started_at: newStartedAt, warning_sent: newWarning, penalty_triggered: newPenalty, manually_overridden: isTerminalOverride });
-  auditLog("admin", "vendor_stage_change", id, { vendor_name, stage });
+  const extra = ['cancelled', 'misc'].includes(stage) ? { stage_reason_code: reason_code, stage_remark: remark?.trim() || '' } : {};
+  await OVS.upsert(id, vendor_name, { stage, updated_at: now, stage_started_at: newStartedAt, warning_sent: newWarning, penalty_triggered: newPenalty, manually_overridden: isTerminalOverride, ...extra });
+  auditLog("admin", "vendor_stage_change", id, { vendor_name, stage, reason_code, remark });
+  if (['cancelled', 'misc'].includes(stage)) {
+    mdb.collection('stage_change_reasons').insertOne({
+      shopify_id: id, vendor_name, stage, reason_code, reason_label: STAGE_CHANGE_REASON_CODES[reason_code],
+      remark: remark?.trim() || '', changed_by: req.staffUsername || 'admin', changed_at: now,
+    }).catch(() => {});
+  }
   res.json({ success: true, vendor_name, stage });
 });
 
@@ -11178,9 +11212,13 @@ app.post("/admin/tracking/manual-review/dismiss", requirePermission('orders'), a
 // ── POST /admin/tracking/manual-review/bulk — apply one stage or one snooze
 // length to several rows at once from the Manual Review page's bulk-select bar.
 app.post("/admin/tracking/manual-review/bulk", requirePermission('orders'), async (req, res) => {
-  const { items, action, stage, days } = req.body || {};
+  const { items, action, stage, days, reason_code, remark } = req.body || {};
   if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: "items array required." });
   if (!['set_stage', 'dismiss'].includes(action)) return res.status(400).json({ error: "action must be set_stage or dismiss." });
+  if (action === 'set_stage' && ['cancelled', 'misc'].includes(stage)) {
+    if (!reason_code || !STAGE_CHANGE_REASON_CODES[reason_code]) return res.status(400).json({ error: "A reason is required to cancel or move an order to Misc." });
+    if (reason_code === 'other' && !remark?.trim()) return res.status(400).json({ error: "Enter a remark for 'Other'." });
+  }
 
   const now = new Date().toISOString();
   const results = { updated: [], failed: [] };
@@ -11200,8 +11238,15 @@ app.post("/admin/tracking/manual-review/bulk", requirePermission('orders'), asyn
         const newWarning   = fulfilledStages.includes(stage) ? 0 : (existing?.warning_sent || 0);
         const newPenalty   = fulfilledStages.includes(stage) ? 0 : (existing?.penalty_triggered || 0);
         const isTerminalOverride = LOCKING_OVERRIDE_STAGES.has(stage);
-        await OVS.upsert(shopify_id, vendor_name, { stage, updated_at: now, stage_started_at: newStartedAt, warning_sent: newWarning, penalty_triggered: newPenalty, manually_overridden: isTerminalOverride });
-        auditLog("admin", "vendor_stage_change", shopify_id, { vendor_name, stage, source: 'manual_review_bulk' });
+        const extra = ['cancelled', 'misc'].includes(stage) ? { stage_reason_code: reason_code, stage_remark: remark?.trim() || '' } : {};
+        await OVS.upsert(shopify_id, vendor_name, { stage, updated_at: now, stage_started_at: newStartedAt, warning_sent: newWarning, penalty_triggered: newPenalty, manually_overridden: isTerminalOverride, ...extra });
+        auditLog("admin", "vendor_stage_change", shopify_id, { vendor_name, stage, reason_code, remark, source: 'manual_review_bulk' });
+        if (['cancelled', 'misc'].includes(stage)) {
+          mdb.collection('stage_change_reasons').insertOne({
+            shopify_id: String(shopify_id), vendor_name, stage, reason_code, reason_label: STAGE_CHANGE_REASON_CODES[reason_code],
+            remark: remark?.trim() || '', changed_by: req.staffUsername || 'admin', changed_at: now,
+          }).catch(() => {});
+        }
       }
       results.updated.push({ shopify_id, vendor_name });
     } catch (e) {
@@ -11217,6 +11262,26 @@ app.post("/admin/tracking/manual-review/bulk", requirePermission('orders'), asyn
 // "unregistered on ShipSagar": this one catches shipments that never even
 // got an AWB in the first place, from ANY partner, not just ones that got
 // an AWB but failed to register for tracking.
+// Reason codes offered on the cancel/misc prompt, plus a breakdown of
+// past reasons so cancellations can actually be analyzed (is it mostly
+// OOS? one vendor's courier coverage? seasonal fraud spike?) instead of
+// just sitting as an unstructured pile of free-text notes.
+app.get("/admin/stage-change-reasons/codes", requirePermission('orders'), (req, res) => {
+  res.json({ codes: Object.entries(STAGE_CHANGE_REASON_CODES).map(([code, label]) => ({ code, label })) });
+});
+app.get("/admin/stage-change-reasons/summary", requirePermission('orders'), async (req, res) => {
+  try {
+    const { from, to, vendor_name } = req.query;
+    const q = {};
+    if (from || to) q.changed_at = { ...(from && { $gte: from }), ...(to && { $lte: to }) };
+    if (vendor_name) q.vendor_name = vendor_name;
+    const rows = await mdb.collection('stage_change_reasons').find(q, { projection: { _id: 0 } }).sort({ changed_at: -1 }).toArray();
+    const byReason = {};
+    rows.forEach(r => { byReason[r.reason_code] = (byReason[r.reason_code] || 0) + 1; });
+    res.json({ total: rows.length, by_reason: byReason, rows });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get("/admin/shipment-failures", requirePermission('orders'), async (req, res) => {
   try {
     const failures = await mdb.collection('shipment_creation_failures').find({ resolved: false }, { projection: { _id: 0, id: 0 } }).sort({ created_at: -1 }).toArray();
