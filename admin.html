@@ -8196,8 +8196,9 @@
           <div style={{display:'flex',justifyContent:'space-between',flexWrap:'wrap',gap:8}}>
             <div>
               <div style={{fontWeight:600,fontSize:13}}>{f.order_name} · <span style={{color:'var(--text-muted)',fontWeight:400}}>{f.vendor_name}</span>{f.partner && <span style={{color:'var(--text-muted)',fontWeight:400}}> · {f.partner}</span>}</div>
-              <div style={{fontSize:12,marginTop:4,color:'#ef4444'}}>{f.error}</div>
-              <div style={{fontSize:10,color:'var(--text-muted)',marginTop:2}}>Failed {new Date(f.created_at).toLocaleString()} · by {f.created_by}</div>
+              <div style={{display:'inline-block',fontSize:10,fontWeight:700,letterSpacing:'.03em',textTransform:'uppercase',color:'#fff',background:'#ef4444',borderRadius:6,padding:'2px 8px',marginTop:5}}>⚠ Courier assignment failed</div>
+              <div style={{fontSize:12,marginTop:5,color:'#ef4444'}}>{(f.error||'').replace(/^Courier assignment failed\s*—\s*/,'')}</div>
+              <div style={{fontSize:10,color:'var(--text-muted)',marginTop:4}}>Failed {new Date(f.created_at).toLocaleString()} · by {f.created_by}</div>
             </div>
           </div>
           <div style={{display:'flex',gap:6,flexWrap:'wrap',alignItems:'center'}}>

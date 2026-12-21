@@ -2455,8 +2455,9 @@
                 <div key={f.shopify_id} style={{padding:'12px 16px', borderTop:'1px solid var(--border)', display:'flex', flexDirection:'column', gap:8}}>
                   <div>
                     <div style={{fontWeight:600, fontSize:13}}>{f.order_name}{f.partner && <span style={{color:'var(--text-muted)', fontWeight:400}}> · {f.partner}</span>}</div>
-                    <div style={{fontSize:11.5, color:'var(--red)', marginTop:3}}>{f.error}</div>
-                    <div style={{fontSize:10, color:'var(--text-muted)', marginTop:2}}>The package was still saved on {f.partner}'s panel — try assigning a courier manually there. Enter the AWB below once you have one.</div>
+                    <div style={{display:'inline-block', fontSize:10, fontWeight:700, letterSpacing:'.03em', textTransform:'uppercase', color:'#fff', background:'var(--red)', borderRadius:6, padding:'2px 8px', marginTop:5}}>⚠ Courier assignment failed</div>
+                    <div style={{fontSize:11.5, color:'var(--red)', marginTop:5}}>{(f.error||'').replace(/^Courier assignment failed\s*—\s*/,'')}</div>
+                    <div style={{fontSize:10, color:'var(--text-muted)', marginTop:4}}>The package is still saved on {f.partner}'s panel — try assigning a courier manually there. Enter the AWB below once you have one.</div>
                   </div>
                   <div style={{display:'flex', gap:6, flexWrap:'wrap', alignItems:'center'}}>
                     <input placeholder="AWB" value={draft.awb||''} onChange={e=>setFailResolveDraft(d=>({...d,[f.shopify_id]:{...d[f.shopify_id],awb:e.target.value}}))}

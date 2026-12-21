@@ -15168,7 +15168,7 @@ async function createShipmentForVendor(vendorName, shopifyId, body) {
               } },
             { upsert: true }
           );
-          throw httpErr(400, `ShipMozo order pushed (ID: ${smOrderId}) but your picked courier was rejected: ${picked.error}. Assign a courier on ShipMozo's panel and it'll be pulled in automatically within a few minutes — no need to re-run this shipment.`);
+          throw httpErr(400, `Courier assignment failed — ShipMozo rejected the picked courier: ${picked.error}. The package is still saved on ShipMozo's panel (order ID: ${smOrderId}) — assign a courier there manually and it'll be pulled in here automatically within a few minutes, no need to re-run this shipment.`);
         }
       } else {
       // Auto-assign courier to generate AWB
@@ -15233,7 +15233,7 @@ async function createShipmentForVendor(vendorName, shopifyId, body) {
             { upsert: true }
           );
           const smMsg = assignResult.data?.message || pushResult.data?.message || "";
-          throw httpErr(400, `ShipMozo order pushed (ID: ${smOrderId}) but AWB not yet assigned. ${smMsg}. Manual fallback: ${manual.error || 'failed'}. Assign a courier on ShipMozo's panel and it'll be pulled in automatically within a few minutes — no need to re-run this shipment.`);
+          throw httpErr(400, `Courier assignment failed — ShipMozo couldn't auto-assign a courier (${smMsg || 'no matching rule'}), and the manual fallback also failed: ${manual.error || 'failed'}. The package is still saved on ShipMozo's panel (order ID: ${smOrderId}) — assign a courier there manually and it'll be pulled in here automatically within a few minutes, no need to re-run this shipment.`);
         }
       }
       }
@@ -15940,7 +15940,7 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
               { upsert: true }
             );
           }
-          return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but your picked courier was rejected: ${picked.error}. Assign a courier on ShipMozo's panel and it'll be pulled in automatically within a few minutes — no need to re-run this shipment.` });
+          return res.status(400).json({ error: `Courier assignment failed — ShipMozo rejected the picked courier: ${picked.error}. The package is still saved on ShipMozo's panel (order ID: ${smOrderId}) — assign a courier there manually and it'll be pulled in here automatically within a few minutes, no need to re-run this shipment.` });
         }
       } else {
       const assignResult = await safeJson(fetch("https://shipping-api.com/app/api/v1/auto-assign-order", {
@@ -15990,7 +15990,7 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
             );
           }
           const smMsg = assignResult.data?.message || pushResult.data?.message || "";
-          return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but AWB not yet assigned. ${smMsg}. Manual fallback: ${manual.error || 'failed'}. Assign a courier on ShipMozo's panel and it'll be pulled in automatically within a few minutes — no need to re-run this shipment.` });
+          return res.status(400).json({ error: `Courier assignment failed — ShipMozo couldn't auto-assign a courier (${smMsg || 'no matching rule'}), and the manual fallback also failed: ${manual.error || 'failed'}. The package is still saved on ShipMozo's panel (order ID: ${smOrderId}) — assign a courier there manually and it'll be pulled in here automatically within a few minutes, no need to re-run this shipment.` });
         }
       }
       }
