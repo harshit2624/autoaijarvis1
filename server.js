@@ -11232,61 +11232,71 @@ app.get("/admin/shipment-failures", requirePermission('orders'), async (req, res
 // awaiting_courier recovery) — runs the same OVS + ShipSagar + Shopify-
 // fulfillment steps a normal successful shipment would have, then marks
 // the failure log entry resolved.
+// Shared by both /admin/shipment-failures/:id/resolve and the vendor-facing
+// equivalent — fulfills on Shopify, updates order_vendor_stage, registers
+// tracking on ShipSagar, and marks the failure log entry resolved. Lets a
+// shipment that failed to get an AWB through the normal flow (any partner,
+// any reason) get finished once a human assigns a courier by hand on that
+// partner's own panel, without ever needing to re-run the shipment here.
+async function resolveShipmentCreationFailure({ shopify_id, vendor_name, awb, courier, resolved_by }) {
+  const sid = String(shopify_id);
+  const { order } = await shopifyREST(`/orders/${sid}.json`);
+  if (!order) { const e = new Error("Order not found on Shopify."); e.status = 404; throw e; }
+
+  const token = await getAccessToken();
+  const vendorLineItemIds = new Set((order.line_items || []).filter(li => (li.vendor||'').toLowerCase() === vendor_name.toLowerCase()).map(li => String(li.id)));
+  const foRes = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/orders/${sid}/fulfillment_orders.json`, { headers: { 'X-Shopify-Access-Token': token } });
+  const foData = await foRes.json();
+  const openFOs = (foData.fulfillment_orders || []).filter(fo => ['open','in_progress'].includes(fo.status));
+  const line_items_by_fulfillment_order = [];
+  for (const fo of openFOs) {
+    const matching = (fo.line_items||[]).filter(foli => vendorLineItemIds.has(String(foli.line_item_id)) && foli.fulfillable_quantity > 0)
+      .map(foli => ({ id: foli.id, quantity: foli.fulfillable_quantity }));
+    if (matching.length) line_items_by_fulfillment_order.push({ fulfillment_order_id: fo.id, fulfillment_order_line_items: matching });
+  }
+
+  let fulfillmentId = null;
+  if (line_items_by_fulfillment_order.length) {
+    const courierLower = (courier || '').toLowerCase();
+    const trackUrl =
+      courierLower.includes('delhivery') ? `https://www.delhivery.com/track-v2/package/${awb}` :
+      courierLower.includes('bluedart')  ? `https://www.bluedart.com/tracking?trackNo=${awb}` :
+      courierLower.includes('dtdc')      ? `https://www.dtdc.in/tracking.asp?txtrknumber=${awb}` :
+      courierLower.includes('ekart')     ? `https://www.ekartlogistics.com/shipmenttrack/${awb}` :
+      courierLower.includes('shadowfax') ? `https://track.shadowfax.in/#/${awb}` :
+      courierLower.includes('xpressbees')? `https://www.xpressbees.com/shipment/tracking?awbNumber=${awb}` : '';
+    const fRes = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/fulfillments.json`, {
+      method: 'POST', headers: { 'X-Shopify-Access-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fulfillment: { line_items_by_fulfillment_order, tracking_info: { number: awb, url: trackUrl, company: shopifyCarrierName(courier) || courier }, notify_customer: true } }),
+    });
+    const fData = await fRes.json();
+    fulfillmentId = fData.fulfillment?.id || null;
+  }
+
+  await OVS.upsert(sid, vendor_name, { awb, courier, stage: 'ready', updated_at: new Date().toISOString() });
+
+  const addr = order.shipping_address || {};
+  const ssResult = await shipsagarPushShipment({
+    awb, courierCode: courier, orderNo: order.name || sid,
+    customerName: `${addr.first_name||''} ${addr.last_name||''}`.trim(),
+    email: order.email || '', mobileNo: (addr.phone||'').replace(/\D/g,'').slice(-10),
+  });
+
+  await mdb.collection('shipment_creation_failures').updateOne(
+    { shopify_id: sid, vendor_name, resolved: false },
+    { $set: { resolved: true, resolved_at: new Date().toISOString(), resolved_awb: awb, resolved_courier: courier, resolved_by: resolved_by || 'unknown' } }
+  );
+  auditLog(resolved_by || 'unknown', 'shipment_failure_resolved', sid, { vendor_name, awb, courier });
+  return { fulfillmentId, shipsagar: ssResult };
+}
+
 app.post("/admin/shipment-failures/:shopifyId/resolve", requirePermission('orders'), async (req, res) => {
   try {
-    const sid = String(req.params.shopifyId);
     const { vendor_name, awb, courier } = req.body || {};
     if (!vendor_name || !awb || !courier) return res.status(400).json({ error: "vendor_name, awb and courier required." });
-
-    const { order } = await shopifyREST(`/orders/${sid}.json`);
-    if (!order) return res.status(404).json({ error: "Order not found on Shopify." });
-
-    const token = await getAccessToken();
-    const vendorLineItemIds = new Set((order.line_items || []).filter(li => (li.vendor||'').toLowerCase() === vendor_name.toLowerCase()).map(li => String(li.id)));
-    const foRes = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/orders/${sid}/fulfillment_orders.json`, { headers: { 'X-Shopify-Access-Token': token } });
-    const foData = await foRes.json();
-    const openFOs = (foData.fulfillment_orders || []).filter(fo => ['open','in_progress'].includes(fo.status));
-    const line_items_by_fulfillment_order = [];
-    for (const fo of openFOs) {
-      const matching = (fo.line_items||[]).filter(foli => vendorLineItemIds.has(String(foli.line_item_id)) && foli.fulfillable_quantity > 0)
-        .map(foli => ({ id: foli.id, quantity: foli.fulfillable_quantity }));
-      if (matching.length) line_items_by_fulfillment_order.push({ fulfillment_order_id: fo.id, fulfillment_order_line_items: matching });
-    }
-
-    let fulfillmentId = null;
-    if (line_items_by_fulfillment_order.length) {
-      const courierLower = (courier || '').toLowerCase();
-      const trackUrl =
-        courierLower.includes('delhivery') ? `https://www.delhivery.com/track-v2/package/${awb}` :
-        courierLower.includes('bluedart')  ? `https://www.bluedart.com/tracking?trackNo=${awb}` :
-        courierLower.includes('dtdc')      ? `https://www.dtdc.in/tracking.asp?txtrknumber=${awb}` :
-        courierLower.includes('ekart')     ? `https://www.ekartlogistics.com/shipmenttrack/${awb}` :
-        courierLower.includes('shadowfax') ? `https://track.shadowfax.in/#/${awb}` :
-        courierLower.includes('xpressbees')? `https://www.xpressbees.com/shipment/tracking?awbNumber=${awb}` : '';
-      const fRes = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/fulfillments.json`, {
-        method: 'POST', headers: { 'X-Shopify-Access-Token': token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fulfillment: { line_items_by_fulfillment_order, tracking_info: { number: awb, url: trackUrl, company: shopifyCarrierName(courier) || courier }, notify_customer: true } }),
-      });
-      const fData = await fRes.json();
-      fulfillmentId = fData.fulfillment?.id || null;
-    }
-
-    await OVS.upsert(sid, vendor_name, { awb, courier, stage: 'ready', updated_at: new Date().toISOString() });
-
-    const addr = order.shipping_address || {};
-    const ssResult = await shipsagarPushShipment({
-      awb, courierCode: courier, orderNo: order.name || sid,
-      customerName: `${addr.first_name||''} ${addr.last_name||''}`.trim(),
-      email: order.email || '', mobileNo: (addr.phone||'').replace(/\D/g,'').slice(-10),
-    });
-
-    await mdb.collection('shipment_creation_failures').updateOne(
-      { shopify_id: sid, vendor_name, resolved: false },
-      { $set: { resolved: true, resolved_at: new Date().toISOString(), resolved_awb: awb, resolved_courier: courier, resolved_by: req.staffUsername || 'admin' } }
-    );
-    auditLog(req.staffUsername || 'admin', 'shipment_failure_resolved', sid, { vendor_name, awb, courier });
-    res.json({ success: true, fulfillmentId, shipsagar: ssResult });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+    const result = await resolveShipmentCreationFailure({ shopify_id: req.params.shopifyId, vendor_name, awb, courier, resolved_by: req.staffUsername || 'admin' });
+    res.json({ success: true, ...result });
+  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 });
 
 app.post("/admin/shipment-failures/:shopifyId/dismiss", requirePermission('orders'), async (req, res) => {
@@ -11299,6 +11309,37 @@ app.post("/admin/shipment-failures/:shopifyId/dismiss", requirePermission('order
     );
     res.json({ success: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── Vendor-facing self-service recovery — same idea as admin's Manual
+// Review tab, but scoped to this vendor's own failures. A vendor who gets
+// ShipMozo's "picked courier rejected"/"AWB not yet assigned" error can
+// assign a courier manually on ShipMozo's own panel (the order still
+// exists there — see shipmozoPendingRegistrationCron for the automatic
+// path), then either wait for that cron to pull it in, or come here and
+// enter the AWB themselves to finish it immediately.
+app.get("/vendor/shipment-failures", vendorAuth, async (req, res) => {
+  try {
+    const failures = await mdb.collection('shipment_creation_failures').find(
+      { vendor_name: req.vendor, resolved: false },
+      { projection: { _id: 0 } }
+    ).sort({ created_at: -1 }).toArray();
+    const shopifyIds = [...new Set(failures.map(f => f.shopify_id))];
+    const metas = await mdb.collection('order_meta').find({ shopify_id: { $in: shopifyIds } }, { projection: { shopify_id: 1, order_name: 1, _id: 0 } }).toArray();
+    const nameById = Object.fromEntries(metas.map(m => [m.shopify_id, m.order_name]));
+    res.json({ failures: failures.map(f => ({ ...f, order_name: f.order_name || nameById[f.shopify_id] || `#${f.shopify_id}` })) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/vendor/shipment-failures/:shopifyId/resolve", vendorAuth, async (req, res) => {
+  try {
+    const { awb, courier } = req.body || {};
+    if (!awb || !courier) return res.status(400).json({ error: "awb and courier required." });
+    const failure = await mdb.collection('shipment_creation_failures').findOne({ shopify_id: String(req.params.shopifyId), vendor_name: req.vendor, resolved: false });
+    if (!failure) return res.status(404).json({ error: "No matching unresolved failure for this order." });
+    const result = await resolveShipmentCreationFailure({ shopify_id: req.params.shopifyId, vendor_name: req.vendor, awb, courier, resolved_by: 'vendor' });
+    res.json({ success: true, ...result });
+  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 });
 
 // ── POST /admin/backfill-orders — manually trigger order_meta backfill from Shopify ──
@@ -15113,7 +15154,21 @@ async function createShipmentForVendor(vendorName, shopifyId, body) {
           // serviceable (confirmed routine, not rare). Don't silently try a
           // different courier than the one picked — surface it so the admin/
           // vendor can explicitly choose to retry the next one or auto-assign.
-          throw httpErr(400, `ShipMozo order pushed (ID: ${smOrderId}) but your picked courier was rejected: ${picked.error}`);
+          // Same gap as the auto-assign-fallback branch below — the order
+          // still exists on ShipMozo with a real smOrderId, so save it as
+          // awaiting_courier instead of discarding it, confirmed missed live
+          // on order #4587 (2026-12-21): this exact branch, not the
+          // auto-assign one, so the earlier fix there didn't cover it.
+          await mdb.collection('shipmozo_pending_registration').updateOne(
+            { shopify_id: String(shopifyId), vendor_name: vendorName },
+            { $set: {
+                shopify_id: String(shopifyId), vendor_name: vendorName, sm_order_id: smOrderId,
+                order_id_label: orderRef, pay_type: cod ? 'cod' : 'prepaid',
+                cod_amount: codAmt, registered_at: Date.now(), status: 'awaiting_courier', source: 'bulk_ship_fallback',
+              } },
+            { upsert: true }
+          );
+          throw httpErr(400, `ShipMozo order pushed (ID: ${smOrderId}) but your picked courier was rejected: ${picked.error}. Assign a courier on ShipMozo's panel and it'll be pulled in automatically within a few minutes — no need to re-run this shipment.`);
         }
       } else {
       // Auto-assign courier to generate AWB
@@ -15873,7 +15928,19 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
         if (picked.awb) {
           result = { success: true, awb: picked.awb, courierName: picked.courier, smOrderId };
         } else {
-          return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but your picked courier was rejected: ${picked.error}` });
+          const fallbackVendor = selected[0]?.vendor || '';
+          if (fallbackVendor) {
+            await mdb.collection('shipmozo_pending_registration').updateOne(
+              { shopify_id: sid, vendor_name: fallbackVendor },
+              { $set: {
+                  shopify_id: sid, vendor_name: fallbackVendor, sm_order_id: smOrderId,
+                  order_id_label: orderRef, pay_type: cod ? 'cod' : 'prepaid',
+                  cod_amount: codAmt, registered_at: Date.now(), status: 'awaiting_courier', source: 'admin_fallback',
+                } },
+              { upsert: true }
+            );
+          }
+          return res.status(400).json({ error: `ShipMozo order pushed (ID: ${smOrderId}) but your picked courier was rejected: ${picked.error}. Assign a courier on ShipMozo's panel and it'll be pulled in automatically within a few minutes — no need to re-run this shipment.` });
         }
       } else {
       const assignResult = await safeJson(fetch("https://shipping-api.com/app/api/v1/auto-assign-order", {

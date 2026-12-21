@@ -2284,6 +2284,40 @@
     const [allOrders,    setAllOrders]    = useState(null); // null = not loaded yet
     const [allLoading,   setAllLoading]   = useState(false);
 
+    // Shipments that failed to get an AWB at all (any partner) — e.g.
+    // ShipMozo pushed the order but rejected the picked courier, or
+    // auto-assign/manual-assign both failed. The order still exists on
+    // the partner's own panel; a courier can be assigned there by hand,
+    // then entered here to finish fulfillment without re-running the
+    // shipment. Same recovery path admin's Manual Review offers, scoped
+    // to this vendor's own orders.
+    const [shipFailures, setShipFailures] = useState([]);
+    const [failResolveDraft, setFailResolveDraft] = useState({}); // { [shopify_id]: {awb, courier} }
+    const [failBusy, setFailBusy] = useState(null);
+    const [failMsg, setFailMsg] = useState(null);
+    const loadShipFailures = () => {
+      fetch(`${API}/vendor/shipment-failures`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>setShipFailures(d.failures||[])).catch(()=>{});
+    };
+    useEffect(loadShipFailures, []);
+    const resolveShipFailure = async (f) => {
+      const draft = failResolveDraft[f.shopify_id] || {};
+      if (!draft.awb?.trim() || !draft.courier?.trim()) { setFailMsg({type:'error', text:'Enter both AWB and courier.'}); return; }
+      setFailBusy(f.shopify_id); setFailMsg(null);
+      try {
+        const r = await fetch(`${API}/vendor/shipment-failures/${f.shopify_id}/resolve`, {
+          method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
+          body: JSON.stringify({ awb: draft.awb.trim(), courier: draft.courier.trim() }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Failed');
+        setFailMsg({type:'success', text:`${f.order_name} fulfilled — AWB ${draft.awb} registered.`});
+        loadShipFailures();
+        if (onRefresh) onRefresh();
+      } catch(e) { setFailMsg({type:'error', text:`${f.order_name}: ${e.message}`}); }
+      setFailBusy(null);
+    };
+
     // When vendor starts searching, lazy-load all-time orders once
     useEffect(()=>{
       if(!search.trim() || allOrders !== null || allLoading) return;
@@ -2397,6 +2431,47 @@
           {onPeriodChange && <PeriodPicker period={period} onChange={onPeriodChange} align="right"/>}
         </div>
         <DispatchCard stats={stats} periodLabel={period?.label}/>
+
+        {/* Shipments that never got an AWB (any courier partner) — e.g.
+            ShipMozo pushed the order but rejected the courier, or both
+            auto-assign and manual-assign failed. If a courier was assigned
+            by hand on that partner's own panel afterward, enter the AWB
+            here to finish fulfillment immediately — no need to re-run it. */}
+        {shipFailures.length > 0 && (
+          <div style={{margin: isMobile ? '0 12px 14px' : '0 0 16px', background:'var(--bg-card)', border:'1px solid #ef444455', borderRadius:12, overflow:'hidden'}}>
+            <div style={{padding:'12px 16px', borderBottom:'1px solid var(--border)', display:'flex', alignItems:'center', gap:8}}>
+              <span style={{fontSize:15}}>🚫</span>
+              <span style={{fontWeight:700, fontSize:13}}>Shipment{shipFailures.length!==1?'s':''} couldn't get a tracking number</span>
+              <span style={{marginLeft:'auto', fontSize:11, color:'var(--text-muted)', fontWeight:600}}>{shipFailures.length} need{shipFailures.length===1?'s':''} attention</span>
+            </div>
+            {failMsg && (
+              <div style={{margin:'10px 16px 0', padding:'8px 12px', borderRadius:8, fontSize:12, fontWeight:500, background: failMsg.type==='error'?'var(--red-bg)':'var(--green-dim)', color: failMsg.type==='error'?'var(--red)':'var(--green)'}}>
+                {failMsg.text}
+              </div>
+            )}
+            {shipFailures.map(f => {
+              const draft = failResolveDraft[f.shopify_id] || {};
+              return (
+                <div key={f.shopify_id} style={{padding:'12px 16px', borderTop:'1px solid var(--border)', display:'flex', flexDirection:'column', gap:8}}>
+                  <div>
+                    <div style={{fontWeight:600, fontSize:13}}>{f.order_name}{f.partner && <span style={{color:'var(--text-muted)', fontWeight:400}}> · {f.partner}</span>}</div>
+                    <div style={{fontSize:11.5, color:'var(--red)', marginTop:3}}>{f.error}</div>
+                    <div style={{fontSize:10, color:'var(--text-muted)', marginTop:2}}>The package was still saved on {f.partner}'s panel — try assigning a courier manually there. Enter the AWB below once you have one.</div>
+                  </div>
+                  <div style={{display:'flex', gap:6, flexWrap:'wrap', alignItems:'center'}}>
+                    <input placeholder="AWB" value={draft.awb||''} onChange={e=>setFailResolveDraft(d=>({...d,[f.shopify_id]:{...d[f.shopify_id],awb:e.target.value}}))}
+                      style={{fontSize:12, padding:'7px 10px', borderRadius:8, border:'1px solid var(--border)', background:'var(--bg-card2)', color:'var(--text)', width:140}}/>
+                    <input placeholder="Courier (e.g. BlueDart)" value={draft.courier||''} onChange={e=>setFailResolveDraft(d=>({...d,[f.shopify_id]:{...d[f.shopify_id],courier:e.target.value}}))}
+                      style={{fontSize:12, padding:'7px 10px', borderRadius:8, border:'1px solid var(--border)', background:'var(--bg-card2)', color:'var(--text)', width:160}}/>
+                    <button className="btn btn-green btn-sm" style={{fontWeight:600}} disabled={failBusy===f.shopify_id} onClick={()=>resolveShipFailure(f)}>
+                      {failBusy===f.shopify_id ? 'Saving…' : '✓ Save & fulfill'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {/* Search — mobile style */}
         <div style={{padding: isMobile?'12px 12px 8px':'0 0 10px', background: isMobile?'var(--bg-card)':undefined, position: isMobile?'sticky':'static', top: isMobile?54:undefined, zIndex:50, borderBottom: isMobile?'1px solid var(--border)':'none'}}>
