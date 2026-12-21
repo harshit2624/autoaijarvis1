@@ -30152,27 +30152,62 @@ app.get("/admin/return-requests/orphaned-payments", requirePermission('returns')
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Joins each return/exchange request with its original order's current
+// context — fulfillment stage (per the specific vendor this RR belongs to,
+// not just the order's overall stage, since a multi-vendor order can have
+// vendors at different stages), full shipping address, and a payment
+// summary (subtotal/discount/shipping/tax/total/advance) — all already
+// cached in order_meta, no live Shopify call needed. Previously the
+// returns list/detail only ever showed the RR's OWN status, so admin/
+// vendor had no way to see "is the original order even delivered yet" or
+// the order's address/payment breakdown without leaving to the Orders
+// page — mutated in place, shared by both the admin and vendor endpoints.
+async function attachOrderContextToRRs(requests) {
+  const sids = [...new Set(requests.map(r => r.shopify_order_id).filter(Boolean))];
+  if (!sids.length) return requests;
+  const [metaRows, vsRows] = await Promise.all([
+    mdb.collection('order_meta').find(
+      { shopify_id: { $in: sids } },
+      { projection: { shopify_id: 1, payment_type: 1, financial_status: 1, advance_paid: 1, stage: 1, shipping_address: 1, subtotal_price: 1, total_price: 1, total_discounts: 1, shipping_charge: 1, _id: 0 } }
+    ).toArray(),
+    mdb.collection('order_vendor_stage').find(
+      { shopify_id: { $in: sids } },
+      { projection: { shopify_id: 1, vendor_name: 1, stage: 1, _id: 0 } }
+    ).toArray(),
+  ]);
+  const metaBySid = {};
+  metaRows.forEach(m => { metaBySid[m.shopify_id] = m; });
+  const vsBySidVendor = {};
+  vsRows.forEach(v => { vsBySidVendor[`${v.shopify_id}::${(v.vendor_name||'').toLowerCase()}`] = v.stage; });
+
+  requests.forEach(r => {
+    const m = metaBySid[r.shopify_order_id];
+    const isPrepaid = m?.financial_status === 'paid' || m?.payment_type === 'prepaid';
+    const isPartial = m?.financial_status === 'partially_paid' || m?.payment_type === 'partial' || (parseFloat(m?.advance_paid || 0) > 0 && !isPrepaid);
+    r.payment_method = isPrepaid ? 'prepaid' : isPartial ? 'partial' : 'cod';
+    r.order_stage = vsBySidVendor[`${r.shopify_order_id}::${(r.vendor_name||'').toLowerCase()}`] || m?.stage || null;
+    r.order_address = m?.shipping_address || null;
+    if (m) {
+      const advance = parseFloat(m.advance_paid || 0);
+      const total = parseFloat(m.total_price || 0);
+      r.order_payment_summary = {
+        subtotal: parseFloat(m.subtotal_price || 0),
+        discount: parseFloat(m.total_discounts || 0),
+        shipping: parseFloat(m.shipping_charge || 0),
+        total, advance_paid: advance,
+        cod_due: isPrepaid ? 0 : Math.max(0, total - advance),
+      };
+    }
+  });
+  return requests;
+}
+
 app.get("/admin/return-requests", requirePermission('returns'), async (req, res) => {
   try {
     const { status } = req.query;
     const q = status && status !== 'all' ? { status } : {};
     const requests = await mdb.collection('return_requests').find(q, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
-    // Join payment method (COD/Prepaid/Advance) from order_meta — needed on
-    // this row so admin knows how the customer actually paid before
-    // processing a refund (COD orders never had card/UPI money to refund
-    // back the same way a prepaid order does).
-    const sids = [...new Set(requests.map(r => r.shopify_order_id).filter(Boolean))];
-    const metaRows = sids.length
-      ? await mdb.collection('order_meta').find({ shopify_id: { $in: sids } }, { projection: { shopify_id: 1, payment_type: 1, financial_status: 1, advance_paid: 1, _id: 0 } }).toArray()
-      : [];
-    const metaBySid = {};
-    metaRows.forEach(m => { metaBySid[m.shopify_id] = m; });
-    requests.forEach(r => {
-      const m = metaBySid[r.shopify_order_id];
-      const isPrepaid = m?.financial_status === 'paid' || m?.payment_type === 'prepaid';
-      const isPartial = m?.financial_status === 'partially_paid' || m?.payment_type === 'partial' || (parseFloat(m?.advance_paid || 0) > 0 && !isPrepaid);
-      r.payment_method = isPrepaid ? 'prepaid' : isPartial ? 'partial' : 'cod';
-    });
+    await attachOrderContextToRRs(requests);
     res.json({ requests });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -32352,6 +32387,7 @@ app.get("/vendor/return-requests", vendorAuth, async (req, res) => {
     const q = { vendor_name: { $regex: vendorRegex } };
     if (status && status !== 'all') q.status = status;
     const requests = await mdb.collection('return_requests').find(q, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
+    await attachOrderContextToRRs(requests);
     res.json({ requests });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

@@ -8443,6 +8443,28 @@
     // same neutral outline.
     const pillStyle = c => ({ borderColor:c, color:c, background:`color-mix(in srgb, ${c} 14%, transparent)` });
 
+    // The ORIGINAL order's own fulfillment stage (not the RR's status) —
+    // previously only visible by leaving the Returns page to look up the
+    // order, now shown right on each RR so it's obvious at a glance whether
+    // the order itself is still in transit, already delivered, etc.
+    const ORDER_STAGE_LABEL = { new:'New', hold:'Hold', confirmed:'Confirmed', partial:'Partial', ready:'Ready', pickup:'Pickup', transit:'In Transit', ofd:'Out for Delivery', delivered:'Delivered', rto:'RTO', cancelled:'Cancelled', misc:'Misc' };
+    const ORDER_STAGE_COLOR = { new:'#6366f1', hold:'#f59e0b', confirmed:'#3b82f6', partial:'#a78bfa', ready:'#f59e0b', pickup:'#8b5cf6', transit:'#06b6d4', ofd:'#eab308', delivered:'#10b981', rto:'#ef4444', cancelled:'#6b7280', misc:'#9ca3af' };
+    const [markDeliveredBusy, setMarkDeliveredBusy] = useState(null);
+    const markOrderDelivered = async (rq) => {
+      if (!window.confirm(`Mark order ${rq.order_name} (${rq.vendor_name}) as Delivered?`)) return;
+      setMarkDeliveredBusy(rq.request_id);
+      try {
+        const r = await fetch(`${API}/admin/orders/${rq.shopify_order_id}/vendor-stage`, {
+          method:'PUT', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
+          body: JSON.stringify({ vendor_name: rq.vendor_name, stage: 'delivered' }),
+        });
+        if (!r.ok) { const d = await r.json().catch(()=>({})); throw new Error(d.error||'Failed'); }
+        setRequests(rs => rs.map(x => x.request_id===rq.request_id ? { ...x, order_stage: 'delivered' } : x));
+        setMsg({type:'success', text:`${rq.order_name} marked Delivered.`});
+      } catch(e) { setMsg({type:'error', text:e.message}); }
+      setMarkDeliveredBusy(null);
+    };
+
     // One pill per lifecycle stage, mutually exclusive, same visual language
     // as the Orders page's own stage pills — so the team reads this page
     // the same way they already read that one. QC Pending / Refund Pending /
@@ -8635,6 +8657,7 @@
                       <span>{rq.vendor_name||'—'}</span>
                       <span className="rr-dot"></span>
                       <span>{(rq.items||[]).length} item{rq.items?.length!==1?'s':''}</span>
+                      {rq.order_stage && <span className="badge-pill sm" title="Original order's fulfillment stage" style={pillStyle(ORDER_STAGE_COLOR[rq.order_stage]||'var(--text-muted)')}>📦 {ORDER_STAGE_LABEL[rq.order_stage]||rq.order_stage}</span>}
                       {rrIsPickupOverdue(rq) && <span className="badge-pill sm" style={pillStyle('#ef4444')}>⏰ overdue</span>}
                       {rq.silent_completed && <span className="badge-pill sm" title="Marked completed manually — no email/WhatsApp was sent" style={pillStyle('var(--text-muted)')}>🔇 silent</span>}
                     </div>
@@ -8656,6 +8679,7 @@
                       <div style={{display:'flex',gap:6,flexWrap:'wrap',marginTop:8}}>
                         <span className="badge-pill" style={pillStyle(TYPE_COLOR[rq.type])}>{rq.type}</span>
                         <span className="badge-pill" style={pillStyle(STATUS_COLOR[rq.status]||'var(--text-muted)')}>{rq.status.replace(/_/g,' ')}</span>
+                        {rq.order_stage && <span className="badge-pill" title="Original order's fulfillment stage" style={pillStyle(ORDER_STAGE_COLOR[rq.order_stage]||'var(--text-muted)')}>📦 Order: {ORDER_STAGE_LABEL[rq.order_stage]||rq.order_stage}</span>}
                         {rq.payment_method==='prepaid' && <span className="badge-pill" title="Paid online — refund goes back to original payment method" style={pillStyle('#10b981')}>💳 Prepaid</span>}
                         {rq.payment_method==='partial' && <span className="badge-pill" title="Only the ₹99 advance was paid online — rest was COD" style={pillStyle('#f59e0b')}>🔸 Partial</span>}
                         {(!rq.payment_method || rq.payment_method==='cod') && <span className="badge-pill" title="Cash on delivery — no online payment to refund, needs bank details or store credit" style={pillStyle('var(--text-muted)')}>💵 COD</span>}
@@ -8666,10 +8690,45 @@
                       </div>
                     </div>
                     <div style={{display:'flex',gap:8}}>
+                      {rq.order_stage && rq.order_stage!=='delivered' && rq.shopify_order_id && rq.vendor_name && (
+                        <button className="btn btn-ghost btn-sm" style={{borderColor:'var(--green)',color:'var(--green)'}} disabled={markDeliveredBusy===rq.request_id} onClick={()=>markOrderDelivered(rq)}>
+                          {markDeliveredBusy===rq.request_id?'Saving…':'✓ Mark Order Delivered'}
+                        </button>
+                      )}
                       <button className="btn btn-ghost btn-sm" onClick={()=>setSelectedId(null)}>← Back to list</button>
                       <button className="btn btn-ghost btn-sm" style={{borderColor:'var(--red)',color:'var(--red)'}} onClick={()=>deleteRequest(rq.request_id)} disabled={saving}>🗑 Delete</button>
                     </div>
                   </div>
+
+                  {(rq.order_address || rq.order_payment_summary) && (
+                    <div style={{marginBottom:22,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:10,padding:'14px 18px',display:'flex',gap:28,flexWrap:'wrap'}}>
+                      {rq.order_address && (
+                        <div style={{minWidth:200}}>
+                          <div style={{fontSize:10,fontWeight:700,letterSpacing:'.04em',textTransform:'uppercase',color:'var(--text-muted)',marginBottom:6}}>Shipping Address</div>
+                          <div style={{fontSize:12,lineHeight:1.6}}>
+                            {rq.order_address.name && <div>{rq.order_address.name}</div>}
+                            {rq.order_address.address1 && <div>{rq.order_address.address1}</div>}
+                            {rq.order_address.address2 && <div>{rq.order_address.address2}</div>}
+                            <div>{[rq.order_address.city, rq.order_address.province, rq.order_address.zip].filter(Boolean).join(', ')}</div>
+                            {rq.order_address.phone && <div style={{color:'var(--text-muted)'}}>📞 {rq.order_address.phone}</div>}
+                          </div>
+                        </div>
+                      )}
+                      {rq.order_payment_summary && (
+                        <div style={{minWidth:200}}>
+                          <div style={{fontSize:10,fontWeight:700,letterSpacing:'.04em',textTransform:'uppercase',color:'var(--text-muted)',marginBottom:6}}>Order Payment Summary</div>
+                          <div style={{fontSize:12,display:'flex',flexDirection:'column',gap:3}}>
+                            <div style={{display:'flex',justifyContent:'space-between',gap:16}}><span style={{color:'var(--text-muted)'}}>Subtotal</span><span>₹{rq.order_payment_summary.subtotal.toFixed(2)}</span></div>
+                            {rq.order_payment_summary.discount>0 && <div style={{display:'flex',justifyContent:'space-between',gap:16}}><span style={{color:'var(--text-muted)'}}>Discount</span><span style={{color:'#10b981'}}>−₹{rq.order_payment_summary.discount.toFixed(2)}</span></div>}
+                            {rq.order_payment_summary.shipping>0 && <div style={{display:'flex',justifyContent:'space-between',gap:16}}><span style={{color:'var(--text-muted)'}}>Shipping</span><span>₹{rq.order_payment_summary.shipping.toFixed(2)}</span></div>}
+                            <div style={{display:'flex',justifyContent:'space-between',gap:16,fontWeight:700}}><span>Total</span><span>₹{rq.order_payment_summary.total.toFixed(2)}</span></div>
+                            {rq.order_payment_summary.advance_paid>0 && <div style={{display:'flex',justifyContent:'space-between',gap:16}}><span style={{color:'var(--text-muted)'}}>Advance Paid</span><span style={{color:'#10b981'}}>₹{rq.order_payment_summary.advance_paid.toFixed(2)}</span></div>}
+                            {rq.order_payment_summary.cod_due>0 && <div style={{display:'flex',justifyContent:'space-between',gap:16}}><span style={{color:'var(--text-muted)'}}>COD Due</span><span style={{color:'#f59e0b'}}>₹{rq.order_payment_summary.cod_due.toFixed(2)}</span></div>}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div style={{marginBottom:22,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:10,padding:'16px 18px'}}>
                     {rq.type==='exchange' ? <RRExchangeProgress rr={rq}/> : <RRProgressBar status={rq.status} resolution={rq.resolution}/>}
