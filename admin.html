@@ -7989,14 +7989,16 @@
 
   function ManualReview({ token }) {
     const [data, setData] = useState({ frozen: [], ndr: [], unregistered: [] });
+    const [shipFailures, setShipFailures] = useState([]);
     const [loading, setLoading] = useState(true);
-    const [tab, setTab] = useState('frozen'); // frozen | ndr | unregistered
+    const [tab, setTab] = useState('frozen'); // frozen | ndr | unregistered | shipment_failures
     const [busyKey, setBusyKey] = useState(null);
     const [bulkBusy, setBulkBusy] = useState(false);
     const [msg, setMsg] = useState(null);
     const [stageDraft, setStageDraft] = useState({});
     const [selected, setSelected] = useState(() => new Set());
     const [bulkStage, setBulkStage] = useState('');
+    const [resolveDraft, setResolveDraft] = useState({}); // { [key]: { awb, courier } }
 
     const keyOf = r => `${r.shopify_id}::${r.vendor_name}`;
 
@@ -8004,8 +8006,41 @@
       setLoading(true);
       fetch(`${API}/admin/tracking/manual-review`, { headers:{ Authorization:`Bearer ${token}` } })
         .then(r=>r.json()).then(d=>{ setData({ frozen: d.frozen||[], ndr: d.ndr||[], unregistered: d.unregistered||[] }); setSelected(new Set()); }).catch(()=>{}).finally(()=>setLoading(false));
+      fetch(`${API}/admin/shipment-failures`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>setShipFailures(d.failures||[])).catch(()=>{});
     };
     useEffect(load, []);
+
+    const resolveShipFailure = async (f) => {
+      const k = `${f.shopify_id}::${f.vendor_name}`;
+      const draft = resolveDraft[k] || {};
+      if (!draft.awb?.trim() || !draft.courier?.trim()) { setMsg({ type:'error', text:'Enter both AWB and courier.' }); return; }
+      setBusyKey(k); setMsg(null);
+      try {
+        const res = await fetch(`${API}/admin/shipment-failures/${f.shopify_id}/resolve`, {
+          method:'POST', headers:{ 'Content-Type':'application/json', Authorization:`Bearer ${token}` },
+          body: JSON.stringify({ vendor_name: f.vendor_name, awb: draft.awb.trim(), courier: draft.courier.trim() }),
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || 'Failed');
+        setMsg({ type:'success', text:`${f.order_name} fulfilled — AWB ${draft.awb} registered.` });
+        load();
+      } catch(e) { setMsg({ type:'error', text: `${f.order_name}: ${e.message}` }); }
+      setBusyKey(null);
+    };
+
+    const dismissShipFailure = async (f) => {
+      const k = `${f.shopify_id}::${f.vendor_name}`;
+      setBusyKey(k); setMsg(null);
+      try {
+        await fetch(`${API}/admin/shipment-failures/${f.shopify_id}/dismiss`, {
+          method:'POST', headers:{ 'Content-Type':'application/json', Authorization:`Bearer ${token}` },
+          body: JSON.stringify({ vendor_name: f.vendor_name }),
+        });
+        load();
+      } catch(e) { setMsg({ type:'error', text: e.message }); }
+      setBusyKey(null);
+    };
 
     const retryUnregistered = async (r) => {
       setBusyKey(keyOf(r)); setMsg(null);
@@ -8074,7 +8109,7 @@
       setBulkBusy(false);
     };
 
-    const rows = data[tab] || [];
+    const rows = tab === 'shipment_failures' ? shipFailures : (data[tab] || []);
     const STAGE_OPTIONS = ['ready','pickup','transit','ofd','delivered','rto','stuck','cancelled'];
     const STAGE_COLORS = { stuck:'#f59e0b', cancelled:'#ef4444', ofd:'#6366f1', transit:'#6366f1', delivered:'#22c55e', rto:'#ef4444', ready:'#6366f1', pickup:'#6366f1' };
     const allChecked = rows.length>0 && selected.size===rows.length;
@@ -8102,6 +8137,35 @@
             <button className="btn btn-indigo btn-sm" style={{fontSize:11}} disabled={busyKey===k} onClick={()=>retryUnregistered(r)}>↻ Retry with current courier</button>
             {phone.length>=10 && <a href={`tel:${phone}`} className="btn btn-ghost btn-sm" style={{fontSize:11,border:'1px solid #22c55e',color:'#22c55e'}}>📞 Call {r.customer_name||'customer'}</a>}
             <button className="btn btn-ghost btn-sm" style={{fontSize:11}} disabled={busyKey===k} onClick={()=>dismiss(r,7)}>Snooze 7d</button>
+          </div>
+        </div>
+      );
+    };
+
+    // Shipment creation failed entirely (no AWB ever assigned) — different
+    // from UnregRow (which already has an AWB, just never got registered
+    // for tracking). Lets admin punch in the AWB/courier once it's known
+    // (e.g. assigned by hand on the partner's own panel) and this runs the
+    // full OVS + ShipSagar + Shopify-fulfillment flow a normal success would.
+    const ShipFailureRow = (f) => {
+      const k = `${f.shopify_id}::${f.vendor_name}`;
+      const draft = resolveDraft[k] || {};
+      return (
+        <div key={k} style={{padding:'14px 16px',borderBottom:'1px solid var(--border)',display:'flex',flexDirection:'column',gap:8}}>
+          <div style={{display:'flex',justifyContent:'space-between',flexWrap:'wrap',gap:8}}>
+            <div>
+              <div style={{fontWeight:600,fontSize:13}}>{f.order_name} · <span style={{color:'var(--text-muted)',fontWeight:400}}>{f.vendor_name}</span>{f.partner && <span style={{color:'var(--text-muted)',fontWeight:400}}> · {f.partner}</span>}</div>
+              <div style={{fontSize:12,marginTop:4,color:'#ef4444'}}>{f.error}</div>
+              <div style={{fontSize:10,color:'var(--text-muted)',marginTop:2}}>Failed {new Date(f.created_at).toLocaleString()} · by {f.created_by}</div>
+            </div>
+          </div>
+          <div style={{display:'flex',gap:6,flexWrap:'wrap',alignItems:'center'}}>
+            <input placeholder="AWB" value={draft.awb||''} onChange={e=>setResolveDraft(d=>({...d,[k]:{...d[k],awb:e.target.value}}))}
+              style={{fontSize:11,padding:'6px 8px',borderRadius:6,border:'1px solid var(--border)',background:'var(--bg-card2)',width:140}}/>
+            <input placeholder="Courier (e.g. BlueDart)" value={draft.courier||''} onChange={e=>setResolveDraft(d=>({...d,[k]:{...d[k],courier:e.target.value}}))}
+              style={{fontSize:11,padding:'6px 8px',borderRadius:6,border:'1px solid var(--border)',background:'var(--bg-card2)',width:160}}/>
+            <button className="btn btn-indigo btn-sm" style={{fontSize:11}} disabled={busyKey===k} onClick={()=>resolveShipFailure(f)}>✓ Save & fulfill</button>
+            <button className="btn btn-ghost btn-sm" style={{fontSize:11}} disabled={busyKey===k} onClick={()=>dismissShipFailure(f)}>Dismiss</button>
           </div>
         </div>
       );
@@ -8169,8 +8233,9 @@
           <button className={`btn ${tab==='frozen'?'btn-indigo':'btn-ghost'} btn-sm`} onClick={()=>{setTab('frozen');setSelected(new Set());}}>🧊 Frozen / Needs Check ({data.frozen.length})</button>
           <button className={`btn ${tab==='ndr'?'btn-indigo':'btn-ghost'} btn-sm`} onClick={()=>{setTab('ndr');setSelected(new Set());}}>📞 Needs Customer Call ({data.ndr.length})</button>
           <button className={`btn ${tab==='unregistered'?'btn-indigo':'btn-ghost'} btn-sm`} onClick={()=>{setTab('unregistered');setSelected(new Set());}}>📦 Unregistered on ShipSagar ({data.unregistered.length})</button>
+          <button className={`btn ${tab==='shipment_failures'?'btn-indigo':'btn-ghost'} btn-sm`} onClick={()=>{setTab('shipment_failures');setSelected(new Set());}}>🚫 Shipment Creation Failed ({shipFailures.length})</button>
         </div>
-        {tab !== 'unregistered' && rows.length > 0 && (
+        {!['unregistered','shipment_failures'].includes(tab) && rows.length > 0 && (
           <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:10,padding:'8px 12px',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:8,flexWrap:'wrap'}}>
             <label style={{display:'flex',alignItems:'center',gap:6,fontSize:12,cursor:'pointer'}}>
               <input type="checkbox" checked={allChecked} onChange={()=>toggleAll(rows)} style={{width:14,height:14,accentColor:'var(--indigo)'}}/>
@@ -8191,6 +8256,7 @@
           {loading ? <div style={{padding:24,textAlign:'center',color:'var(--text-muted)'}}>Loading…</div>
             : rows.length === 0 ? <div style={{padding:24,textAlign:'center',color:'var(--text-muted)'}}>Nothing here right now 🎉</div>
             : tab === 'unregistered' ? rows.map(UnregRow)
+            : tab === 'shipment_failures' ? rows.map(ShipFailureRow)
             : rows.map(Row)}
         </div>
       </div>
