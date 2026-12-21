@@ -835,7 +835,7 @@ const DELAY_REASON_CODES = {
 // customer isn't being left in the dark the way an undispatched order is).
 const DELAY_ELIGIBLE_STAGES = ['new', 'confirmed', 'partial'];
 
-async function resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id, product_ids }) {
+async function resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id, product_ids, variant_titles }) {
   if (scope === 'single' || scope === 'bulk') {
     const rawInputs = [...new Set((order_ids || []).map(String).map(s => s.trim()).filter(Boolean))];
     if (!rawInputs.length) return { eligible: [], ineligible: [] };
@@ -889,8 +889,16 @@ async function resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id,
   // back-compat with the single-product prefill flow.
   if (scope === 'product' || scope === 'products') {
     const ids = scope === 'products' ? (product_ids || []).map(Number) : [Number(product_id)];
+    // Optional variant (size) filter — lets a vendor declare a delay for
+    // just "M" while leaving "L" alone, instead of every size of a product
+    // always sharing one ETA. Only applies on single-product scope (plural
+    // 'products' is already a cross-product bulk action with one shared ETA).
+    const elemMatch = { vendor: vendor_name, product_id: { $in: ids } };
+    if (scope === 'product' && Array.isArray(variant_titles) && variant_titles.length) {
+      elemMatch.variant_title = { $in: variant_titles };
+    }
     const metas = await mdb.collection('order_meta').find(
-      { items: { $elemMatch: { vendor: vendor_name, product_id: { $in: ids } } } },
+      { items: { $elemMatch: elemMatch } },
       { projection: { shopify_id: 1, _id: 0 } }
     ).toArray();
     const candidateIds = metas.map(m => m.shopify_id);
@@ -909,9 +917,9 @@ async function resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id,
 // wired), keeps OVS in sync, notifies each affected customer once via the
 // approved WA template, records one vendor_delays summary doc, and alerts
 // admin. Shared by both the admin and vendor declare endpoints.
-async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, product_ids, reason_code, eta_date, created_by }) {
+async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, product_ids, variant_titles, reason_code, eta_date, created_by }) {
   const reasonLabel = DELAY_REASON_CODES[reason_code] || DELAY_REASON_CODES.other;
-  const { eligible: shopifyIds, ineligible, unresolved } = await resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id, product_ids });
+  const { eligible: shopifyIds, ineligible, unresolved } = await resolveDelayOrderIds({ vendor_name, scope, order_ids, product_id, product_ids, variant_titles });
   if (!shopifyIds.length) {
     return {
       ok: false,
@@ -945,7 +953,8 @@ async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id
     // the order (usually one). Included in the customer message AND the
     // delay_remarks reason (so the public tracking page banner shows it
     // too), not just a generic reason label.
-    const matchingItems = (meta?.items || []).filter(i => i.vendor === vendor_name && (!productIdSet || productIdSet.has(i.product_id)));
+    const variantFilterActive = scope === 'product' && Array.isArray(variant_titles) && variant_titles.length;
+    const matchingItems = (meta?.items || []).filter(i => i.vendor === vendor_name && (!productIdSet || productIdSet.has(i.product_id)) && (!variantFilterActive || variant_titles.includes(i.variant_title)));
     const productLine = matchingItems
       .map(i => i.variant_title && i.variant_title !== 'Default Title' ? `${i.title} (${i.variant_title})` : i.title)
       .filter(Boolean)
@@ -986,6 +995,7 @@ async function applyDelayDeclaration({ vendor_name, scope, order_ids, product_id
   const declDoc = {
     vendor_name, scope, product_id: product_id ? Number(product_id) : null,
     product_ids: product_ids ? product_ids.map(Number) : null, product_summary: productSummary,
+    variant_titles: variantFilterActive ? variant_titles : null,
     order_ids: shopifyIds, reason_code, reason_label: reasonLabel, eta_date,
     delivery_start: deliveryStart, delivery_end: deliveryEnd,
     created_by: created_by || 'vendor', created_at: now, resolved_at: null,
@@ -1203,19 +1213,19 @@ function missingDelayFields(fields) {
 }
 
 app.post("/admin/delays/declare", requirePermission('orders'), async (req, res) => {
-  const { vendor_name, scope, order_ids, product_id, product_ids, reason_code, eta_date } = req.body || {};
+  const { vendor_name, scope, order_ids, product_id, product_ids, variant_titles, reason_code, eta_date } = req.body || {};
   const missing = missingDelayFields({ vendor_name, scope, reason_code, eta_date });
   if (missing.length) return res.status(400).json({ error: `Missing required field(s): ${missing.join(', ')}.`, missing });
-  const result = await applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, product_ids, reason_code, eta_date, created_by: req.staffUsername || 'admin' });
+  const result = await applyDelayDeclaration({ vendor_name, scope, order_ids, product_id, product_ids, variant_titles, reason_code, eta_date, created_by: req.staffUsername || 'admin' });
   if (!result.ok) return res.status(400).json({ error: result.error });
   res.json({ success: true, ...result });
 });
 
 app.post("/vendor/delays/declare", vendorAuth, async (req, res) => {
-  const { scope, order_ids, product_id, product_ids, reason_code, eta_date } = req.body || {};
+  const { scope, order_ids, product_id, product_ids, variant_titles, reason_code, eta_date } = req.body || {};
   const missingV = missingDelayFields({ scope, reason_code, eta_date });
   if (missingV.length) return res.status(400).json({ error: `Missing required field(s): ${missingV.join(', ')}.`, missing: missingV });
-  const result = await applyDelayDeclaration({ vendor_name: req.vendor, scope, order_ids, product_id, product_ids, reason_code, eta_date, created_by: 'vendor' });
+  const result = await applyDelayDeclaration({ vendor_name: req.vendor, scope, order_ids, product_id, product_ids, variant_titles, reason_code, eta_date, created_by: 'vendor' });
   if (!result.ok) return res.status(400).json({ error: result.error });
   res.json({ success: true, ...result });
 });

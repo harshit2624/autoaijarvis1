@@ -4335,6 +4335,10 @@
     const [form, setForm] = useState({ scope: 'single', order_ids: '', product_id: '', product_title: '', reason_code: '', eta_date: '' });
     const [selected, setSelected] = useState(() => new Set());
     const [expandedKey, setExpandedKey] = useState(null);
+    // Per-product variant (size) selection — e.g. "M" ships Tuesday but "L"
+    // needs a week, so a delay often isn't one ETA for the whole product.
+    // Keyed by the same flagKey() as the product group itself.
+    const [selectedVariants, setSelectedVariants] = useState({}); // { [flagKey]: Set<variant_title> }
 
     const load = () => {
       setLoading(true);
@@ -4365,6 +4369,21 @@
       setTimeout(() => document.getElementById('declareDelayFormVendor')?.scrollIntoView({ behavior:'smooth', block:'start' }), 50);
     };
 
+    const toggleVariant = (g, variantTitle) => setSelectedVariants(sv => {
+      const k = flagKey(g);
+      const cur = new Set(sv[k] || []);
+      cur.has(variantTitle) ? cur.delete(variantTitle) : cur.add(variantTitle);
+      return { ...sv, [k]: cur };
+    });
+    // Declare a delay scoped to just the sizes picked within this one
+    // product — e.g. only "M" and "S" got a new ETA, "L" is untouched.
+    const declareSelectedVariants = (g) => {
+      const variants = [...(selectedVariants[flagKey(g)] || [])];
+      if (!variants.length) return;
+      setForm(f => ({ ...f, scope: 'product', product_id: String(g.product_id), product_title: `${g.product_title} — ${variants.join(', ')}`, variant_titles: variants, order_ids: '' }));
+      setTimeout(() => document.getElementById('declareDelayFormVendor')?.scrollIntoView({ behavior:'smooth', block:'start' }), 50);
+    };
+
     const submit = async () => {
       if (!form.reason_code || !form.eta_date) { setMsg({type:'error',text:'Pick a reason and an expected dispatch date.'}); return; }
       if (!['product','products'].includes(form.scope) && !form.order_ids.trim()) { setMsg({type:'error',text:'Enter at least one order number.'}); return; }
@@ -4374,7 +4393,7 @@
       try {
         const body = {
           scope: form.scope, reason_code: form.reason_code, eta_date: form.eta_date,
-          ...(form.scope === 'product' ? { product_id: form.product_id }
+          ...(form.scope === 'product' ? { product_id: form.product_id, ...(form.variant_titles?.length ? { variant_titles: form.variant_titles } : {}) }
             : form.scope === 'products' ? { product_ids: form.product_ids }
             : { order_ids: form.order_ids.split(',').map(s=>s.trim()).filter(Boolean) }),
         };
@@ -4386,6 +4405,7 @@
         setMsg({type:'success', text:`Delay logged — ${d.orders_affected_count} order${d.orders_affected_count!==1?'s':''} covered, ${d.customers_notified} customer${d.customers_notified!==1?'s':''} notified. Penalties paused until ${form.eta_date}.${skippedNote}`});
         setForm({ scope: 'single', order_ids: '', product_id: '', product_title: '', reason_code: '', eta_date: '' });
         setSelected(new Set());
+        setSelectedVariants({});
         load();
       } catch(e) { setMsg({type:'error', text:e.message}); }
       setBusy(false);
@@ -4448,16 +4468,36 @@
                 </div>
                 {isOpen && (
                   <div style={{background:'var(--bg-card2)',borderTop:'1px solid var(--border)',padding:'12px 18px 14px 42px'}}>
-                    {/* Variant summary — how many orders pending per size, at a glance */}
-                    {(g.variants||[]).length > 0 && (
-                      <div style={{display:'flex',gap:6,flexWrap:'wrap',marginBottom:10}}>
-                        {g.variants.map(v => (
-                          <span key={v.variant_title} style={{fontSize:11,fontWeight:700,padding:'4px 10px',borderRadius:999,background:'var(--bg-card)',border:'1px solid var(--border)'}}>
-                            {v.variant_title} <span style={{color:'var(--green)'}}>× {v.order_count}</span>
-                          </span>
-                        ))}
+                    {/* Variant summary — how many orders pending per size, at a
+                        glance, AND clickable so a delay can be declared for
+                        just one or two sizes (e.g. "M" ships Tuesday, "L"
+                        needs a week) instead of one ETA for the whole product. */}
+                    {(g.variants||[]).length > 0 && (() => {
+                      const picked = selectedVariants[flagKey(g)] || new Set();
+                      return (
+                      <div style={{marginBottom:10}}>
+                        <div style={{display:'flex',gap:6,flexWrap:'wrap',marginBottom:picked.size>0?8:0}}>
+                          {g.variants.map(v => {
+                            const isPicked = picked.has(v.variant_title);
+                            return (
+                              <button key={v.variant_title} onClick={()=>toggleVariant(g, v.variant_title)}
+                                style={{fontSize:11,fontWeight:700,padding:'4px 10px',borderRadius:999,cursor:'pointer',fontFamily:'var(--font-family)',
+                                  background: isPicked?'var(--green-dim)':'var(--bg-card)',
+                                  border:`1px solid ${isPicked?'var(--green)':'var(--border)'}`,
+                                  color: isPicked?'var(--green)':'inherit'}}>
+                                {isPicked?'✓ ':''}{v.variant_title} <span style={{color:'var(--green)'}}>× {v.order_count}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {picked.size>0 && (
+                          <button className="btn btn-green btn-sm" style={{fontWeight:600}} onClick={()=>declareSelectedVariants(g)}>
+                            Declare delay for {picked.size} selected size{picked.size!==1?'s':''}
+                          </button>
+                        )}
                       </div>
-                    )}
+                      );
+                    })()}
                     {/* Full order list underneath */}
                     <div style={{display:'flex',flexDirection:'column',gap:0}}>
                       {(g.orders || []).map(o => (
