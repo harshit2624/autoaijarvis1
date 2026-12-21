@@ -1614,7 +1614,8 @@
     const [shipQty,         setShipQty]         = useState({}); // { line_item_id: qty }
     const [existingShipments, setExistingShipments] = useState([]);
     const [connectedPartners, setConnectedPartners] = useState([]);
-    const [shipPartner,     setShipPartner]     = useState('');
+    const [vendorShipPartners, setVendorShipPartners] = useState([]); // this order's vendor's OWN connected partners
+    const [shipPartner,     setShipPartner]     = useState(''); // raw value, e.g. 'shipmozo' (CROSCROW acct) or 'vendor:shipmozo' (vendor's own acct)
     const [warehouses,      setWarehouses]      = useState([]);
     const [shipPickup,      setShipPickup]      = useState('');
     const [shipWeight,      setShipWeight]      = useState('0.5');
@@ -1658,11 +1659,14 @@
 
     const checkShipRate = async () => {
       if (!shipPartner) return;
+      const credsSource = shipPartner.startsWith('vendor:') ? 'vendor' : 'admin';
+      const partnerCode = shipPartner.replace(/^vendor:/, '');
+      const vendorName = Object.keys(shipQty).map(liId => shipItems.find(it=>String(it.line_item_id)===liId)?.vendor).find(Boolean) || order.vendors?.[0] || '';
       setShipRateLoad(true); setShipRateInfo(null); setShipCourierId(''); setShipCourierName('');
       try {
         const r = await fetch(`${API}/admin/orders/${order.shopifyId}/rate-check`, {
           method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`},
-          body: JSON.stringify({ partner: shipPartner, weight: parseFloat(shipWeight)||0.5, length: parseFloat(shipLength)||15, breadth: parseFloat(shipBreadth)||12, height: parseFloat(shipHeight)||8, pickup_location: shipPickup }),
+          body: JSON.stringify({ partner: partnerCode, weight: parseFloat(shipWeight)||0.5, length: parseFloat(shipLength)||15, breadth: parseFloat(shipBreadth)||12, height: parseFloat(shipHeight)||8, pickup_location: shipPickup, creds_source: credsSource, vendor_name: vendorName }),
         });
         const d = await r.json();
         setShipRateInfo(d);
@@ -1907,15 +1911,39 @@
         .then(r=>r.json()).then(d=>setBoxPresets(d.presets||[])).catch(()=>setBoxPresets([]));
     },[shipItems, shipQty, order.vendors]);
 
+    // This vendor's OWN connected shipping partners (ShipMozo/Delhivery/
+    // Shiprocket account they've connected themselves, e.g. with their own
+    // negotiated rates/warehouse) — offered as a separate, clearly-labeled
+    // option alongside CROSCROW's own account, so admin can ship through
+    // whichever one is actually correct for this order instead of only
+    // ever having CROSCROW's account available.
+    useEffect(()=>{
+      const selectedVendor = Object.keys(shipQty).map(liId => shipItems.find(it=>String(it.line_item_id)===liId)?.vendor).find(Boolean) || order.vendors?.[0];
+      if (!selectedVendor) { setVendorShipPartners([]); return; }
+      fetch(`${API}/admin/bulk-ship/shipping-partners?vendor_name=${encodeURIComponent(selectedVendor)}`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>setVendorShipPartners((d.partners||[]).filter(p=>p.active))).catch(()=>setVendorShipPartners([]));
+    },[shipItems, shipQty, order.vendors]);
+
+    // shipPartner is either a bare partner code ('shipmozo') meaning
+    // CROSCROW's own account, or 'vendor:<partner>' meaning this order's
+    // vendor's own connected account — derive both pieces everywhere so
+    // nothing downstream ever has to guess which account is in play.
+    const shipCredsSource = shipPartner.startsWith('vendor:') ? 'vendor' : 'admin';
+    const shipPartnerCode = shipPartner.replace(/^vendor:/, '');
+    const shipVendorName = Object.keys(shipQty).map(liId => shipItems.find(it=>String(it.line_item_id)===liId)?.vendor).find(Boolean) || order.vendors?.[0] || '';
+
     useEffect(()=>{
       if (!shipPartner) { setWarehouses([]); setShipPickup(''); return; }
-      fetch(`${API}/admin/shipping/warehouses?partner=${encodeURIComponent(shipPartner)}`,{headers:{Authorization:`Bearer ${token}`}})
+      const partnerCode = shipPartner.replace(/^vendor:/, '');
+      const qs = new URLSearchParams({ partner: partnerCode });
+      if (shipPartner.startsWith('vendor:') && shipVendorName) qs.set('vendor_name', shipVendorName);
+      fetch(`${API}/admin/shipping/warehouses?${qs}`,{headers:{Authorization:`Bearer ${token}`}})
         .then(r=>r.json()).then(d=>{
           const whs = d.warehouses||[];
           setWarehouses(whs);
           setShipPickup(whs[0]?.name || '');
         }).catch(()=>{ setWarehouses([]); setShipPickup(''); });
-    },[shipPartner]);
+    },[shipPartner, shipVendorName]);
 
     const loadShipmentData = () => {
       fetch(`${API}/admin/orders/${order.shopifyId}/fulfillment-items`,{headers:{Authorization:`Bearer ${token}`}})
@@ -1970,10 +1998,11 @@
         const r = await fetch(`${API}/admin/orders/${order.shopifyId}/create-shipment`, {
           method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
           body: JSON.stringify({
-            items: itemsPayload, partner: shipPartner, pickup_location: shipPickup,
+            items: itemsPayload, partner: shipPartnerCode, pickup_location: shipPickup,
             weight: parseFloat(shipWeight)||0.5, length: parseFloat(shipLength)||15,
             breadth: parseFloat(shipBreadth)||12, height: parseFloat(shipHeight)||8, shipMode,
-            ...(shipPartner==='shipmozo' && shipCourierId ? { courier_id: shipCourierId } : {}),
+            ...(shipPartnerCode==='shipmozo' && shipCourierId ? { courier_id: shipCourierId } : {}),
+            ...(shipCredsSource==='vendor' ? { creds_source: 'vendor', vendor_name: shipVendorName } : {}),
           }),
         });
         const d = await r.json();
@@ -2949,9 +2978,16 @@
                       <div className="form-grid" style={{marginBottom:12}}>
                         <div>
                           <label className="form-label">Courier Partner</label>
-                          <select className="form-select" value={shipPartner} onChange={e=>setShipPartner(e.target.value)}>
+                          <select className="form-select" value={shipPartner} onChange={e=>{setShipPartner(e.target.value);setShipRateInfo(null);setShipCourierId('');setShipCourierName('');}}>
                             <option value="">— Select —</option>
-                            {connectedPartners.map(p=><option key={p.partner} value={p.partner}>{p.partner}</option>)}
+                            <optgroup label="CROSCROW Account">
+                              {connectedPartners.map(p=><option key={p.partner} value={p.partner}>{p.partner}</option>)}
+                            </optgroup>
+                            {vendorShipPartners.length>0 && (
+                              <optgroup label={`${shipVendorName || 'Vendor'}'s Own Account`}>
+                                {vendorShipPartners.map(p=><option key={'v-'+p.partner} value={`vendor:${p.partner}`}>{p.partner}</option>)}
+                              </optgroup>
+                            )}
                           </select>
                         </div>
                         <div>
@@ -2987,7 +3023,7 @@
                             <input className="form-input" type="number" min="0" value={shipHeight} onChange={e=>setShipHeight(e.target.value)}/>
                           </div>
                         </div>
-                        {shipPartner==='delhivery' && (
+                        {shipPartnerCode==='delhivery' && (
                           <div>
                             <label className="form-label">Shipping Mode</label>
                             <select className="form-select" value={shipMode} onChange={e=>{setShipMode(e.target.value);setShipRateInfo(null);}}>
@@ -2998,18 +3034,23 @@
                         )}
                       </div>
 
-                      {(shipPartner==='delhivery' || shipPartner==='shipmozo') && (
+                      {shipPartner && (
+                        <div style={{fontSize:10.5,fontWeight:700,color:shipCredsSource==='vendor'?'var(--purple,#a855f7)':'var(--text-muted)',marginBottom:8,letterSpacing:.03em,textTransform:'uppercase'}}>
+                          {shipCredsSource==='vendor' ? `⚠ Shipping on ${shipVendorName}'s own account` : 'Shipping on CROSCROW\'s account'}
+                        </div>
+                      )}
+                      {(shipPartnerCode==='delhivery' || shipPartnerCode==='shipmozo') && (
                         <div style={{display:'flex',gap:10,alignItems:'center',marginBottom:10}}>
                           <button className="btn btn-ghost btn-sm" onClick={checkShipRate} disabled={shipRateLoad}
                             style={{borderColor:'var(--yellow)',color:'var(--yellow)'}}>
                             {shipRateLoad?'Checking…':'₹ Check Rate'}
                           </button>
-                          {shipPartner==='shipmozo' && shipCourierName && (
+                          {shipPartnerCode==='shipmozo' && shipCourierName && (
                             <span style={{fontSize:11,color:'var(--green)'}}>✓ Using {shipCourierName}</span>
                           )}
                         </div>
                       )}
-                      {shipRateInfo && shipPartner==='delhivery' && (
+                      {shipRateInfo && shipPartnerCode==='delhivery' && (
                         <div style={{padding:'8px 12px',borderRadius:7,marginBottom:10,background:shipRateInfo.error?'rgba(239,68,68,0.08)':'rgba(16,185,129,0.08)',border:`1px solid ${shipRateInfo.error?'rgba(239,68,68,0.3)':'rgba(16,185,129,0.3)'}`,fontSize:11}}>
                           {shipRateInfo.error ? `❌ ${shipRateInfo.error}` : (
                             <div style={{display:'flex',gap:16,flexWrap:'wrap'}}>
@@ -3021,7 +3062,7 @@
                           )}
                         </div>
                       )}
-                      {shipRateInfo && shipPartner==='shipmozo' && (
+                      {shipRateInfo && shipPartnerCode==='shipmozo' && (
                         <div style={{padding:'8px 12px',borderRadius:7,marginBottom:10,background:shipRateInfo.error?'rgba(239,68,68,0.08)':'rgba(16,185,129,0.08)',border:`1px solid ${shipRateInfo.error?'rgba(239,68,68,0.3)':'rgba(16,185,129,0.3)'}`,fontSize:11}}>
                           {shipRateInfo.error ? `❌ ${shipRateInfo.error}` : (
                             <div style={{display:'flex',flexDirection:'column',gap:6}}>

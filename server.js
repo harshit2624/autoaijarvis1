@@ -15432,7 +15432,19 @@ app.get("/admin/orders/:shopifyId/fulfillment-items", requirePermission('orders'
 // per-vendor creds), so that's what this reads from too.
 app.post("/admin/orders/:shopifyId/rate-check", requirePermission('orders'), async (req, res) => {
   try {
-    const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, pickup_location } = req.body || {};
+    const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, pickup_location, vendor_name, creds_source } = req.body || {};
+    // Admin shipping on the VENDOR's own connected account instead of
+    // CROSCROW's — delegate straight to the vendor-facing rate-check
+    // instead of re-implementing it here, so this gets every fix already
+    // made to that path (real COD/order-value derivation, etc.) for free
+    // and never silently drifts out of sync with it.
+    if (creds_source === 'vendor') {
+      if (!vendor_name) return res.status(400).json({ error: "vendor_name required when creds_source is 'vendor'." });
+      try {
+        const result = await rateCheckForVendor(vendor_name, req.params.shopifyId, { partner, weight, length, breadth, height });
+        return res.json(result);
+      } catch (e) { return res.status(e.status || 500).json({ error: e.message }); }
+    }
     const credRow = await mdb.collection('global_shipping_creds').findOne({ partner });
     if (!credRow) return res.status(404).json({ error: `${partner} not connected. Go to Shipping Settings to connect.` });
     const creds = JSON.parse(credRow.credentials);
@@ -15579,9 +15591,28 @@ app.get("/vendor/orders/:shopifyId/shipping-label", vendorAuth, async (req, res)
 app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders'), async (req, res) => {
   try {
     const sid = String(req.params.shopifyId);
-    const { items, partner, pickup_location, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', courier_id } = req.body || {};
+    const { items, partner, pickup_location, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', courier_id, vendor_name, creds_source } = req.body || {};
     if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: "items required" });
     if (!partner) return res.status(400).json({ error: "partner required" });
+
+    // Admin shipping on the VENDOR's own connected account — delegate to the
+    // exact same function the vendor's own bulk-ship/single-ship flow uses
+    // (createShipmentForVendor), instead of maintaining a second, separate
+    // implementation here that can silently drift out of sync with every
+    // fix already made to the vendor path (correct COD/order-value, the
+    // ShipMozo awaiting-courier fallback, box presets, label handling,
+    // etc.) — reusing proven code is the actual "don't leave a chance of
+    // error" here, not re-deriving the same logic a second time.
+    if (creds_source === 'vendor') {
+      if (!vendor_name) return res.status(400).json({ error: "vendor_name required when creds_source is 'vendor'." });
+      try {
+        const result = await createShipmentForVendor(vendor_name, sid, { partner, weight, length, breadth, height, shipMode, items, courier_id });
+        return res.json(result);
+      } catch (e) {
+        logShipmentCreationFailure({ shopify_id: sid, vendor_name, partner, error: e.message, created_by: req.staffUsername || 'admin' }).catch(() => {});
+        return res.status(e.status || 500).json({ error: e.message });
+      }
+    }
 
     const credRow = await mdb.collection('global_shipping_creds').findOne({ partner });
     if (!credRow) return res.status(404).json({ error: `${partner} not connected. Go to Shipping Settings to connect.` });
