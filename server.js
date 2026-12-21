@@ -15289,11 +15289,23 @@ app.post("/admin/orders/:shopifyId/rate-check", requirePermission('orders'), asy
     if (!credRow) return res.status(404).json({ error: `${partner} not connected. Go to Shipping Settings to connect.` });
     const creds = JSON.parse(credRow.credentials);
 
-    const orderData = await shopifyREST(`/orders/${req.params.shopifyId}.json?fields=shipping_address`);
+    const orderData = await shopifyREST(`/orders/${req.params.shopifyId}.json?fields=shipping_address,financial_status,total_price`);
     const destPin = orderData?.order?.shipping_address?.zip || '';
 
     if (partner === 'shipmozo') {
-      const { cod = false, cod_amount = 0, order_amount = 500 } = req.body || {};
+      // Derive COD status and real order value from the actual Shopify
+      // order instead of trusting the request body (which admin.html never
+      // populated) — previously defaulted to cod:false + a flat ₹500 for
+      // EVERY order, so a COD order's preview silently showed Prepaid rates
+      // (which run cheaper, since COD carries extra courier handling fees)
+      // and the insured value was wrong for anything that wasn't ~₹500.
+      // Real booking (create-shipment below) already derives these
+      // correctly from the order — this just brings the preview in line
+      // with what actually gets booked, same as the vendor-facing rate
+      // check already does.
+      const isCod = orderData?.order?.financial_status !== 'paid';
+      const realOrderAmount = parseFloat(orderData?.order?.total_price || 500);
+      const cod = isCod, cod_amount = isCod ? realOrderAmount : 0, order_amount = realOrderAmount;
       if (!destPin) return res.status(400).json({ error: 'No delivery pincode on this order.' });
       const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
       let pickupPincode = creds.return_pincode || creds.pickup_pincode;

@@ -1621,6 +1621,7 @@
     const [shipLength,      setShipLength]      = useState('15');
     const [shipBreadth,     setShipBreadth]     = useState('12');
     const [shipHeight,      setShipHeight]      = useState('8');
+    const [boxPresets,      setBoxPresets]      = useState([]);
     const [shipMode,        setShipMode]        = useState('Surface');
     const [creatingShip,    setCreatingShip]    = useState(false);
     const [shipRateInfo,    setShipRateInfo]    = useState(null);
@@ -1893,6 +1894,18 @@
           if (!hasData) refreshDelivery();
         }).catch(()=>{ setRefreshing(false); refreshDelivery(); });
     },[order.shopifyId]);
+
+    // Box presets — same per-vendor saved presets the vendor's own ship
+    // modal already offers, missing here before. Scoped to whichever
+    // vendor's items are currently selected (falls back to the order's
+    // first vendor before anything's picked yet) since presets are saved
+    // per-vendor, not globally.
+    useEffect(()=>{
+      const selectedVendor = Object.keys(shipQty).map(liId => shipItems.find(it=>String(it.line_item_id)===liId)?.vendor).find(Boolean) || order.vendors?.[0];
+      if (!selectedVendor) { setBoxPresets([]); return; }
+      fetch(`${API}/admin/bulk-ship/box-presets?vendor_name=${encodeURIComponent(selectedVendor)}`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>setBoxPresets(d.presets||[])).catch(()=>setBoxPresets([]));
+    },[shipItems, shipQty, order.vendors]);
 
     useEffect(()=>{
       if (!shipPartner) { setWarehouses([]); setShipPickup(''); return; }
@@ -2948,6 +2961,20 @@
                             {warehouses.map(w=><option key={w.id} value={w.name}>{w.name}{w.address?` — ${w.address}`:''}</option>)}
                           </select>
                         </div>
+                        {boxPresets.length>0 && (
+                          <div>
+                            <label className="form-label">Box Preset</label>
+                            <select className="form-select" value="" onChange={e=>{
+                              const p = boxPresets.find(x=>x.name===e.target.value); if(!p) return;
+                              setShipLength(String(p.length)); setShipBreadth(String(p.breadth)); setShipHeight(String(p.height));
+                              if (p.weight) setShipWeight(String(p.weight));
+                              setShipRateInfo(null);
+                            }}>
+                              <option value="">— choose —</option>
+                              {boxPresets.map(p=><option key={p.name} value={p.name}>{p.name} ({p.length}×{p.breadth}×{p.height} cm)</option>)}
+                            </select>
+                          </div>
+                        )}
                         <div>
                           <label className="form-label">Weight (kg)</label>
                           <input className="form-input" type="number" min="0" step="0.01" value={shipWeight} onChange={e=>setShipWeight(e.target.value)}/>
