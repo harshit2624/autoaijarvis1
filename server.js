@@ -2981,6 +2981,23 @@ async function sendCustomerEditNotice(rawPhone, customerName, kind, ctx) {
   await sendWACloudTemplate({ phone10, templateName, bodyParams }).catch(() => {});
 }
 
+// Generic "add this tag to this order if it's not already there" — same
+// fetch-current-tags-then-PUT pattern as tagOrderManuallyEdited below, just
+// not hardcoded to one specific tag/message.
+async function addShopifyOrderTag(shopifyId, tag) {
+  try {
+    const token = await getAccessToken();
+    const currentOd = await shopifyREST(`/orders/${shopifyId}.json?fields=id,tags`).catch(() => null);
+    const currentTags = (currentOd?.order?.tags || '').split(',').map(t => t.trim()).filter(Boolean);
+    if (currentTags.some(t => t.toLowerCase() === tag.toLowerCase())) return; // already tagged
+    currentTags.push(tag);
+    await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/orders/${shopifyId}.json`, {
+      method: "PUT", headers: { "X-Shopify-Access-Token": token, "Content-Type": "application/json" },
+      body: JSON.stringify({ order: { id: shopifyId, tags: currentTags.join(', ') } }),
+    });
+  } catch (e) { console.error(`addShopifyOrderTag(${tag}) error:`, e.message); }
+}
+
 async function tagOrderManuallyEdited(shopifyId) {
   try {
     const token = await getAccessToken();
@@ -31721,7 +31738,10 @@ app.put("/admin/return-requests/:id", requirePermission('returns'), async (req, 
         const emailType = { approved: 'approved_by_admin', rejected: 'rejected', pickup: 'pickup', in_transit: 'in_transit', completed: 'completed' }[status];
         if (emailType) sendRREmail(emailType, updated).catch(() => {});
         if (status === 'rejected') sendRRWANotif(updated, 'rejected', { reason: admin_note || updated.admin_note }).catch(() => {});
-        if (status === 'completed' && updated.type === 'return' && updated.resolution !== 'store_credit') sendRRWANotif(updated, 'refund_initiated').catch(() => {});
+        if (status === 'completed' && updated.type === 'return' && updated.resolution !== 'store_credit') {
+          sendRRWANotif(updated, 'refund_initiated').catch(() => {});
+          if (updated.shopify_order_id) addShopifyOrderTag(updated.shopify_order_id, 'Refunded').catch(() => {});
+        }
         if (status === 'completed' && updated.type === 'exchange') sendRRWANotif(updated, 'exchange_dispatched').catch(() => {});
         if (status === 'received' || status === 'received_at_warehouse') sendRRWANotif(updated, 'received_at_warehouse').catch(() => {});
         if (status === 'picked_up') sendRRWANotif(updated, 'picked_up').catch(() => {});
