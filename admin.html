@@ -22508,19 +22508,7 @@
       return s;
     }, [orders]);
 
-    if (!vendorName) {
-      return (
-        <div className="card" style={{padding:20}}>
-          <div style={{fontWeight:700,fontSize:14,marginBottom:10}}>Bulk Shipping — pick a vendor</div>
-          <select className="form-select" style={{fontSize:13,padding:'9px 12px',maxWidth:320}} value={vendorName} onChange={e=>setVendorName(e.target.value)}>
-            <option value="">— choose a vendor —</option>
-            {vendors.map(v => <option key={v} value={v}>{v}</option>)}
-          </select>
-        </div>
-      );
-    }
-
-    if (orders === null) return <div className="card" style={{padding:20}}>Loading pending orders for {vendorName}…</div>;
+    if (orders === null) return <div className="card" style={{padding:20}}>Loading pending orders{vendorName?` for ${vendorName}`:''}…</div>;
 
     return (
       <div>
