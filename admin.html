@@ -22247,7 +22247,17 @@
     };
 
     const load = () => {
-      if (!vendorName) { setOrders([]); return; }
+      if (!vendorName) {
+        // No vendor picked yet — show the same pending-orders/product/
+        // variant view aggregated across every vendor, read-only (booking
+        // a shipment still requires picking one vendor's courier setup).
+        setOrders(null);
+        fetch(`${API}/admin/bulk-ship/pending-shipment-all`, { headers: { Authorization: `Bearer ${token}` } })
+          .then(r => r.json())
+          .then(d => setOrders(d.orders || []))
+          .catch(() => { setOrders([]); setMsg({ type:'error', text:'Failed to load pending orders.' }); });
+        return;
+      }
       setOrders(null);
       fetch(`${API}/admin/bulk-ship/pending-shipment?vendor_name=${encodeURIComponent(vendorName)}`, { headers: { Authorization: `Bearer ${token}` } })
         .then(r => r.json())
@@ -22481,13 +22491,14 @@
       <div>
         <div className="card" style={{padding:'14px 18px',marginBottom:14,display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:10}}>
           <div>
-            <div style={{fontWeight:700,fontSize:14}}>Bulk Shipping — {vendorName}</div>
+            <div style={{fontWeight:700,fontSize:14}}>Bulk Shipping{vendorName ? ` — ${vendorName}` : ' — all vendors'}</div>
             <div style={{fontSize:11,color:'var(--text-muted)',marginTop:2}}>
-              Orders not yet dispatched for this vendor — select the ones to ship now.
+              {vendorName ? 'Orders not yet dispatched for this vendor — select the ones to ship now.' : 'Orders not yet dispatched, across every vendor — pick one above to select and ship.'}
             </div>
           </div>
           <div style={{display:'flex',gap:8,alignItems:'center'}}>
             <select className="form-select" style={{fontSize:12,padding:'7px 10px'}} value={vendorName} onChange={e=>{ setVendorName(e.target.value); setSelected(new Set()); setPreview(null); setCreateResults(null); setOrderOptions(null); setPriorityChain([]); }}>
+              <option value="">— all vendors —</option>
               {vendors.map(v => <option key={v} value={v}>{v}</option>)}
             </select>
             <button className="btn btn-ghost btn-sm" onClick={load}>↻ Refresh</button>
@@ -22498,7 +22509,11 @@
 
         <div className="card" style={{padding:'20px 22px',marginBottom:14}}>
           <div style={{fontWeight:700,fontSize:14.5,marginBottom:2}}>Create bulk shipment via courier</div>
-          {connPartners.length === 0 ? (
+          {!vendorName ? (
+            <div style={{fontSize:12,color:'var(--text-muted)',marginTop:8}}>
+              Pick a vendor above to book shipments — this view (below) is just a read-only look at what's pending across everyone until then.
+            </div>
+          ) : connPartners.length === 0 ? (
             <div style={{fontSize:12,color:'var(--text-muted)',marginTop:8}}>
               This vendor hasn't connected a shipping partner yet (Shiprocket, Delhivery or ShipMozo) — ask them to connect one in Shipping Settings first.
             </div>
@@ -22790,7 +22805,7 @@
         )}
 
         {!orders.length ? (
-          <div className="card" style={{padding:30,textAlign:'center',color:'var(--text-muted)'}}>No pending orders to ship for {vendorName} 🎉</div>
+          <div className="card" style={{padding:30,textAlign:'center',color:'var(--text-muted)'}}>No pending orders to ship {vendorName ? `for ${vendorName}` : 'anywhere'} 🎉</div>
         ) : (() => {
           const expressCount = orders.filter(o=>o.isExpress).length;
           // Express/Super Express orders need to go out first — surface them
@@ -22814,12 +22829,13 @@
               <thead>
                 <tr style={{borderBottom:'1px solid var(--border)'}}>
                   <th style={{padding:'10px 12px',textAlign:'left'}}>
-                    <input type="checkbox" checked={tableOrders.length>0 && tableOrders.every(o=>selected.has(o.shopifyId))} onChange={()=>{
+                    {vendorName && <input type="checkbox" checked={tableOrders.length>0 && tableOrders.every(o=>selected.has(o.shopifyId))} onChange={()=>{
                       const ids = tableOrders.map(o=>o.shopifyId);
                       setSelected(prev => ids.every(id=>prev.has(id)) ? new Set([...prev].filter(id=>!ids.includes(id))) : new Set([...prev, ...ids]));
-                    }}/>
+                    }}/>}
                   </th>
                   <th style={{padding:'10px 12px',textAlign:'left'}}>Order</th>
+                  {!vendorName && <th style={{padding:'10px 12px',textAlign:'left'}}>Vendor</th>}
                   <th style={{padding:'10px 12px',textAlign:'left'}}>Item</th>
                   <th style={{padding:'10px 12px',textAlign:'left'}}>Size</th>
                   <th style={{padding:'10px 12px',textAlign:'left'}}>Customer</th>
@@ -22831,11 +22847,12 @@
               </thead>
               <tbody>
                 {tableOrders.map(o => (
-                  <tr key={o.shopifyId} style={{borderBottom:'1px solid var(--border)',cursor:'pointer'}} onClick={()=>toggle(o.shopifyId)}>
+                  <tr key={(o.vendorName||vendorName)+'|'+o.shopifyId} style={{borderBottom:'1px solid var(--border)',cursor:vendorName?'pointer':'default'}} onClick={()=>vendorName&&toggle(o.shopifyId)}>
                     <td style={{padding:'10px 12px'}} onClick={e=>e.stopPropagation()}>
-                      <input type="checkbox" checked={selected.has(o.shopifyId)} onChange={()=>toggle(o.shopifyId)}/>
+                      {vendorName && <input type="checkbox" checked={selected.has(o.shopifyId)} onChange={()=>toggle(o.shopifyId)}/>}
                     </td>
                     <td style={{padding:'10px 12px',fontWeight:600}}>{o.id}</td>
+                    {!vendorName && <td style={{padding:'10px 12px'}}>{o.vendorName}</td>}
                     <td style={{padding:'10px 12px'}}>
                       {o.items.map((it,i)=>(
                         <div key={i} style={{display:'flex',alignItems:'center',gap:8,marginBottom:i<o.items.length-1?6:0}}>

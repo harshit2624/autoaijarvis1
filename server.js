@@ -7678,6 +7678,84 @@ async function pendingShipmentForVendor(vendorName) {
     return { orders, total: orders.length };
 }
 
+// Same pending-to-ship computation as pendingShipmentForVendor, but run
+// across EVERY vendor at once off a single shared fetch of orders/metas/
+// vendor-stages — used by the admin Bulk Shipping page's "no vendor
+// selected yet" aggregate view, so it doesn't need a separate live Shopify
+// order fetch per vendor the way a naive per-vendor loop would.
+async function pendingShipmentAllVendors() {
+  const vendorNames = await getVendorList();
+  const since = new Date(Date.now() - 90 * 24 * 3600 * 1000).toISOString();
+  const allOrders = await fetchOrdersWindow(since, null);
+
+  const metas = await mdb.collection('order_meta').find({}, { projection: { _id: 0 } }).toArray();
+  const metaMap = Object.fromEntries(metas.map(m => [m.shopify_id, m]));
+  const vStages = await mdb.collection('order_vendor_stage').find(
+    { vendor_name: { $in: vendorNames } },
+    { projection: { vendor_name: 1, shopify_id: 1, awb: 1, stage: 1, _id: 0 } }
+  ).toArray();
+  const vStageMap = new Map(vStages.map(r => [`${r.vendor_name}|${r.shopify_id}`, r]));
+  const TERMINAL_STAGES = new Set(['cancelled', 'misc', 'returned', 'rto', 'hold']);
+
+  const allProductIds = allOrders.flatMap(o => (o.line_items || []).map(li => li.product_id));
+  const imageMap = await getProductImagesMap(allProductIds);
+
+  const orders = [];
+  for (const vendorName of vendorNames) {
+    const vName = vendorName.toLowerCase();
+    const candidates = allOrders.filter(o => {
+      if (!(o.line_items || []).some(li => (li.vendor || "").toLowerCase() === vName)) return false;
+      if ((metaMap[String(o.id)]?.hidden_from_vendors || []).includes(vendorName)) return false;
+      if (o.cancelled_at) return false;
+      const vStage = vStageMap.get(`${vendorName}|${o.id}`);
+      if (vStage?.awb) return false;
+      if (vStage?.stage && TERMINAL_STAGES.has(vStage.stage)) return false;
+      const myItems = (o.line_items || []).filter(li => (li.vendor || "").toLowerCase() === vName);
+      return myItems.some(li => li.fulfillment_status !== 'fulfilled');
+    });
+
+    for (const o of candidates) {
+      const meta = metaMap[String(o.id)] || {};
+      const fin = computeVendorOrderFinance(o, vName, meta);
+      const addr = o.shipping_address || o.billing_address;
+      const modeLine = (o.shipping_lines || []).find(l => !/^cod\b/i.test(l.title || ''));
+      const shippingMode = modeLine?.title || 'Standard';
+      const isExpress = /express/i.test(shippingMode);
+      const items = fin.myItems.filter(li => li.fulfillment_status !== 'fulfilled').map(li => ({
+        id: li.id, title: li.title, variant: li.variant_title || "", sku: li.sku || "",
+        quantity: li.quantity, price: parseFloat(li.price || 0),
+        image: imageMap[String(li.product_id)] || null,
+      }));
+      if (!items.length) continue;
+      orders.push({
+        id: o.name, shopifyId: String(o.id), refId: (o.name || '').replace(/^#/, ''),
+        vendorName,
+        customer: o.customer ? `${o.customer.first_name ?? ""} ${o.customer.last_name ?? ""}`.trim() : "Guest",
+        date: (o.created_at ?? "").split("T")[0],
+        paymentType: fin.payType, remainingCOD: fin.remainingCOD,
+        shippingMode, isExpress, items,
+        shippingAddress: addr ? {
+          name: addr.name || "", phone: addr.phone || "",
+          line1: addr.address1 || "", line2: addr.address2 || "",
+          city: addr.city || "", state: addr.province || "",
+          zip: addr.zip || "", country: addr.country || "",
+        } : null,
+      });
+    }
+  }
+  return { orders, total: orders.length, vendors: vendorNames };
+}
+
+app.get("/admin/bulk-ship/pending-shipment-all", requirePermission('orders'), async (req, res) => {
+  try {
+    const result = await pendingShipmentAllVendors();
+    res.json(result);
+  } catch (err) {
+    console.error("❌ /admin/bulk-ship/pending-shipment-all:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get("/vendor/orders/pending-shipment", vendorAuth, async (req, res) => {
   try {
     const result = await pendingShipmentForVendor(req.vendor);
