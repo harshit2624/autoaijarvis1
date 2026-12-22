@@ -34645,6 +34645,16 @@ async function scEnrichChatsWithDispatchInfo(chats) {
   ]).toArray() : [];
   const ticketChatIds = new Set(ticketChatsAgg.map(t => t._id));
 
+  // Priority = angry customer / repeat follow-up / admin-escalated (see
+  // createSupportTicket's priorityReasons) OR the ticket's SLA already
+  // passed — only looking at ACTIVE tickets, since a closed ticket that was
+  // once priority shouldn't keep a resolved chat flagged in the inbox.
+  const priorityChatsAgg = chatIds.length ? await mdb.collection('support_tickets').aggregate([
+    { $match: { chat_id: { $in: chatIds }, status: { $in: ['open', 'in_progress', 'overdue'] }, $or: [{ priority: true }, { status: 'overdue' }] } },
+    { $group: { _id: '$chat_id' } },
+  ]).toArray() : [];
+  const priorityChatIds = new Set(priorityChatsAgg.map(t => t._id));
+
   return chats.map(c => {
     const vs = byOrder[c.shopify_order_id] || [];
     const dispatch_info = vs.map(s => ({
@@ -34666,6 +34676,7 @@ async function scEnrichChatsWithDispatchInfo(chats) {
       ...c, dispatch_info, category, unread,
       has_real_message: realMsgChatIds.has(String(c._id)),
       has_ticket: ticketChatIds.has(String(c._id)),
+      has_priority: priorityChatIds.has(String(c._id)),
       last_message: last ? { text: last.text, sender: last.sender, created_at: last.created_at } : null,
       // The real customer name + their most recent order, matched by phone
       // from order_meta — falls back to whatever was already on the chat
@@ -35829,6 +35840,7 @@ app.get('/admin/support/chats', requirePermission('supportchats'), async (req, r
   let enriched = await scEnrichChatsWithDispatchInfo(chats);
   enriched = enriched.filter(c => c.has_real_message);
   if (req.query.ticket === '1') enriched = enriched.filter(c => c.has_ticket);
+  if (req.query.priority === '1') enriched = enriched.filter(c => c.has_priority);
   res.json({ chats: enriched.slice(0, 200) });
 });
 app.get('/admin/support/chats/by-order/:shopifyOrderId', requirePermission('supportchats'), async (req, res) => {
@@ -36181,12 +36193,20 @@ app.get('/admin/support/tickets', requirePermission('supportchats'), async (req,
     const status = req.query.status; // 'open','in_progress','overdue','closed' or omit for all active
     const category = req.query.category; // one of TICKET_CATEGORY_LABELS keys, or omit for all
     const onlyEscalated = req.query.escalated === '1';
+    const onlyPriority = req.query.priority === '1';
     // ?escalated=1 — the dedicated Escalated Tickets page wants every
     // escalated ticket regardless of status (open or already closed), not
     // just the default open/in_progress/overdue set.
     const query = status ? { status } : (onlyEscalated ? {} : { status: { $in: ['open','in_progress','overdue'] } });
     if (category && category !== 'all') query.issue_category = category;
     if (onlyEscalated) query.escalated_to_admin = true;
+    // Priority = angry customer, repeat follow-up, or admin-escalated
+    // (priority:true, set at creation/escalation time — see
+    // createSupportTicket/escalate) OR the SLA has already passed
+    // (status:'overdue', computed live by ticketSLACron) — merged here
+    // rather than stored, so a ticket that only just went overdue shows up
+    // immediately without needing its own write.
+    if (onlyPriority) query.$or = [{ priority: true }, { status: 'overdue' }];
     const tickets = await mdb.collection('support_tickets').find(query).sort({ created_at: -1 }).limit(200).toArray();
     // Same phone→order_meta match used for the chat list — a ticket's
     // stored customer_name is often blank (set from whatever the chat had
@@ -36206,18 +36226,19 @@ app.get('/admin/support/tickets', requirePermission('supportchats'), async (req,
     const todayStartIST = new Date();
     todayStartIST.setUTCHours(todayStartIST.getUTCHours() - 5, todayStartIST.getUTCMinutes() - 30, 0, 0); // approx IST midnight
     if (todayStartIST.getTime() > Date.now()) todayStartIST.setDate(todayStartIST.getDate() - 1);
-    const [categoryCounts, resolvedToday] = await Promise.all([
+    const [categoryCounts, resolvedToday, priorityCount] = await Promise.all([
       mdb.collection('support_tickets').aggregate([
         { $match: { status: { $in: ['open', 'in_progress', 'overdue'] } } },
         { $group: { _id: '$issue_category', count: { $sum: 1 } } },
       ]).toArray(),
       mdb.collection('support_tickets').countDocuments({ status: 'closed', closed_at: { $gte: todayStartIST.toISOString() } }),
+      mdb.collection('support_tickets').countDocuments({ status: { $in: ['open', 'in_progress', 'overdue'] }, $or: [{ priority: true }, { status: 'overdue' }] }),
     ]);
     const counts_by_category = {};
     let total_active = 0;
     for (const c of categoryCounts) { counts_by_category[c._id || 'general'] = c.count; total_active += c.count; }
 
-    res.json({ tickets: enriched, stats: { total_active, resolved_today: resolvedToday, counts_by_category } });
+    res.json({ tickets: enriched, stats: { total_active, resolved_today: resolvedToday, priority_count: priorityCount, counts_by_category } });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -36229,9 +36250,11 @@ app.post('/admin/support/tickets/:id/escalate', requirePermission('supportchats'
   try {
     const { tag } = req.body || {};
     const now = new Date().toISOString();
+    const existingForPriority = await mdb.collection('support_tickets').findOne({ _id: new ObjectId(req.params.id) }, { projection: { priority_reasons: 1 } });
+    const priorityReasons = [...new Set([...(existingForPriority?.priority_reasons || []), 'admin_escalated'])];
     const r = await mdb.collection('support_tickets').updateOne(
       { _id: new ObjectId(req.params.id) },
-      { $set: { escalated_to_admin: true, escalation_tag: (tag || '').slice(0, 80), escalated_at: now, escalated_by: req.staffUsername || 'admin', updated_at: now } }
+      { $set: { escalated_to_admin: true, escalation_tag: (tag || '').slice(0, 80), escalated_at: now, escalated_by: req.staffUsername || 'admin', updated_at: now, priority: true, priority_reasons: priorityReasons } }
     );
     if (!r.matchedCount) return res.status(404).json({ error: 'Ticket not found' });
     const t = await mdb.collection('support_tickets').findOne({ _id: new ObjectId(req.params.id) });
@@ -42063,11 +42086,33 @@ const TICKET_CATEGORY_LABELS = {
 };
 
 // ── Create support ticket when chat escalates to human ────────────────────
-async function createSupportTicket(chat, contextNote) {
+// priorityReasons: optional array of 'angry_customer' | 'repeat_escalation' —
+// grounded in a real data pull (2026-12-22): angry-keyword match is ~6% of
+// escalated chats, repeat escalation ~1% of chats, both rare enough to be
+// useful low-noise priority flags (category and order value showed no
+// useful signal in that same pull, so deliberately not used here). A third
+// reason, 'admin_escalated', is added separately wherever escalated_to_admin
+// gets set (that's its own 0.5%-rare explicit admin action).
+async function createSupportTicket(chat, contextNote, priorityReasons = []) {
   if (!mdb) return null;
   // Only one open ticket per chat
   const existing = await mdb.collection('support_tickets').findOne({ chat_id: String(chat._id), status: { $in: ['open','in_progress','overdue'] } });
-  if (existing) return existing;
+  if (existing) {
+    // A repeat escalation (or newly-detected anger) on an ALREADY-open ticket
+    // still deserves the priority flag even though no new ticket gets made —
+    // otherwise a customer's 2nd+ follow-up would never surface as priority
+    // at all, which defeats the point.
+    if (priorityReasons.length) {
+      const newReasons = [...new Set([...(existing.priority_reasons || []), ...priorityReasons])];
+      if (newReasons.length !== (existing.priority_reasons || []).length) {
+        await mdb.collection('support_tickets').updateOne(
+          { _id: existing._id },
+          { $set: { priority: true, priority_reasons: newReasons, updated_at: new Date().toISOString() } }
+        );
+      }
+    }
+    return existing;
+  }
   const allMsgs = await SC.messages(chat._id).catch(() => []);
   const custMsgs = allMsgs.filter(m => m.sender === 'customer').slice(-5);
   // last_customer_msg kept as the full pipe-joined context (used nowhere as
@@ -42096,6 +42141,8 @@ async function createSupportTicket(chat, contextNote) {
     escalated_to_admin: false,
     escalation_tag: null,
     escalated_at: null,
+    priority: priorityReasons.length > 0,
+    priority_reasons: priorityReasons,
     sla_deadline: slaDeadline,
     reminder_sent_at: null,
     vendor_pinged_at: null,
@@ -42305,7 +42352,10 @@ async function waTalkToHuman(sock, sender, chat, phone, context, { sendCustomerM
     const _querySummary = _lastMsgs.length
       ? '\nQuery: ' + _lastMsgs.map(m => `"${(m.text || '').slice(0, 150)}"`).join(' → ')
       : '';
-    await createSupportTicket(chat, context + _querySummary).catch(() => null);
+    const _priorityReasons = [];
+    if (_isAngry) _priorityReasons.push('angry_customer');
+    if (_isRepeat) _priorityReasons.push('repeat_escalation');
+    await createSupportTicket(chat, context + _querySummary, _priorityReasons).catch(() => null);
     // Severity tiers: angry customer is always CRITICAL regardless of how the
     // escalation happened; an explicit human request without anger is ACTION
     // REQUIRED. (This branch only fires when humanRequested || _isAngry, so

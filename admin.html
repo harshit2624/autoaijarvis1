@@ -17811,6 +17811,7 @@
     const [stats, setStats] = React.useState(null);
     const [filter, setFilter] = React.useState('active'); // 'active' | 'closed'
     const [catFilter, setCatFilter] = React.useState('all');
+    const [priorityOnly, setPriorityOnly] = React.useState(false);
     const [closing, setClosing] = React.useState(null);
     const [escalating, setEscalating] = React.useState(null);
 
@@ -17856,6 +17857,12 @@
     const STATUS_COLOR = { open:'#60a5fa', in_progress:'#f59e0b', overdue:'#ef4444', closed:'#22c55e' };
     const CAT_FILTERS = [['all','All types','💬'],['dispatch_delay','Delay','⏳'],['return_exchange','Exchange','🔄'],['refund','Refund','💰'],['cancellation','Cancellation','❌'],['general','General','💬']];
     const CAT_LABEL = { dispatch_delay:'⏳ Dispatch delay', return_exchange:'🔄 Return / Exchange', refund:'💰 Refund', cancellation:'❌ Cancellation', general:'💬 General' };
+    // Angry customer / repeat follow-up / admin-escalated / SLA-overdue —
+    // see createSupportTicket's priorityReasons for why these three and not
+    // category or order value (grounded in a real data pull, 2026-12-22).
+    const PRIORITY_REASON_LABEL = { angry_customer:'Angry customer', repeat_escalation:'Followed up again', admin_escalated:'Escalated by admin' };
+    const isPriority = (t) => !!t.priority || t.status === 'overdue';
+    const visibleTickets = priorityOnly ? (tickets || []).filter(isPriority) : tickets;
 
     const catCount = (cat) => {
       if (!stats) return null;
@@ -17881,6 +17888,13 @@
           <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:10,marginBottom:16}}>
             <StatCard color="indigo" icon="🎫" label="Open right now" value={stats ? stats.total_active : '—'} />
             <StatCard color="green" icon="✓" label="Resolved today" value={stats ? stats.resolved_today : '—'} />
+            <StatCard color="red" icon="🔴" label="Priority" value={stats ? stats.priority_count : '—'} onClick={()=>setPriorityOnly(p=>!p)}/>
+          </div>
+        )}
+        {priorityOnly && (
+          <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:14,padding:'8px 12px',borderRadius:8,background:'rgba(239,68,68,0.08)',border:'1px solid rgba(239,68,68,0.25)',fontSize:12,color:'#ef4444',fontWeight:600}}>
+            🔴 Showing priority tickets only (angry customer, repeat follow-up, admin-escalated, or overdue)
+            <button onClick={()=>setPriorityOnly(false)} style={{marginLeft:'auto',border:'none',background:'transparent',color:'#ef4444',cursor:'pointer',fontSize:12,fontWeight:700,textDecoration:'underline'}}>Clear</button>
           </div>
         )}
 
@@ -17898,17 +17912,18 @@
         </div>
 
         {tickets === null && <div style={{color:'var(--text-muted)',fontSize:13,padding:'32px 0',textAlign:'center'}}>Loading…</div>}
-        {tickets?.length === 0 && <div style={{color:'var(--text-muted)',fontSize:13,padding:'40px 0',textAlign:'center'}}>
-          {filter === 'active' ? 'No open tickets right now' : 'No closed tickets found'}
+        {visibleTickets?.length === 0 && <div style={{color:'var(--text-muted)',fontSize:13,padding:'40px 0',textAlign:'center'}}>
+          {priorityOnly ? 'No priority tickets right now' : filter === 'active' ? 'No open tickets right now' : 'No closed tickets found'}
         </div>}
 
-        {tickets?.map(t => {
+        {visibleTickets?.slice().sort((a,b)=>(isPriority(b)?1:0)-(isPriority(a)?1:0)).map(t => {
           const cd = fmtCountdown(t.sla_deadline);
           const statusColor = STATUS_COLOR[t.status] || '#94a3b8';
           const isOverdue = t.status === 'overdue';
+          const priority = isPriority(t);
           const tid = String(t._id);
           return (
-            <div key={tid} style={{background:'var(--bg-card)',border:`1px solid ${t.escalated_to_admin?'rgba(168,85,247,0.35)':isOverdue?'rgba(239,68,68,0.25)':'var(--border)'}`,borderRadius:10,padding:'16px',marginBottom:10}}>
+            <div key={tid} style={{background:'var(--bg-card)',border:`1px solid ${priority?'rgba(239,68,68,0.4)':t.escalated_to_admin?'rgba(168,85,247,0.35)':'var(--border)'}`,borderRadius:10,padding:'16px',marginBottom:10}}>
               <div style={{display:'flex',gap:10,marginBottom:10,flexWrap:'wrap',alignItems:'center'}}>
                 <span style={{display:'inline-flex',alignItems:'center',gap:5,fontSize:12,fontWeight:600,color:'var(--text)'}}>
                   <span style={{width:7,height:7,borderRadius:'50%',background:statusColor,display:'inline-block'}}/>
@@ -17916,6 +17931,7 @@
                 </span>
                 <span style={{fontSize:12,color:'var(--text-muted)'}}>·</span>
                 <span style={{fontSize:12,color:'var(--text-muted)'}}>{CAT_LABEL[t.issue_category]||'💬 General'}</span>
+                {priority && <span title={(t.priority_reasons||[]).map(r=>PRIORITY_REASON_LABEL[r]||r).join(', ')} style={{background:'rgba(239,68,68,0.12)',color:'#ef4444',fontSize:10.5,fontWeight:700,padding:'2px 8px',borderRadius:99}}>🔴 PRIORITY</span>}
                 {t.escalated_to_admin && <span style={{background:'rgba(168,85,247,0.12)',color:'#a855f7',fontSize:10.5,fontWeight:700,padding:'2px 8px',borderRadius:99}}>ESCALATED{t.escalation_tag?`: ${t.escalation_tag}`:''}</span>}
                 {filter === 'active' && <span style={{marginLeft:'auto',fontSize:12.5,fontWeight:700,color:cd.color,fontVariantNumeric:'tabular-nums'}}>{cd.text}</span>}
               </div>
@@ -18292,10 +18308,11 @@
         : statusFilter === 'unread' ? (!c.resolved && c.unread)
         : statusFilter === 'read' ? (!c.resolved && !c.unread)
         : statusFilter === 'tickets' ? c.has_ticket
+        : statusFilter === 'priority' ? c.has_priority
         : !c.resolved; // 'all'
       const catOk = categoryFilter === 'all' || c.category === categoryFilter;
       return statusOk && catOk;
-    }).sort((a,b) => new Date(b.last_message?.created_at || b.updated_at || 0) - new Date(a.last_message?.created_at || a.updated_at || 0));
+    }).sort((a,b) => (b.has_priority?1:0)-(a.has_priority?1:0) || new Date(b.last_message?.created_at || b.updated_at || 0) - new Date(a.last_message?.created_at || a.updated_at || 0));
     const SourceBadge = ({ src }) => src === 'whatsapp'
       ? null
       : <span style={{fontSize:9,fontWeight:700,padding:'2px 6px',borderRadius:99,background:'rgba(99,102,241,0.10)',color:'#6366f1',letterSpacing:0.3}}>💬 Web</span>;
@@ -18754,16 +18771,17 @@
           {/* Filters — full width, above the list/detail split, not squeezed into the narrow sidebar */}
           <div style={{flexShrink:0,background:WA.headerBg,borderBottom:'1px solid var(--border)',padding:'10px 16px 8px'}}>
             <div style={{display:'flex',gap:6,overflowX:'auto',WebkitOverflowScrolling:'touch',scrollbarWidth:'none',alignItems:'center',marginBottom:6}}>
-              {[['all','All'],['unread','Unread'],['read','Read'],['tickets','Tickets'],['resolved','Resolved']].map(([s,label]) => {
+              {[['all','All'],['unread','Unread'],['read','Read'],['priority','🔴 Priority'],['tickets','Tickets'],['resolved','Resolved']].map(([s,label]) => {
                 const count = s==='all' ? chats.filter(c=>!c.resolved).length
                   : s==='unread' ? chats.filter(c=>!c.resolved && c.unread).length
                   : s==='read' ? chats.filter(c=>!c.resolved && !c.unread).length
+                  : s==='priority' ? chats.filter(c=>c.has_priority).length
                   : s==='tickets' ? chats.filter(c=>c.has_ticket).length
                   : chats.filter(c=>c.resolved).length;
                 return (
                   <button key={s} onClick={()=>{ setStatusFilter(s); setTab(s==='resolved'?'resolved':'pending'); }} style={{
                     padding:'6px 13px', borderRadius:99, fontSize:12, fontWeight:700, whiteSpace:'nowrap',
-                    background: statusFilter===s ? WA.accent : '#fff',
+                    background: statusFilter===s ? (s==='priority'?'#ef4444':WA.accent) : '#fff',
                     color: statusFilter===s ? '#fff' : WA.textDim,
                     border: statusFilter===s ? 'none' : `1px solid ${WA.border}`,
                     cursor:'pointer', fontFamily:'var(--font-family)', flexShrink:0,
@@ -18821,6 +18839,7 @@
                     </div>}
                     <div style={{display:'flex',gap:5,flexWrap:'wrap',alignItems:'center'}}>
                       <span style={{fontSize:9,fontWeight:700,padding:'2px 7px',borderRadius:99,background:cat.color+'18',color:cat.color}}>{cat.label}</span>
+                      {c.has_priority && <span style={{fontSize:9,fontWeight:700,padding:'2px 7px',borderRadius:99,background:'rgba(239,68,68,0.12)',color:'#ef4444'}}>🔴 Priority</span>}
                       {c.has_ticket && <span style={{fontSize:9,fontWeight:700,padding:'2px 7px',borderRadius:99,background:'rgba(168,85,247,0.12)',color:'#a855f7'}}>🎫 Ticket</span>}
                       <SourceBadge src={c.source} />
                       {c.assigned_to && <span style={{fontSize:9,fontWeight:700,padding:'2px 7px',borderRadius:99,background:'rgba(100,116,139,0.12)',color:'#64748b'}}>👤 {c.assigned_to}</span>}
