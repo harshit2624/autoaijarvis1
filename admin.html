@@ -16659,6 +16659,114 @@
     );
   }
 
+  // Admin-only view into what each staff member is actually doing: tickets
+  // closed, chats resolved, WhatsApp replies sent via the panel (not
+  // reachable for direct replies sent from the WhatsApp app itself on the
+  // shared number — only panel-routed replies carry a `replied_by`, so this
+  // undercounts total WA activity but is exactly the "did it go through the
+  // panel" split asked for), and an estimated active-hours figure from
+  // real panel usage (no literal clock-in/out exists).
+  function StaffPerformance({ token }) {
+    const [staffList, setStaffList] = useState([]);
+    const [selected, setSelected] = useState('');
+    const [days, setDays] = useState(7);
+    const [data, setData] = useState(null);
+    const [loading, setLoading] = useState(false);
+
+    useEffect(() => {
+      fetch(`${API}/admin/staff`, { headers:{ Authorization:'Bearer '+token } })
+        .then(r=>r.json()).then(d=>{
+          const list = d.staff||[];
+          setStaffList(list);
+          if (list.length && !selected) setSelected(list[0].username);
+        }).catch(()=>{});
+    }, []);
+
+    useEffect(() => {
+      if (!selected) return;
+      setLoading(true);
+      fetch(`${API}/admin/staff/${encodeURIComponent(selected)}/performance?days=${days}`, { headers:{ Authorization:'Bearer '+token } })
+        .then(r=>r.json()).then(setData).catch(()=>setData(null)).finally(()=>setLoading(false));
+    }, [selected, days]);
+
+    const CAT_LABEL = { dispatch_delay:'Dispatch delay', return_exchange:'Return / Exchange', refund:'Refund', cancellation:'Cancellation', general:'General' };
+    const staffName = staffList.find(s=>s.username===selected)?.name || selected;
+
+    return (
+      <div style={{maxWidth:980,margin:'0 auto'}}>
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:16,flexWrap:'wrap',gap:10}}>
+          <div style={{fontWeight:700,fontSize:16,letterSpacing:'-.01em'}}>Staff Performance</div>
+          <div style={{display:'flex',gap:8,alignItems:'center'}}>
+            <select value={selected} onChange={e=>setSelected(e.target.value)} style={{padding:'8px 12px',borderRadius:8,border:'1px solid var(--border)',background:'var(--bg-card)',color:'var(--text)',fontSize:13,fontFamily:'var(--font-family)'}}>
+              {staffList.map(s=><option key={s.username} value={s.username}>{s.name||s.username}</option>)}
+            </select>
+            <div style={{display:'flex',background:'var(--bg-hover)',borderRadius:8,padding:3,gap:2}}>
+              {[7,30,90].map(d=>(
+                <button key={d} onClick={()=>setDays(d)} style={{padding:'7px 13px',borderRadius:6,border:'none',background:days===d?'var(--bg-card)':'transparent',color:days===d?'var(--text)':'var(--text-muted)',boxShadow:days===d?'0 1px 2px rgba(0,0,0,.08)':'none',cursor:'pointer',fontSize:12.5,fontWeight:600,fontFamily:'var(--font-family)'}}>{d}d</button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {loading && <div style={{color:'var(--text-muted)',fontSize:13,padding:'32px 0',textAlign:'center'}}>Loading…</div>}
+
+        {!loading && data && (
+          <>
+            <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(160px,1fr))',gap:10,marginBottom:18}}>
+              <StatCard color="indigo" icon="🎫" label="Tickets closed" value={data.totals.tickets_closed} sub={`last ${days}d`}/>
+              <StatCard color="green" icon="💬" label="Chats resolved" value={data.totals.chats_resolved} sub={`last ${days}d`}/>
+              <StatCard color="cyan" icon="📱" label="WA replies via panel" value={data.totals.replies_sent} sub={`last ${days}d`}/>
+              <StatCard color="purple" icon="🚨" label="Escalated to admin" value={data.totals.escalations_raised} sub={`last ${days}d`}/>
+              <StatCard color="red" icon="⏱" label="Active hours (est.)" value={data.totals.active_hours} sub="from panel usage"/>
+            </div>
+
+            <div className="card" style={{padding:'16px 18px',marginBottom:16}}>
+              <div className="card-title" style={{marginBottom:12}}>Daily activity — {staffName}</div>
+              {data.daily.length === 0 && <div style={{color:'var(--text-muted)',fontSize:13,textAlign:'center',padding:'20px 0'}}>No recorded activity in this period.</div>}
+              {data.daily.length > 0 && (
+                <div style={{overflowX:'auto'}}>
+                  <table style={{width:'100%',borderCollapse:'collapse',fontSize:12.5}}>
+                    <thead>
+                      <tr style={{textAlign:'left',color:'var(--text-muted)',fontSize:10.5,textTransform:'uppercase',letterSpacing:'.04em'}}>
+                        <th style={{padding:'0 10px 8px 0'}}>Date</th>
+                        <th style={{padding:'0 10px 8px'}}>Tickets closed</th>
+                        <th style={{padding:'0 10px 8px'}}>Chats resolved</th>
+                        <th style={{padding:'0 10px 8px'}}>WA replies</th>
+                        <th style={{padding:'0 10px 8px'}}>Active hours</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[...data.daily].reverse().map(d => (
+                        <tr key={d.day} style={{borderTop:'1px solid var(--border)'}}>
+                          <td style={{padding:'8px 10px 8px 0',fontWeight:600}}>{new Date(d.day).toLocaleDateString('en-IN',{day:'numeric',month:'short'})}</td>
+                          <td style={{padding:'8px 10px'}}>{d.tickets_closed}</td>
+                          <td style={{padding:'8px 10px'}}>{d.chats_resolved}</td>
+                          <td style={{padding:'8px 10px'}}>{d.replies_sent}</td>
+                          <td style={{padding:'8px 10px',fontVariantNumeric:'tabular-nums'}}>{d.active_hours}h</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="card" style={{padding:'16px 18px'}}>
+              <div className="card-title" style={{marginBottom:12}}>Tickets closed by category</div>
+              {Object.keys(data.category_breakdown).length === 0 && <div style={{color:'var(--text-muted)',fontSize:13,textAlign:'center',padding:'12px 0'}}>No tickets closed in this period.</div>}
+              {Object.entries(data.category_breakdown).map(([cat,count]) => (
+                <div key={cat} style={{display:'flex',justifyContent:'space-between',fontSize:13,padding:'7px 0',borderBottom:'1px solid var(--border)'}}>
+                  <span style={{color:'var(--text)'}}>{CAT_LABEL[cat]||cat}</span>
+                  <b>{count}</b>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    );
+  }
+
   function StaffAccounts({ token }) {
     const [staff,       setStaff]       = useState([]);
     const [loading,     setLoading]     = useState(true);
@@ -22649,6 +22757,7 @@
       { id:'theme',            icon:'🎨', label:'Theme',               section:'finance' },
       { id:'announcements',    icon:'📢', label:'Announcements',       section:'finance', external:'/announce.html' },
       { id:'staffaccounts',    icon:'🔐', label:'Staff Accounts',      section:'finance', adminOnly:true },
+      { id:'staffperformance', icon:'📈', label:'Staff Performance',   section:'finance', adminOnly:true },
       { id:'marketing',        icon:'🎯', label:'Marketing',           section:'main' },
       { id:'wamarketing',      icon:'📲', label:'WA Marketing',        section:'main' },
       { id:'metafieldaudit',   icon:'🔍', label:'Product Health',       section:'finance' },
@@ -22795,6 +22904,7 @@
           {view==='agreements'     && <AgreementManagement token={token}/>}
           {view==='theme'          && <ThemeSettings token={token} theme={theme} setTheme={setTheme} brand={brand} setBrand={setBrand} THEME_OPTIONS={THEME_OPTIONS} ICON_STYLE_OPTIONS={ICON_STYLE_OPTIONS} FONT_OPTIONS={FONT_OPTIONS}/>}
           {view==='staffaccounts'  && <StaffAccounts token={token}/>}
+          {view==='staffperformance' && <StaffPerformance token={token}/>}
           {view==='marketing'      && <Marketing token={token}/>}
           {view==='wamarketing'    && <WAMarketing token={token}/>}
           {view==='metafieldaudit' && <MetafieldAudit token={token}/>}

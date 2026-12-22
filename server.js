@@ -2115,6 +2115,22 @@ async function staffLoginHandler(req, res) {
 }
 
 // Accepts EITHER a valid admin token (full access) OR a valid staff token
+// Lightweight "is this staff member actively working right now" tracker —
+// bucketed into 10-minute windows so a busy staff member hitting dozens of
+// endpoints a minute doesn't write dozens of rows. One upsert per bucket per
+// staff member; distinct-bucket count * 10min ≈ active time, which is what
+// the staff performance page uses to estimate work hours (there's no
+// explicit clock-in/out, so this is the closest proxy from real usage).
+const STAFF_ACTIVITY_BUCKET_MS = 10 * 60 * 1000;
+function logStaffActivity(username) {
+  const bucket = Math.floor(Date.now() / STAFF_ACTIVITY_BUCKET_MS);
+  mdb.collection('staff_activity_log').updateOne(
+    { username, bucket },
+    { $setOnInsert: { username, bucket, at: new Date().toISOString() } },
+    { upsert: true }
+  ).catch(() => {});
+}
+
 // that has `perm` in its permissions array. Attaches req.staffUsername when
 // it's a staff session, so routes can scope further if ever needed.
 function requirePermission(perm) {
@@ -2143,6 +2159,7 @@ function requirePermission(perm) {
         }
         await mdb.collection('staff_sessions').updateOne({ token }, { $set: { expiresAt: Date.now() + 24 * 60 * 60 * 1000 } });
         req.staffUsername = staff.username;
+        logStaffActivity(staff.username);
         return next();
       }
       return res.status(401).json({ error: "Unauthorized" });
@@ -2179,6 +2196,7 @@ function requireAnyPermission(perms) {
         }
         await mdb.collection('staff_sessions').updateOne({ token }, { $set: { expiresAt: Date.now() + 24 * 60 * 60 * 1000 } });
         req.staffUsername = staff.username;
+        logStaffActivity(staff.username);
         return next();
       }
       return res.status(401).json({ error: "Unauthorized" });
@@ -2262,6 +2280,64 @@ app.post('/admin/staff/:username/impersonate', adminAuth, async (req, res) => {
   await mdb.collection('staff_sessions').insertOne({ token, username: staff.username, expiresAt, created_at: new Date(), impersonated_by_admin: true });
   auditLog('admin', 'staff_impersonate', staff.username, {});
   res.json({ token, name: staff.name || staff.username, permissions: staff.permissions || [] });
+});
+
+// GET /admin/staff/:username/performance — admin-only visibility into what a
+// staff member is actually doing: tickets they closed, chat resolutions,
+// panel WhatsApp replies they sent (meta.replied_by, recorded on every
+// /admin/support/chats/:id/reply call), escalations they raised, and an
+// estimated "active hours" figure from staff_activity_log (10-min usage
+// buckets — see logStaffActivity). There's no separate clock-in/out, so
+// active hours is a proxy from real panel usage, not literal login duration.
+app.get('/admin/staff/:username/performance', adminAuth, async (req, res) => {
+  try {
+    const username = req.params.username;
+    const days = Math.min(90, Math.max(1, parseInt(req.query.days) || 7));
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    const sinceIso = since.toISOString();
+    const sinceBucket = Math.floor(since.getTime() / STAFF_ACTIVITY_BUCKET_MS);
+
+    const dayKey = (iso) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }); // YYYY-MM-DD in IST
+    const bucketDayKey = (bucket) => new Date(bucket * STAFF_ACTIVITY_BUCKET_MS).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+    const [ticketsClosed, chatsResolved, repliesSent, escalationsRaised, activityBuckets] = await Promise.all([
+      mdb.collection('support_tickets').find({ closed_by: username, closed_at: { $gte: sinceIso } }, { projection: { closed_at: 1, issue_category: 1 } }).toArray(),
+      mdb.collection('support_chats').find({ resolved_by: username, resolved_at: { $gte: sinceIso } }, { projection: { resolved_at: 1 } }).toArray(),
+      mdb.collection('support_messages').find({ 'meta.replied_by': username, created_at: { $gte: sinceIso } }, { projection: { created_at: 1 } }).toArray(),
+      mdb.collection('support_tickets').find({ escalated_by: username, escalated_at: { $gte: sinceIso } }, { projection: { escalated_at: 1 } }).toArray(),
+      mdb.collection('staff_activity_log').find({ username, bucket: { $gte: sinceBucket } }, { projection: { bucket: 1, _id: 0 } }).toArray(),
+    ]);
+
+    const byDay = {};
+    const bump = (key, day) => { if (!byDay[day]) byDay[day] = { tickets_closed: 0, chats_resolved: 0, replies_sent: 0, active_minutes: 0 }; byDay[day][key]++; };
+    for (const t of ticketsClosed) bump('tickets_closed', dayKey(t.closed_at));
+    for (const c of chatsResolved) bump('chats_resolved', dayKey(c.resolved_at));
+    for (const m of repliesSent) bump('replies_sent', dayKey(m.created_at));
+    for (const b of activityBuckets) {
+      const day = bucketDayKey(b.bucket);
+      if (!byDay[day]) byDay[day] = { tickets_closed: 0, chats_resolved: 0, replies_sent: 0, active_minutes: 0 };
+      byDay[day].active_minutes += 10;
+    }
+
+    const categoryBreakdown = {};
+    for (const t of ticketsClosed) categoryBreakdown[t.issue_category || 'general'] = (categoryBreakdown[t.issue_category || 'general'] || 0) + 1;
+
+    const daily = Object.keys(byDay).sort().map(day => ({ day, ...byDay[day], active_hours: +(byDay[day].active_minutes / 60).toFixed(1) }));
+
+    res.json({
+      username,
+      range_days: days,
+      totals: {
+        tickets_closed: ticketsClosed.length,
+        chats_resolved: chatsResolved.length,
+        replies_sent: repliesSent.length,
+        escalations_raised: escalationsRaised.length,
+        active_hours: +(activityBuckets.length * 10 / 60).toFixed(1),
+      },
+      category_breakdown: categoryBreakdown,
+      daily,
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 function auditLog(actor, action, targetId, details) {
@@ -35935,7 +36011,7 @@ app.post('/admin/support/tickets/:id/escalate', requirePermission('supportchats'
     const now = new Date().toISOString();
     const r = await mdb.collection('support_tickets').updateOne(
       { _id: new ObjectId(req.params.id) },
-      { $set: { escalated_to_admin: true, escalation_tag: (tag || '').slice(0, 80), escalated_at: now, updated_at: now } }
+      { $set: { escalated_to_admin: true, escalation_tag: (tag || '').slice(0, 80), escalated_at: now, escalated_by: req.staffUsername || 'admin', updated_at: now } }
     );
     if (!r.matchedCount) return res.status(404).json({ error: 'Ticket not found' });
     const t = await mdb.collection('support_tickets').findOne({ _id: new ObjectId(req.params.id) });
