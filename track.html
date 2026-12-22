@@ -374,7 +374,7 @@
         <div style={{display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:8}}>
           {!singleVendor && <div style={{fontSize:12, fontWeight:700, color:'#002eff'}}>📦 Shipment {index+1} — {shipment.vendor_name}</div>}
           <div style={{display:'flex', alignItems:'center', gap:8, marginLeft: singleVendor ? 'auto' : 0}}>
-            {singleVendor && <div className={stagePillClass(shipment.stage)} style={{fontSize:10}}>{STAGE_LABELS[shipment.stage] || shipment.stage}</div>}
+            {(singleVendor || shipment.stage==='cancelled') && <div className={stagePillClass(shipment.stage)} style={{fontSize:10}}>{STAGE_LABELS[shipment.stage] || shipment.stage}</div>}
             <button onClick={refresh} disabled={refreshing}
               style={{background:'none',border:'1px solid #d8d4ff',borderRadius:6,color:'#4433cc',cursor:'pointer',fontSize:10,padding:'3px 8px',display:'flex',alignItems:'center',gap:3}}>
               {refreshing ? '…' : '↻ Refresh'}
@@ -440,6 +440,11 @@
 
   function StageProgress({ stage }) {
     const isRto = stage === 'rto';
+    // 'cancelled' isn't one of STAGE_STEPS, so with no banner here the
+    // stepper below just renders with nothing filled at all — no step
+    // active, no step done — which silently looked identical to "not
+    // started yet" instead of actually saying the order was cancelled.
+    const isCancelled = stage === 'cancelled';
     const idx = isRto ? STAGE_STEPS.indexOf('transit') : STAGE_STEPS.indexOf(stage);
     return (
       <div className="stage-bar">
@@ -447,6 +452,11 @@
         {isRto && (
           <div style={{marginBottom:10,padding:'7px 12px',borderRadius:8,background:'#fff0f0',border:'1px solid #ffb3b3',color:'#cc0000',fontSize:12,fontWeight:600}}>
             🔄 Shipment is being returned to origin
+          </div>
+        )}
+        {isCancelled && (
+          <div style={{marginBottom:10,padding:'7px 12px',borderRadius:8,background:'#f7f7f7',border:'1px solid #e5e5e5',color:'#999',fontSize:12,fontWeight:600}}>
+            ✕ This order was cancelled
           </div>
         )}
         <div className="stage-steps">
