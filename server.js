@@ -3903,6 +3903,114 @@ function logEmail(shopifyId, trigger, recipient, subject, status, error='') {
   mdb.collection('email_log').insertOne({ shopify_id: String(shopifyId||''), trigger, recipient, subject, status, error, sent_at }).catch(() => {});
 }
 
+// ── INBOUND SUPPORT EMAIL AUTO-REPLY ────────────────────────────────────────
+// Polls the support inbox (same account/creds as outbound SMTP, from
+// getSmtpConfig()) via IMAP for unread mail and auto-replies pointing the sender to
+// WhatsApp for faster resolution. One reply per sender per 24h (tracked in
+// email_autoreply_log) so a back-and-forth thread doesn't get spammed.
+// Skips no-reply/mailer-daemon/notification senders and anything that looks
+// like an auto-reply itself, to avoid loops.
+const { ImapFlow } = require('imapflow');
+const { simpleParser } = require('mailparser');
+
+function isAutoReplySender(fromAddr, subject, headers) {
+  const addr = (fromAddr || '').toLowerCase();
+  const subj = (subject || '').toLowerCase();
+  if (/no-?reply|noreply|mailer-daemon|postmaster|do-not-reply|notifications?@|mail-daemon/.test(addr)) return true;
+  if (/auto.?reply|automatic reply|out of office|undeliverable|delivery (status notification|failure)/.test(subj)) return true;
+  if (headers && (headers.get('auto-submitted') && headers.get('auto-submitted') !== 'no')) return true;
+  if (headers && headers.get('x-autoreply')) return true;
+  return false;
+}
+
+async function inboundSupportAutoReplyCron() {
+  try {
+    const cfg = await getSmtpConfig();
+    if (!cfg?.host || !cfg?.user || !cfg?.pass) return; // SMTP not configured, skip silently
+
+    const client = new ImapFlow({
+      host: 'imap.gmail.com',
+      port: 993,
+      secure: true,
+      auth: { user: cfg.user, pass: cfg.pass },
+      logger: false,
+    });
+
+    await client.connect();
+    try {
+      const lock = await client.getMailboxLock('INBOX');
+      try {
+        const uids = await client.search({ seen: false });
+        if (!uids || !uids.length) return;
+
+        const transporter = createTransporter(cfg);
+
+        for (const uid of uids) {
+          try {
+            const msg = await client.fetchOne(uid, { source: true, envelope: true });
+            if (!msg || !msg.source) { await client.messageFlagsAdd(uid, ['\\Seen']); continue; }
+
+            const parsed = await simpleParser(msg.source);
+            const fromAddr = parsed.from?.value?.[0]?.address || '';
+            const fromName = parsed.from?.value?.[0]?.name || '';
+            const subject = parsed.subject || '';
+
+            // Always mark seen so we never re-process this message again.
+            await client.messageFlagsAdd(uid, ['\\Seen']);
+
+            if (!fromAddr || fromAddr.toLowerCase() === cfg.user.toLowerCase()) continue;
+            if (isAutoReplySender(fromAddr, subject, parsed.headers)) continue;
+
+            const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+            const recent = await mdb.collection('email_autoreply_log').findOne({
+              sender: fromAddr.toLowerCase(),
+              sent_at: { $gte: since },
+            });
+            if (recent) continue;
+
+            const waNum = process.env.WHATSAPP_NUMBER || '916375668971';
+            const waLink = `https://wa.me/${waNum}?text=${encodeURIComponent('Hi CROSCROW, following up on my email: ' + (subject || ''))}`;
+
+            await transporter.sendMail({
+              from: `"${cfg.fromName || 'CROSCROW'}" <${cfg.fromEmail || cfg.user}>`,
+              to: fromAddr,
+              subject: subject ? `Re: ${subject}` : 'We got your email — CROSCROW Support',
+              headers: { 'Auto-Submitted': 'auto-replied' },
+              html: emailBase(
+                "We've got your message!",
+                '#111827',
+                `<p style="color:#374151;font-size:15px;line-height:1.6">Hi ${fromName ? fromName.split(' ')[0] : 'there'},</p>
+                 <p style="color:#374151;font-size:15px;line-height:1.6">Thanks for emailing CROSCROW. Email replies can take us a little longer to get to — for the fastest resolution, please reach out to us directly on WhatsApp and our team will help you right away.</p>
+                 <p style="text-align:center;margin:28px 0">
+                   <a href="${waLink}" style="background:#25D366;color:#fff;padding:14px 28px;border-radius:8px;text-decoration:none;font-weight:600;display:inline-block">Chat with us on WhatsApp</a>
+                 </p>
+                 <p style="color:#6b7280;font-size:13px;line-height:1.6">Or call/WhatsApp us directly at +${waNum}.</p>`
+              ),
+            });
+
+            await mdb.collection('email_autoreply_log').insertOne({
+              sender: fromAddr.toLowerCase(),
+              subject,
+              sent_at: new Date().toISOString(),
+            });
+            logEmail(null, 'inbound_support_autoreply', fromAddr, subject, 'sent');
+          } catch (innerErr) {
+            console.error('⚠️ inbound support auto-reply (per-message):', innerErr.message);
+          }
+        }
+      } finally {
+        lock.release();
+      }
+    } finally {
+      await client.logout().catch(() => {});
+    }
+  } catch (err) {
+    console.error('⚠️ inboundSupportAutoReplyCron:', err.message);
+  }
+}
+setInterval(inboundSupportAutoReplyCron, 2 * 60 * 1000); // poll every 2 minutes
+inboundSupportAutoReplyCron(); // run once on boot too
+
 // One-off: notify all vendors the panel's "All Time" 502 issue is fixed.
 // Dev sandbox can't reach raw SMTP (port 587) to send this directly, so it
 // routes through the live server instead, which already sends order emails
