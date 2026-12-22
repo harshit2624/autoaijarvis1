@@ -15746,6 +15746,17 @@ app.post("/admin/orders/:shopifyId/rate-check", requirePermission('orders'), asy
       if (!vendor_name) return res.status(400).json({ error: "vendor_name required when creds_source is 'vendor'." });
       try {
         const result = await rateCheckForVendor(vendor_name, req.params.shopifyId, { partner, weight, length, breadth, height });
+        // rateCheckForVendor returns ShipMozo rates in the Shiprocket-shaped
+        // { rates: [{courier_id, courier_name, charge, estimated_days}] } —
+        // correct for vendor.html (which reads .rates), but admin.html's
+        // ShipMozo UI reads the raw { couriers: [{id, name, total_charges,
+        // estimated_delivery}] } shape (same as the CROSCROW-account branch
+        // just below, via shipmozoRateCalculator directly). Without this,
+        // admin shipping on a vendor's own account always read the wrong
+        // key and showed "No couriers available" even when rates existed.
+        if (partner === 'shipmozo' && Array.isArray(result.rates)) {
+          return res.json({ couriers: result.rates.map(r => ({ id: r.courier_id, name: r.courier_name, total_charges: r.charge, estimated_delivery: r.estimated_days })) });
+        }
         return res.json(result);
       } catch (e) { return res.status(e.status || 500).json({ error: e.message }); }
     }
