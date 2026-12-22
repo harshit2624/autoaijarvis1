@@ -19443,7 +19443,7 @@ app.get("/admin/vendor-sync/:vendor/croscrow-products", adminAuth, async (req, r
   try {
     const vendor = req.params.vendor;
     let products = [];
-    let path = `/products.json?limit=250&vendor=${encodeURIComponent(vendor)}&fields=id,title,status,published_at,images,variants`;
+    let path = `/products.json?limit=250&vendor=${encodeURIComponent(vendor)}&fields=id,title,status,published_at,images,variants,options`;
     while (path) {
       const { data, link } = await shopifyRESTRaw(path);
       products.push(...(data.products || []));
@@ -19458,7 +19458,15 @@ app.get("/admin/vendor-sync/:vendor/croscrow-products", adminAuth, async (req, r
       status: p.status,
       published: !!p.published_at,
       image: p.images?.[0]?.src || null,
-      variants: (p.variants || []).map(v => ({ id: v.id, title: v.title, mapped: mappedCcVariants.has(String(v.id)) })),
+      // selected_options mirrors the shape the GraphQL-based CC search
+      // endpoint already returns (used by the Smart Map modal's autoMatch
+      // sizeToken helper) so that reused frontend logic works unmodified
+      // against this REST-sourced product too.
+      variants: (p.variants || []).map(v => ({
+        id: v.id, title: v.title, mapped: mappedCcVariants.has(String(v.id)),
+        price: v.price, compare_at_price: v.compare_at_price,
+        selected_options: (p.options || []).map((opt, i) => ({ name: opt.name, value: v[`option${i+1}`] })),
+      })),
     }));
     res.json({ products: out });
   } catch (e) { res.status(500).json({ error: e.message }); }

@@ -12892,8 +12892,6 @@
     const [ccProductsLoading, setCcProductsLoading] = useState(false);
     const [ccVendorProducts,  setCcVendorProducts]  = useState([]);
     const [ccDeleting,        setCcDeleting]        = useState(null);
-    const [ccMapPicker,       setCcMapPicker]       = useState(null); // {ccProduct, ccVariant}
-    const [ccMapSaving,       setCcMapSaving]       = useState(false);
     const loadCcProducts = () => {
       if (!selected) return;
       setCcProductsLoading(true); setCcVendorProducts([]);
@@ -12911,31 +12909,17 @@
       } catch(e) { alert('❌ ' + e.message); }
       setCcDeleting(null);
     };
-    // Picking a vendor-side variant to map a CC variant to — reuses the
-    // vendor's own product list already loaded on the Products tab, so no
-    // extra fetch needed unless it hasn't been loaded yet this session.
-    const mapCcVariantToVendor = async (vendorProduct, vendorVariant) => {
-      if (!ccMapPicker) return;
-      setCcMapSaving(true);
-      try {
-        const r = await fetch('/admin/vendor-sync/map', {
-          method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer '+token},
-          body: JSON.stringify({
-            vendor_name: selected,
-            vendor_product_id: String(vendorProduct.id),
-            vendor_variant_id: String(vendorVariant.id),
-            croscrow_product_id: String(ccMapPicker.ccProduct.id),
-            croscrow_variant_id: String(ccMapPicker.ccVariant.id),
-          }),
-        });
-        const d = await r.json();
-        if (!r.ok) throw new Error(d.error);
-        setCcVendorProducts(prev => prev.map(p => p.id !== ccMapPicker.ccProduct.id ? p : {
-          ...p, variants: p.variants.map(v => v.id !== ccMapPicker.ccVariant.id ? v : { ...v, mapped: true }),
-        }));
-        setCcMapPicker(null);
-      } catch(e) { alert('❌ ' + e.message); }
-      setCcMapSaving(false);
+    // Smart Map, but starting from the CC side instead of the vendor side —
+    // the CC product is already known, so this opens the same modal one
+    // step later ('search_vendor' instead of 'loading'/'search_cc'), auto-
+    // filtering the vendor's own already-loaded product list by this
+    // product's title (same as the existing flow auto-fills the CC search
+    // with the vendor product's title). Loads the vendor's products first
+    // if the Products tab hasn't been opened yet this session.
+    const startCcSmartMap = (ccProduct) => {
+      if (!products.length && !prodLoading) loadVendorProducts(selected);
+      setCcSearch(ccProduct.title);
+      setSmartMap({ step:'search_vendor', req:{ vendor_name:selected, product_title:ccProduct.title }, vendorVariants:[], ccProduct, matches:[], saving:false, saveMsg:'', fromCc:true });
     };
 
     const importProduct = async (product) => {
@@ -13517,39 +13501,19 @@
                           </div>
                           <div style={{display:'flex',gap:5,flexWrap:'wrap'}}>
                             {p.variants.map(v => (
-                              <span key={v.id} style={{fontSize:10,padding:'3px 8px',borderRadius:6,border:'1px solid '+(v.mapped?'var(--border)':'rgba(239,68,68,0.4)'),color:v.mapped?'var(--text-muted)':'var(--red)',display:'flex',alignItems:'center',gap:5}}>
-                                {v.title} {v.mapped ? '✓' : (
-                                  <button onClick={()=>{ setCcMapPicker({ ccProduct:p, ccVariant:v }); if (!products.length) loadVendorProducts(selected); }} style={{fontSize:9,padding:'1px 6px',borderRadius:4,border:'none',background:'var(--indigo)',color:'#fff',cursor:'pointer'}}>Map</button>
-                                )}
+                              <span key={v.id} style={{fontSize:10,padding:'3px 8px',borderRadius:6,border:'1px solid '+(v.mapped?'var(--border)':'rgba(239,68,68,0.4)'),color:v.mapped?'var(--text-muted)':'var(--red)'}}>
+                                {v.title} {v.mapped ? '✓' : ''}
                               </span>
                             ))}
                           </div>
                         </div>
-                        <button onClick={()=>deleteCcProduct(p)} disabled={ccDeleting===p.id} style={{fontSize:11,padding:'6px 10px',borderRadius:6,border:'1px solid rgba(239,68,68,0.4)',background:'transparent',color:'var(--red)',cursor:'pointer',flexShrink:0}}>{ccDeleting===p.id?'…':'🗑 Delete'}</button>
+                        <div style={{display:'flex',flexDirection:'column',gap:6,flexShrink:0}}>
+                          {!allMapped && <button onClick={()=>startCcSmartMap(p)} style={{fontSize:11,padding:'6px 10px',borderRadius:6,border:'none',background:'var(--indigo)',color:'#fff',cursor:'pointer'}}>🔗 Smart Map</button>}
+                          <button onClick={()=>deleteCcProduct(p)} disabled={ccDeleting===p.id} style={{fontSize:11,padding:'6px 10px',borderRadius:6,border:'1px solid rgba(239,68,68,0.4)',background:'transparent',color:'var(--red)',cursor:'pointer'}}>{ccDeleting===p.id?'…':'🗑 Delete'}</button>
+                        </div>
                       </div>
                     );
                   })}
-                </div>
-              )}
-
-              {ccMapPicker && (
-                <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:500,display:'flex',alignItems:'center',justifyContent:'center'}} onClick={()=>setCcMapPicker(null)}>
-                  <div className="card" style={{width:480,maxHeight:'70vh',overflowY:'auto',padding:16}} onClick={e=>e.stopPropagation()}>
-                    <div style={{fontWeight:700,fontSize:13,marginBottom:10}}>Map "{ccMapPicker.ccProduct.title} ({ccMapPicker.ccVariant.title})" to a {selected} product</div>
-                    {prodLoading ? <div style={{color:'var(--text-muted)',fontSize:12}}>Loading {selected}'s products…</div> :
-                     products.length===0 ? <div style={{color:'var(--text-muted)',fontSize:12}}>No products loaded for {selected} — check the Products tab.</div> :
-                     products.map(vp => (
-                      <div key={vp.id} style={{marginBottom:8,paddingBottom:8,borderBottom:'1px solid var(--border)'}}>
-                        <div style={{fontSize:12,fontWeight:600,marginBottom:4}}>{vp.title}</div>
-                        <div style={{display:'flex',gap:5,flexWrap:'wrap'}}>
-                          {vp.variants.map(vv => (
-                            <button key={vv.id} disabled={ccMapSaving} onClick={()=>mapCcVariantToVendor(vp, vv)} style={{fontSize:10,padding:'4px 9px',borderRadius:6,border:'1px solid var(--border)',background: vv.mapped?'var(--bg-card2)':'var(--bg-card)',color: vv.mapped?'var(--text-muted)':'var(--text)',cursor:'pointer'}}>{vv.title}{vv.mapped?' (already mapped)':''}</button>
-                          ))}
-                        </div>
-                      </div>
-                     ))}
-                    <button onClick={()=>setCcMapPicker(null)} className="btn btn-ghost btn-sm" style={{marginTop:8}}>Cancel</button>
-                  </div>
                 </div>
               )}
 
@@ -13752,6 +13716,12 @@
             const matches = autoMatch(smartMap.vendorVariants, cp.variants||[]);
             setSmartMap(s=>({...s, step:'review', ccProduct:cp, matches }));
           };
+          // Reverse direction: CC product already known, picking the vendor
+          // product supplies the vendor variants autoMatch needs.
+          const selectVendorProduct = (vp) => {
+            const matches = autoMatch(vp.variants||[], smartMap.ccProduct.variants||[]);
+            setSmartMap(s=>({...s, step:'review', vendorVariants: vp.variants||[], matches, req:{...s.req, product_id: vp.id} }));
+          };
           const confirmSave = async () => {
             setSmartMap(s=>({...s, saving:true, saveMsg:''}));
             const mappings = smartMap.matches.map(m => ({
@@ -13810,10 +13780,40 @@
                   </div>
                 </>)}
 
+                {smartMap.step==='search_vendor' && (() => {
+                  const q = ccSearch.trim().toLowerCase();
+                  const matches = prodLoading ? [] : products.filter(vp => !q || vp.title.toLowerCase().includes(q));
+                  return (<>
+                    <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:14}}>
+                      Mapping CC product <strong style={{color:'var(--text)'}}>{smartMap.ccProduct.title}</strong> — search {selected}'s store for the matching product:
+                    </div>
+                    <div style={{display:'flex',gap:8,marginBottom:10}}>
+                      <input className="form-input" placeholder={`Search ${selected}'s products…`} value={ccSearch} onChange={e=>setCcSearch(e.target.value)} style={{flex:1}}/>
+                    </div>
+                    {prodLoading ? <div style={{color:'var(--text-muted)',fontSize:12,padding:12}}>Loading {selected}'s products…</div> :
+                     <div style={{display:'flex',flexDirection:'column',gap:6,maxHeight:380,overflowY:'auto'}}>
+                      {matches.map(vp=>{
+                        const img = vp.image;
+                        return (
+                          <div key={vp.id} onClick={()=>selectVendorProduct(vp)} style={{display:'flex',gap:10,alignItems:'center',padding:'10px 12px',borderRadius:8,border:'1px solid var(--border)',background:'var(--bg-hover)',cursor:'pointer'}}>
+                            {img?<img src={img} style={{width:40,height:40,objectFit:'cover',borderRadius:5,border:'1px solid var(--border)',flexShrink:0}} alt=""/>:<div style={{width:40,height:40,borderRadius:5,background:'var(--bg-card2)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:16,flexShrink:0}}>🛍</div>}
+                            <div style={{flex:1,minWidth:0}}>
+                              <div style={{fontWeight:600,fontSize:12,color:'var(--text)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{vp.title}</div>
+                              <div style={{fontSize:11,color:'var(--text-muted)',marginTop:2}}>{vp.variants?.length||0} variants</div>
+                            </div>
+                            <span style={{fontSize:11,color:'var(--indigo)',fontWeight:600}}>Select →</span>
+                          </div>
+                        );
+                      })}
+                      {matches.length===0 && <div style={{fontSize:12,color:'var(--text-muted)',padding:12}}>No matching products in {selected}'s store.</div>}
+                     </div>}
+                  </>);
+                })()}
+
                 {smartMap.step==='review' && (<>
                   <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:14}}>
                     CC Product: <strong style={{color:'var(--text)'}}>{smartMap.ccProduct.title}</strong>
-                    <button onClick={()=>setSmartMap(s=>({...s,step:'search_cc'}))} style={{marginLeft:8,fontSize:10,color:'var(--indigo)',background:'none',border:'none',cursor:'pointer',textDecoration:'underline'}}>Change</button>
+                    <button onClick={()=>setSmartMap(s=>({...s,step: s.fromCc?'search_vendor':'search_cc'}))} style={{marginLeft:8,fontSize:10,color:'var(--indigo)',background:'none',border:'none',cursor:'pointer',textDecoration:'underline'}}>Change</button>
                   </div>
                   <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:16}}>
                     {smartMap.matches.map((m,i)=>{
