@@ -7470,6 +7470,13 @@ app.get("/vendor/orders", vendorAuth, async (req, res) => {
       // other vendors on the same multi-vendor order are unaffected since this
       // checks req.vendor specifically, not the order as a whole.
       .filter(o => !(metaMap[String(o.id)]?.hidden_from_vendors || []).includes(req.vendor))
+      // Never sorted before — allOrders' own order depends on
+      // fetchOrdersWindow's pagination internals, not creation date, so the
+      // vendor dashboard's "Recent Orders" list could show dates jumping
+      // around (confirmed live: 16 Apr entries directly followed by 24 Mar,
+      // 23 Mar, 21 Mar with nothing between). Most recent first, same as
+      // every other "recent" list in this app.
+      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
       .map(o => {
         const myItems = (o.line_items || []).filter(li => (li.vendor || "").toLowerCase() === vName);
         const myRevenue = myItems.reduce((s, li) => s + parseFloat(li.price || 0) * (li.quantity || 1), 0);
