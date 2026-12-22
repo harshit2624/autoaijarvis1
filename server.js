@@ -14180,27 +14180,71 @@ app.post("/admin/repair-vendor-stages", adminAuth, async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// Shared by the manual admin endpoint and the automatic resync crons below.
+// Re-applies tag_mappings to every order in the given window — the catch-up
+// mechanism for the GoKwik-style "tags arrive across several separate
+// orders/updated webhooks, and one of them gets dropped/coalesced by
+// Shopify" bug (confirmed live, 2026-12-22: #5104 and #5101, financially
+// identical, ended up on different stages — #5104 got both its 'confirmed'
+// then 'partial' webhooks, #5101 only ever got the first, froze on
+// 'confirmed' forever with no way to self-heal). applyTagMappings' own
+// guards (no downgrade past dispatch, no touching misc/returned, no
+// partial-on-prepaid) make this safe to re-run on an order repeatedly.
+async function tagMappingSyncWindow(sinceISO) {
+  const allOrders = await fetchOrdersWindow(sinceISO, null);
+  let updated = 0;
+  const beforeArr = await mdb.collection('order_meta').find({}, { projection: { shopify_id: 1, stage: 1, payment_type: 1, advance_paid: 1, _id: 0 } }).toArray();
+  const beforeMap = Object.fromEntries(beforeArr.map(r => [r.shopify_id, r]));
+
+  for (const o of allOrders) {
+    const prev = beforeMap[String(o.id)];
+    await applyTagMappings(o.id, o.tags, o.financial_status);
+    const after = await mdb.collection('order_meta').findOne({ shopify_id: String(o.id) }, { projection: { stage: 1, payment_type: 1, advance_paid: 1, _id: 0 } });
+    if (!prev || prev.stage !== after?.stage || prev.payment_type !== after?.payment_type || prev.advance_paid !== after?.advance_paid) {
+      updated++;
+    }
+  }
+  return { updated, total: allOrders.length };
+}
+
 app.post("/admin/tag-mappings/sync", adminAuth, async (req, res) => {
   try {
-    const allOrders = await fetchOrdersWindow("2020-01-01T00:00:00Z", null);
-    let updated = 0;
-    const beforeArr = await mdb.collection('order_meta').find({}, { projection: { shopify_id: 1, stage: 1, payment_type: 1, advance_paid: 1, _id: 0 } }).toArray();
-    const beforeMap = Object.fromEntries(beforeArr.map(r => [r.shopify_id, r]));
-
-    for (const o of allOrders) {
-      const prev = beforeMap[String(o.id)];
-      await applyTagMappings(o.id, o.tags, o.financial_status);
-      const after = await mdb.collection('order_meta').findOne({ shopify_id: String(o.id) }, { projection: { stage: 1, payment_type: 1, advance_paid: 1, _id: 0 } });
-      if (!prev || prev.stage !== after?.stage || prev.payment_type !== after?.payment_type || prev.advance_paid !== after?.advance_paid) {
-        updated++;
-      }
-    }
-    res.json({ success: true, updated, total: allOrders.length });
+    const result = await tagMappingSyncWindow("2020-01-01T00:00:00Z");
+    res.json({ success: true, ...result });
   } catch (err) {
     console.error("❌ tag-mappings/sync:", err.message);
     res.status(500).json({ error: err.message });
   }
 });
+
+// One-time full historical catch-up (fixes every order stuck on a stale
+// pre-dispatch stage right now, like #5101 above) — persisted in Mongo so it
+// genuinely runs ONCE ever, not on every Render restart/redeploy (frequent
+// enough that re-scanning since-2020 orders on each one would be wasteful).
+// Hourly resync of just the last 3 days handles things going forward — new
+// orders are exactly where a dropped webhook actually matters; a settled
+// 2-year-old order doesn't need to be rechecked every hour forever.
+setTimeout(async () => {
+  try {
+    const flag = await mdb.collection('system_health').findOne({ _id: 'tag_mapping_boot_resync_2026_12_22' });
+    if (flag?.done) return;
+    const r = await tagMappingSyncWindow("2020-01-01T00:00:00Z");
+    await mdb.collection('system_health').updateOne(
+      { _id: 'tag_mapping_boot_resync_2026_12_22' },
+      { $set: { done: true, ran_at: new Date().toISOString(), updated: r.updated, total: r.total } },
+      { upsert: true }
+    );
+    console.log(`🏷️  Tag-mapping one-time full resync: ${r.updated}/${r.total} orders corrected`);
+  } catch (e) { console.error('Tag-mapping boot resync error:', e.message); }
+}, 30000); // 30s after boot — let the rest of startup settle first
+
+setInterval(async () => {
+  try {
+    const since = new Date(Date.now() - 3 * 24 * 3600000).toISOString();
+    const r = await tagMappingSyncWindow(since);
+    if (r.updated) console.log(`🏷️  Tag-mapping hourly resync: ${r.updated}/${r.total} recent orders corrected`);
+  } catch (e) { console.error('Tag-mapping hourly resync error:', e.message); }
+}, 60 * 60 * 1000);
 
 // ── GET/PUT /admin/croscrow-profile ──────────────────────────────────────
 app.get("/admin/croscrow-profile", adminAuth, async (req, res) => {
