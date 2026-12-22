@@ -11116,6 +11116,10 @@ app.get("/admin/orders", requirePermission('orders'), async (req, res) => {
       return vendorStageValues.includes(stage);
     });
     if (vendor) orders = orders.filter(o => o.vendors.some(v => v.toLowerCase() === vendor.toLowerCase()));
+    // Single-order lookup — same exact shape as the list (OrderModal expects
+    // it), for callers (e.g. the Bulk Shipping page's "View" action) that
+    // only have a shopify_id and need the one order, not the whole list.
+    if (req.query.shopify_id) orders = orders.filter(o => o.shopifyId === String(req.query.shopify_id));
 
     res.json({ orders, total: orders.length });
   } catch (err) {

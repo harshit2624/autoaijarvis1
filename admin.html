@@ -22129,6 +22129,18 @@
     const [selected, setSelected] = useState(new Set());
     const [msg,      setMsg]      = useState(null);
     const [tableTab, setTableTab] = useState('all'); // 'all' | 'express'
+    const [viewOrder,        setViewOrder]        = useState(null);
+    const [viewOrderLoading, setViewOrderLoading] = useState(null); // shopifyId currently loading, or null
+    const openOrderView = async (shopifyId) => {
+      setViewOrderLoading(shopifyId);
+      try {
+        const r = await fetch(`${API}/admin/orders?shopify_id=${encodeURIComponent(shopifyId)}`, { headers:{ Authorization:`Bearer ${token}` } });
+        const d = await r.json();
+        const o = (d.orders || [])[0];
+        if (o) setViewOrder(o); else setMsg({ type:'error', text:'Could not load that order.' });
+      } catch(e) { setMsg({ type:'error', text:'Could not load that order.' }); }
+      setViewOrderLoading(null);
+    };
 
     const [connPartners,   setConnPartners]   = useState([]); // ['shipmozo', ...]
     const [knownCouriers,  setKnownCouriers]  = useState([]);
@@ -22866,6 +22878,7 @@
                   <th style={{padding:'10px 12px',textAlign:'left'}}>Shipping Mode</th>
                   <th style={{padding:'10px 12px',textAlign:'left'}}>Payment</th>
                   <th style={{padding:'10px 12px',textAlign:'right'}}>Remaining COD</th>
+                  <th style={{padding:'10px 12px',textAlign:'center'}}></th>
                 </tr>
               </thead>
               <tbody>
@@ -22900,6 +22913,11 @@
                     <td style={{padding:'10px 12px',textAlign:'right',fontWeight:600,color:o.paymentType==='prepaid'?'var(--text-muted)':'var(--teal)'}}>
                       {o.paymentType==='prepaid' ? '—' : fmtCur(o.remainingCOD)}
                     </td>
+                    <td style={{padding:'10px 12px',textAlign:'center'}} onClick={e=>e.stopPropagation()}>
+                      <button className="btn btn-ghost btn-sm" disabled={viewOrderLoading===o.shopifyId} onClick={()=>openOrderView(o.shopifyId)} style={{fontSize:11,padding:'5px 10px'}}>
+                        {viewOrderLoading===o.shopifyId ? '…' : '👁 View'}
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -22908,6 +22926,7 @@
           </div>
           );
         })()}
+        {viewOrder && <OrderModal order={viewOrder} token={token} onClose={()=>setViewOrder(null)} onUpdated={()=>{ setViewOrder(null); load(); }}/>}
       </div>
     );
   }
