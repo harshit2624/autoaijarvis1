@@ -3013,6 +3013,25 @@ async function resolveOrderIdForPhone(phone10) {
   return meta?.shopify_id || null;
 }
 
+// Resolves which order a "refunded" message is about: an explicit order
+// number mentioned in the same text always wins (e.g. "refunded 4644" or
+// "refunded #4644") — important for a customer with multiple orders, where
+// the phone fallback's "most recent order" guess could tag the wrong one.
+// Falls back to the chat's own linked order, then to the phone lookup.
+async function resolveRefundOrderId(text, chatShopifyOrderId, phone10) {
+  const orderMatch = text.match(/#?(\d{3,6})\b/);
+  if (orderMatch) {
+    const digits = orderMatch[1];
+    const byName = await mdb.collection('order_meta').findOne(
+      { order_name: { $regex: digits + '$' } },
+      { projection: { shopify_id: 1, _id: 0 } }
+    );
+    if (byName?.shopify_id) return byName.shopify_id;
+  }
+  if (chatShopifyOrderId) return chatShopifyOrderId;
+  return resolveOrderIdForPhone(phone10);
+}
+
 async function tagOrderManuallyEdited(shopifyId) {
   try {
     const token = await getAccessToken();
@@ -36035,11 +36054,13 @@ app.post('/admin/support/chats/:id/reply', requirePermission('supportchats'), as
   // WA reply box) — tag the linked order "Refunded" on Shopify the same as
   // the structured flow does, so it's tracked either way. Word-boundary
   // match so "refund"/"refunding" alone don't trigger it, only "refunded".
-  // Most chats never get shopify_order_id linked at all (confirmed live,
-  // 2026-12-22: #4644's chat had none) — fall back to this customer's most
-  // recent order by phone so the tag still lands.
+  // Mentioning the order number in the same message (e.g. "refunded 4644")
+  // always wins over the chat's linked order or the phone fallback — safest
+  // when a customer has multiple orders, since the phone fallback alone
+  // would otherwise guess their MOST RECENT order, not necessarily the one
+  // actually being refunded.
   if (/\brefunded\b/i.test(text)) {
-    (chat.shopify_order_id ? Promise.resolve(chat.shopify_order_id) : resolveOrderIdForPhone(chat.customer_phone))
+    resolveRefundOrderId(text, chat.shopify_order_id, chat.customer_phone)
       .then(sid => { if (sid) addShopifyOrderTag(sid, 'Refunded'); })
       .catch(() => {});
   }
@@ -38747,11 +38768,11 @@ app.post('/webhooks/whatsapp-cloud', async (req, res) => {
         // typing it straight into the actual WhatsApp Business app (instead
         // of the support panel) still goes through this echo, so it needs
         // the same hook or that path would silently never tag anything.
-        // Falls back to a phone lookup when this chat never got an order
-        // linked — confirmed live this is the common case, not the
-        // exception (e.g. #4644's chat, 2026-12-22).
+        // An order number mentioned in the text (e.g. "refunded 4644") wins
+        // over the chat's linked order or the phone fallback — safest for a
+        // customer with multiple orders.
         if (/\brefunded\b/i.test(outText)) {
-          (outChat.shopify_order_id ? Promise.resolve(outChat.shopify_order_id) : resolveOrderIdForPhone(outPhone))
+          resolveRefundOrderId(outText, outChat.shopify_order_id, outPhone)
             .then(sid => { if (sid) addShopifyOrderTag(sid, 'Refunded'); })
             .catch(() => {});
         }
@@ -42960,7 +42981,7 @@ async function startBaileysBot() {
                 await SC.addMessage(outChat._id, { sender: 'admin', text: outText });
                 if (/\brefunded\b/i.test(outText)) {
                   const _outPhoneDigits = String(outTo).replace(/@.*$/, '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
-                  (outChat.shopify_order_id ? Promise.resolve(outChat.shopify_order_id) : resolveOrderIdForPhone(_outPhoneDigits))
+                  resolveRefundOrderId(outText, outChat.shopify_order_id, _outPhoneDigits)
                     .then(sid => { if (sid) addShopifyOrderTag(sid, 'Refunded'); })
                     .catch(() => {});
                 }
