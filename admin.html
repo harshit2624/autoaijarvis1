@@ -12873,6 +12873,58 @@
         .then(r=>r.json()).then(d=>setMappings(d.mappings||[]));
     };
 
+    // CROSCROW's own products for this vendor — the reverse view from
+    // "Products" above (which shows the vendor's OWN store). No price here;
+    // this is purely about mapping completeness.
+    const [ccProductsLoading, setCcProductsLoading] = useState(false);
+    const [ccVendorProducts,  setCcVendorProducts]  = useState([]);
+    const [ccDeleting,        setCcDeleting]        = useState(null);
+    const [ccMapPicker,       setCcMapPicker]       = useState(null); // {ccProduct, ccVariant}
+    const [ccMapSaving,       setCcMapSaving]       = useState(false);
+    const loadCcProducts = () => {
+      if (!selected) return;
+      setCcProductsLoading(true); setCcVendorProducts([]);
+      fetch(`/admin/vendor-sync/${encodeURIComponent(selected)}/croscrow-products`, { headers:{ Authorization:'Bearer '+token } })
+        .then(r=>r.json()).then(d=>setCcVendorProducts(d.products||[])).catch(()=>{}).finally(()=>setCcProductsLoading(false));
+    };
+    const deleteCcProduct = async (p) => {
+      if (!window.confirm(`Permanently delete "${p.title}" from CROSCROW's store? This can't be undone.`)) return;
+      setCcDeleting(p.id);
+      try {
+        const r = await fetch(`/admin/vendor-sync/croscrow-product/${p.id}`, { method:'DELETE', headers:{ Authorization:'Bearer '+token } });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setCcVendorProducts(prev => prev.filter(x => x.id !== p.id));
+      } catch(e) { alert('❌ ' + e.message); }
+      setCcDeleting(null);
+    };
+    // Picking a vendor-side variant to map a CC variant to — reuses the
+    // vendor's own product list already loaded on the Products tab, so no
+    // extra fetch needed unless it hasn't been loaded yet this session.
+    const mapCcVariantToVendor = async (vendorProduct, vendorVariant) => {
+      if (!ccMapPicker) return;
+      setCcMapSaving(true);
+      try {
+        const r = await fetch('/admin/vendor-sync/map', {
+          method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer '+token},
+          body: JSON.stringify({
+            vendor_name: selected,
+            vendor_product_id: String(vendorProduct.id),
+            vendor_variant_id: String(vendorVariant.id),
+            croscrow_product_id: String(ccMapPicker.ccProduct.id),
+            croscrow_variant_id: String(ccMapPicker.ccVariant.id),
+          }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setCcVendorProducts(prev => prev.map(p => p.id !== ccMapPicker.ccProduct.id ? p : {
+          ...p, variants: p.variants.map(v => v.id !== ccMapPicker.ccVariant.id ? v : { ...v, mapped: true }),
+        }));
+        setCcMapPicker(null);
+      } catch(e) { alert('❌ ' + e.message); }
+      setCcMapSaving(false);
+    };
+
     const importProduct = async (product) => {
       setImporting(p=>({...p,[product.id]:true})); setMsg('');
       const r = await fetch('/admin/vendor-sync/import', { method:'POST', headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
@@ -13225,6 +13277,7 @@
                   <button className={`btn btn-sm ${tab==='products'?'btn-primary':'btn-ghost'}`} onClick={()=>setTab('products')}>Products</button>
                   <button className={`btn btn-sm ${tab==='mappings'?'btn-primary':'btn-ghost'}`} onClick={()=>{ setTab('mappings'); loadMappings(); }}>Mappings ({mappings.length})</button>
                   <button className={`btn btn-sm ${tab==='approvals'?'btn-primary':'btn-ghost'}`} onClick={()=>{ setTab('approvals'); loadApprovals(); }} style={{borderColor:'var(--yellow)',color:tab==='approvals'?'#fff':'var(--yellow)'}}>📤 Approvals {approvals.filter(a=>a.status==='pending').length>0?`(${approvals.filter(a=>a.status==='pending').length})`:''}</button>
+                  <button className={`btn btn-sm ${tab==='croscrow'?'btn-primary':'btn-ghost'}`} onClick={()=>{ setTab('croscrow'); loadCcProducts(); }}>🏪 CROSCROW Products</button>
                   <button className="btn btn-sm btn-ghost" onClick={syncInventory} disabled={syncing} title="Sync price & inventory from vendor store to CROSCROW for all mapped variants">
                     {syncing?'Syncing…':'↻ Sync Price & Stock'}
                   </button>
@@ -13430,6 +13483,60 @@
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+
+              {tab==='croscrow' && (
+                ccProductsLoading ? <div style={{color:'var(--text-muted)',fontSize:12,padding:20}}>Loading…</div> :
+                ccVendorProducts.length===0 ? <div style={{color:'var(--text-muted)',fontSize:12,padding:20}}>No CROSCROW products found with vendor = "{selected}".</div> :
+                <div style={{display:'flex',flexDirection:'column',gap:8}}>
+                  {ccVendorProducts.map(p => {
+                    const mappedCount = p.variants.filter(v=>v.mapped).length;
+                    const allMapped = mappedCount === p.variants.length;
+                    return (
+                      <div key={p.id} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px',display:'flex',gap:10,alignItems:'flex-start'}}>
+                        {p.image ? <img src={p.image} style={{width:40,height:40,borderRadius:6,objectFit:'cover',flexShrink:0}}/> : <div style={{width:40,height:40,borderRadius:6,background:'var(--bg-card2)',flexShrink:0}}/>}
+                        <div style={{flex:1,minWidth:0}}>
+                          <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap',marginBottom:4}}>
+                            <span style={{fontWeight:600,fontSize:13}}>{p.title}</span>
+                            <span style={{fontSize:9,fontWeight:700,padding:'2px 7px',borderRadius:99,textTransform:'uppercase',background:p.status==='active'?'rgba(34,197,94,0.12)':'rgba(148,163,184,0.15)',color:p.status==='active'?'var(--green)':'var(--text-muted)'}}>{p.status}{!p.published && p.status==='active' ? ' · unlisted' : ''}</span>
+                            <span style={{fontSize:9,fontWeight:700,padding:'2px 7px',borderRadius:99,background:allMapped?'rgba(34,197,94,0.12)':'rgba(239,68,68,0.12)',color:allMapped?'var(--green)':'var(--red)'}}>{allMapped ? 'All mapped' : `${mappedCount}/${p.variants.length} mapped`}</span>
+                          </div>
+                          <div style={{display:'flex',gap:5,flexWrap:'wrap'}}>
+                            {p.variants.map(v => (
+                              <span key={v.id} style={{fontSize:10,padding:'3px 8px',borderRadius:6,border:'1px solid '+(v.mapped?'var(--border)':'rgba(239,68,68,0.4)'),color:v.mapped?'var(--text-muted)':'var(--red)',display:'flex',alignItems:'center',gap:5}}>
+                                {v.title} {v.mapped ? '✓' : (
+                                  <button onClick={()=>{ setCcMapPicker({ ccProduct:p, ccVariant:v }); if (!products.length) loadVendorProducts(selected); }} style={{fontSize:9,padding:'1px 6px',borderRadius:4,border:'none',background:'var(--indigo)',color:'#fff',cursor:'pointer'}}>Map</button>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                        <button onClick={()=>deleteCcProduct(p)} disabled={ccDeleting===p.id} style={{fontSize:11,padding:'6px 10px',borderRadius:6,border:'1px solid rgba(239,68,68,0.4)',background:'transparent',color:'var(--red)',cursor:'pointer',flexShrink:0}}>{ccDeleting===p.id?'…':'🗑 Delete'}</button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {ccMapPicker && (
+                <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:500,display:'flex',alignItems:'center',justifyContent:'center'}} onClick={()=>setCcMapPicker(null)}>
+                  <div className="card" style={{width:480,maxHeight:'70vh',overflowY:'auto',padding:16}} onClick={e=>e.stopPropagation()}>
+                    <div style={{fontWeight:700,fontSize:13,marginBottom:10}}>Map "{ccMapPicker.ccProduct.title} ({ccMapPicker.ccVariant.title})" to a {selected} product</div>
+                    {prodLoading ? <div style={{color:'var(--text-muted)',fontSize:12}}>Loading {selected}'s products…</div> :
+                     products.length===0 ? <div style={{color:'var(--text-muted)',fontSize:12}}>No products loaded for {selected} — check the Products tab.</div> :
+                     products.map(vp => (
+                      <div key={vp.id} style={{marginBottom:8,paddingBottom:8,borderBottom:'1px solid var(--border)'}}>
+                        <div style={{fontSize:12,fontWeight:600,marginBottom:4}}>{vp.title}</div>
+                        <div style={{display:'flex',gap:5,flexWrap:'wrap'}}>
+                          {vp.variants.map(vv => (
+                            <button key={vv.id} disabled={ccMapSaving} onClick={()=>mapCcVariantToVendor(vp, vv)} style={{fontSize:10,padding:'4px 9px',borderRadius:6,border:'1px solid var(--border)',background: vv.mapped?'var(--bg-card2)':'var(--bg-card)',color: vv.mapped?'var(--text-muted)':'var(--text)',cursor:'pointer'}}>{vv.title}{vv.mapped?' (already mapped)':''}</button>
+                          ))}
+                        </div>
+                      </div>
+                     ))}
+                    <button onClick={()=>setCcMapPicker(null)} className="btn btn-ghost btn-sm" style={{marginTop:8}}>Cancel</button>
+                  </div>
                 </div>
               )}
 

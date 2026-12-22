@@ -19426,6 +19426,55 @@ app.get("/admin/vendor-sync/:vendor/products", adminAuth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// ── Admin: CROSCROW's OWN products for this vendor (the reverse direction —
+// the existing /products endpoint above shows the VENDOR's store; this
+// shows what's actually live on OUR store under their vendor name), with
+// per-variant mapped/unmapped status. No price — this is purely a mapping-
+// completeness view, not a pricing one.
+app.get("/admin/vendor-sync/:vendor/croscrow-products", adminAuth, async (req, res) => {
+  try {
+    const vendor = req.params.vendor;
+    let products = [];
+    let path = `/products.json?limit=250&vendor=${encodeURIComponent(vendor)}&fields=id,title,status,published_at,images,variants`;
+    while (path) {
+      const { data, link } = await shopifyRESTRaw(path);
+      products.push(...(data.products || []));
+      const m = link.match(/<[^>]*\/admin\/api\/[^>]*(\/products\.json\?[^>]+)>;\s*rel="next"/);
+      path = m ? m[1] : null;
+    }
+    const mappings = await VPM.allForVendor(vendor);
+    const mappedCcVariants = new Set(mappings.map(m => String(m.croscrow_variant_id)));
+    const out = products.map(p => ({
+      id: p.id,
+      title: p.title,
+      status: p.status,
+      published: !!p.published_at,
+      image: p.images?.[0]?.src || null,
+      variants: (p.variants || []).map(v => ({ id: v.id, title: v.title, mapped: mappedCcVariants.has(String(v.id)) })),
+    }));
+    res.json({ products: out });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// DELETE /admin/vendor-sync/croscrow-product/:id — removes the product from
+// CROSCROW's own Shopify store entirely, plus any mappings pointing at it.
+// Destructive — the frontend must confirm before calling this.
+app.delete("/admin/vendor-sync/croscrow-product/:id", adminAuth, async (req, res) => {
+  try {
+    const token = await getAccessToken();
+    const delRes = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/products/${req.params.id}.json`, {
+      method: 'DELETE', headers: { 'X-Shopify-Access-Token': token },
+    });
+    if (!delRes.ok && delRes.status !== 404) {
+      const errText = await delRes.text();
+      return res.status(502).json({ error: `Shopify delete failed: ${errText.slice(0, 300)}` });
+    }
+    const r = await mdb.collection('vendor_product_mappings').deleteMany({ croscrow_product_id: String(req.params.id) });
+    auditLog('admin', 'croscrow_product_deleted', req.params.id, { mappings_removed: r.deletedCount });
+    res.json({ success: true, mappings_removed: r.deletedCount });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // Auto-approve any pending product_upload_requests this admin action
 // fulfills. A vendor's "upload" request (asking a new product be imported)
 // is keyed by their OWN product_id; a "mapping" request (asking to be
