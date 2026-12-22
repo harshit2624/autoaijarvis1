@@ -1556,7 +1556,16 @@ function renderTrack(d) {
             `<div class="vc-item-title">${esc(i.title)}</div>`+
             (i.variant_title||i.qty>1?`<div class="vc-item-meta">${[i.variant_title?esc(i.variant_title):'',i.qty>1?`×${i.qty}`:''].filter(Boolean).join(' · ')}</div>`:'')
           ).join('');
-      const shipHtml = vs.awb
+      // A cancelled vendor shipment never gets an AWB (it's cancelled before
+      // dispatch), so it fell into the same "no AWB" branch as a genuinely
+      // not-yet-dispatched one and always showed "Pending dispatch" — even
+      // when it was actually cancelled. Check the stage first.
+      const shipHtml = vsStage === 'cancelled'
+        ? `<div class="vc-pending-row">
+            <span class="vendor-name">${esc(vs.vendor_name)}</span>
+            <span class="pending-badge" style="background:#f7f7f7;color:#999;border-color:#e5e5e5">Cancelled</span>
+          </div>`
+        : vs.awb
         ? `<div class="vc-ship">
             <div class="vc-awb-group">
               <div class="vc-awb-label">${esc(vs.courier||'AWB')}</div>
