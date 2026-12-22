@@ -6967,6 +6967,10 @@
                     p==='…'?<span key={`d${i}`} style={{color:'var(--text-muted)',padding:'0 4px',fontSize:12}}>…</span>:<button key={p} className={`pbtn ${cur===p?'cur':''}`} onClick={()=>setPage(p)}>{p}</button>
                   )}
                   <button className="pbtn" onClick={()=>setPage(p=>Math.min(pages,p+1))} disabled={cur===pages}>›</button>
+                  <form onSubmit={e=>{ e.preventDefault(); const n=parseInt(e.target.pg.value); if(n>=1&&n<=pages) setPage(n); e.target.pg.value=''; }} style={{display:'flex',alignItems:'center',gap:5,marginLeft:8}}>
+                    <input name="pg" type="number" min="1" max={pages} placeholder="Page #" style={{width:62,padding:'5px 7px',borderRadius:6,border:'1px solid var(--border)',background:'var(--bg)',color:'var(--text)',fontSize:12}}/>
+                    <button type="submit" className="pbtn">Go</button>
+                  </form>
                 </div>
               </div>
             )}
