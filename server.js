@@ -35965,6 +35965,66 @@ app.post('/admin/support/chats/:id/reply', requirePermission('supportchats'), as
   res.json({ message: msg, wa_delivered: waDelivered });
 });
 
+// POST /admin/support/chats/:id/link-order — attach an order to a chat that
+// doesn't have one yet (e.g. a WA chat where the bot never captured an order
+// number). Looks the order up by its numeric name so the agent only has to
+// type the digits, same as every WA order-number prompt already does.
+// Needed before Unlock R&E / Waive Fee / Store Credit / View order / Track
+// order / the R&E link send below can work — those all key off
+// shopify_order_id, which is null until a chat is linked.
+app.post('/admin/support/chats/:id/link-order', requirePermission('supportchats'), async (req, res) => {
+  try {
+    const { order_number } = req.body || {};
+    const digits = String(order_number || '').match(/\d{3,6}/)?.[0];
+    if (!digits) return res.status(400).json({ error: 'Enter a valid order number.' });
+    const chat = await SC.get(req.params.id);
+    if (!chat) return res.status(404).json({ error: 'Chat not found' });
+    const order = await mdb.collection('order_meta').findOne({ order_name: { $regex: digits + '$' } })
+      || await mdb.collection('order_meta').findOne({ order_name: '#' + digits });
+    // order_meta may not have every order (it's populated on first touch,
+    // not pre-seeded) — fall back to a live Shopify lookup by name so this
+    // still works for a brand-new order the cache hasn't caught up to yet.
+    let shopifyOrderId = order?.shopify_id || null;
+    let orderName = order?.order_name || null;
+    if (!shopifyOrderId) {
+      const gql = await shopifyGQL(`{ orders(first: 1, query: "name:#${digits}") { edges { node { id name } } } }`).catch(() => null);
+      const node = gql?.data?.orders?.edges?.[0]?.node;
+      if (node) { shopifyOrderId = gidToNumeric(node.id); orderName = node.name; }
+    }
+    if (!shopifyOrderId) return res.status(404).json({ error: `No order found matching ${digits}.` });
+    await SC.update(chat._id, { shopify_order_id: String(shopifyOrderId), order_name: orderName || `#${digits}` });
+    res.json({ success: true, shopify_order_id: String(shopifyOrderId), order_name: orderName || `#${digits}` });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// POST /admin/support/chats/:id/send-rne-link — manual trigger for the same
+// "Start Return" CTA-URL message the bot sends after a customer picks
+// Return/Exchange from the menu and gives their order number (see the
+// awaiting_order_rne branch in the WA message handler) — for when an agent
+// is mid-conversation and the customer never went through that menu flow.
+app.post('/admin/support/chats/:id/send-rne-link', requirePermission('supportchats'), async (req, res) => {
+  try {
+    const chat = await SC.get(req.params.id);
+    if (!chat) return res.status(404).json({ error: 'Chat not found' });
+    if (!chat.whatsapp_sender) return res.status(400).json({ error: 'This chat has no WhatsApp number to send to.' });
+    const digits = String(chat.order_name || '').match(/\d{3,6}/)?.[0];
+    if (!digits) return res.status(400).json({ error: 'No order linked to this chat yet — link one first.' });
+    const oName = chat.order_name.startsWith('#') ? chat.order_name : `#${chat.order_name}`;
+    const rneUrl = `${SERVER_URL}/returns?o=${encodeURIComponent(digits)}&contact=na`;
+    const text = `\`\`\`\n▪ C R O S C R O W ▪\nRETURN / EXCHANGE\n────────────────\nORDER  ${oName}\n\nReady when you are — takes\nless than 2 minutes.\n\`\`\``;
+    const result = await waProxySock.sendMessage(chat.whatsapp_sender, { text, ctaUrl: { displayText: 'Start Return', url: rneUrl } }).catch(() => ({ sent: false }));
+    if (!result?.sent) return res.status(502).json({ error: 'WhatsApp send failed: ' + (result?.reason || 'unknown') });
+    const actor = req.staffUsername || 'admin';
+    let actorLabel = 'CROSCROW Support';
+    if (req.staffUsername) {
+      const staffDoc = await mdb.collection('staff_accounts').findOne({ username: req.staffUsername }, { projection: { name: 1 } });
+      actorLabel = staffDoc?.name || req.staffUsername;
+    }
+    await SC.addMessage(chat._id, { sender: 'admin', sender_name: actorLabel, text: `🔄 Sent Return/Exchange link for ${oName}`, meta: { replied_by: actor } });
+    res.json({ success: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // Mark a chat as read (clears its unread badge in the inbox). Called when an
 // agent opens the thread, not on every poll — so admin_read_at only moves
 // forward when someone actually looks.

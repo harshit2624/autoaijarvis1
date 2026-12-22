@@ -18174,6 +18174,38 @@
     ];
     const insertCanned = (text) => { setReplyText(text); setShowCanned(false); };
 
+    const [orderLinkDraft, setOrderLinkDraft] = useState('');
+    const [linkingOrder, setLinkingOrder] = useState(false);
+    const linkOrder = async () => {
+      if (!orderLinkDraft.trim() || !selected) return;
+      setLinkingOrder(true); setActionMsg('');
+      try {
+        const r = await fetch(`${API}/admin/support/chats/${selected._id}/link-order`, {
+          method:'POST', headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
+          body: JSON.stringify({ order_number: orderLinkDraft.trim() }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setChats(prev => prev.map(c => c._id === selected._id ? { ...c, shopify_order_id: d.shopify_order_id, order_name: d.order_name } : c));
+        setOrderLinkDraft('');
+        setActionMsg(`✅ Linked ${d.order_name}`);
+      } catch (e) { setActionMsg('❌ ' + e.message); }
+      setLinkingOrder(false);
+    };
+
+    const [sendingRne, setSendingRne] = useState(false);
+    const sendRneLink = async () => {
+      if (!selected?.shopify_order_id) return;
+      setSendingRne(true); setActionMsg('');
+      try {
+        const r = await fetch(`${API}/admin/support/chats/${selected._id}/send-rne-link`, { method:'POST', headers:{ Authorization:'Bearer '+token } });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setActionMsg('✅ Return/Exchange link sent');
+      } catch (e) { setActionMsg('❌ ' + e.message); }
+      setSendingRne(false);
+    };
+
     const runOrderAction = async (kind) => {
       if (!selected?.shopify_order_id) { setActionMsg('❌ No linked order on this chat.'); return; }
       setActionBusy(true); setActionMsg('');
@@ -18872,12 +18904,21 @@
                   </div>
 
                   {/* Order remedies — only meaningful with a linked order */}
-                  {selected.shopify_order_id && (
+                  {selected.shopify_order_id ? (
                     <div style={{display:'flex',gap:6,flexWrap:'wrap',paddingTop:8,borderTop:`1px solid ${WA.border}`}}>
                       <span style={{fontSize:10,fontWeight:700,color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'.04em',alignSelf:'center',marginRight:2}}>Order:</span>
                       <button className="btn btn-ghost btn-sm" onClick={()=>setActionPanel(actionPanel==='unlock'?null:'unlock')} style={{padding:'6px 12px',fontSize:11.5}}>🔓 Unlock R&E</button>
                       <button className="btn btn-ghost btn-sm" onClick={()=>setActionPanel(actionPanel==='waive'?null:'waive')} style={{padding:'6px 12px',fontSize:11.5}}>🏷 Waive Fee</button>
                       <button className="btn btn-ghost btn-sm" onClick={()=>setActionPanel(actionPanel==='credit'?null:'credit')} style={{padding:'6px 12px',fontSize:11.5}}>💰 Store Credit</button>
+                      <button className="btn btn-ghost btn-sm" onClick={sendRneLink} disabled={sendingRne} style={{padding:'6px 12px',fontSize:11.5}}>{sendingRne?'…':'🔗 Send R&E Link'}</button>
+                    </div>
+                  ) : (
+                    <div style={{display:'flex',gap:6,alignItems:'center',paddingTop:8,borderTop:`1px solid ${WA.border}`}}>
+                      <span style={{fontSize:11,color:'var(--text-muted)',whiteSpace:'nowrap'}}>No order linked —</span>
+                      <input placeholder="Order #" value={orderLinkDraft} onChange={e=>setOrderLinkDraft(e.target.value)}
+                        onKeyDown={e=>e.key==='Enter'&&linkOrder()}
+                        style={{fontSize:12,padding:'5px 10px',borderRadius:7,border:'1px solid var(--border)',background:'var(--bg)',color:'var(--text)',width:100}}/>
+                      <button className="btn btn-ghost btn-sm" onClick={linkOrder} disabled={linkingOrder || !orderLinkDraft.trim()} style={{padding:'5px 12px',fontSize:11.5}}>{linkingOrder?'…':'Link'}</button>
                     </div>
                   )}
                   {actionPanel && (
