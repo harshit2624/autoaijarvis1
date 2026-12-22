@@ -32251,6 +32251,35 @@ async function fetchPartnerWarehouses(partner, creds) {
     return credsToWarehouses(creds);
   }
 
+  if (partner === 'shipmozo') {
+    // This previously fell through to the generic credsToWarehouses(creds)
+    // fallback at the bottom of this function, which fabricates a fake
+    // warehouse entry using whatever string happens to be saved in
+    // creds.pickup_location as BOTH the id and the label — e.g. "B-40".
+    // ShipMozo's real warehouse ids are numeric (confirmed live: ODD GRAB's
+    // "B40" location is actually id 130468) and create-shipment sends
+    // whatever id this list returns straight through as warehouse_id, so a
+    // fabricated non-numeric id gets flatly rejected by ShipMozo with "The
+    // selected warehouse id is invalid" — this only ever "worked" by
+    // accident for a vendor whose saved pickup_location string happened to
+    // already BE the real numeric id (e.g. THEFITCHECK's creds have
+    // pickup_location: "170181", their actual ShipMozo warehouse id).
+    try {
+      if (!creds.public_key || !(creds.private_key || creds.api_key)) return credsToWarehouses(creds);
+      const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
+      const whRes = await smSafeJson(fetch('https://shipping-api.com/app/api/v1/get-warehouses', { headers: smHeaders }));
+      const whList = whRes.data?.data || (Array.isArray(whRes.data) ? whRes.data : []);
+      if (Array.isArray(whList) && whList.length) {
+        return whList.map(w => ({
+          id: String(w.id),
+          name: w.address_title || w.name || `Warehouse ${w.id}`,
+          address: [w.address_line_one, w.city, w.state, w.pincode].filter(Boolean).join(', '),
+        }));
+      }
+    } catch {}
+    return credsToWarehouses(creds);
+  }
+
   if (partner === 'shiprocket') {
     try {
       const authRes = await fetch('https://apiv2.shiprocket.in/v1/external/auth/login', {
