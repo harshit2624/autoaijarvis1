@@ -12918,12 +12918,24 @@
     const [allUnmappedVendors,  setAllUnmappedVendors]  = useState([]);
     const [allUnmappedFilter,   setAllUnmappedFilter]   = useState('');
     const [allUnmappedLoaded,   setAllUnmappedLoaded]   = useState(false);
+    const [allUnmappedUpdatedAt, setAllUnmappedUpdatedAt] = useState(null);
+    const [allUnmappedRescanning, setAllUnmappedRescanning] = useState(false);
+    // Fast path — reads the persisted snapshot (patched in place whenever a
+    // product gets mapped or deleted), never re-scans every vendor's store.
     const loadAllUnmapped = () => {
       setAllUnmappedLoading(true);
       fetch('/admin/vendor-sync/all-unmapped-croscrow-products', { headers:{ Authorization:'Bearer '+token } })
         .then(r=>r.json())
-        .then(d=>{ setAllUnmappedProducts(d.products||[]); setAllUnmappedVendors(d.vendors||[]); setAllUnmappedLoaded(true); })
+        .then(d=>{ setAllUnmappedProducts(d.products||[]); setAllUnmappedVendors(d.vendors||[]); setAllUnmappedUpdatedAt(d.updated_at||null); setAllUnmappedLoaded(true); })
         .catch(()=>{}).finally(()=>setAllUnmappedLoading(false));
+    };
+    // Slow path — only runs when the admin explicitly asks for a rescan.
+    const rescanAllUnmapped = () => {
+      setAllUnmappedRescanning(true);
+      fetch('/admin/vendor-sync/all-unmapped-croscrow-products/rebuild', { method:'POST', headers:{ Authorization:'Bearer '+token } })
+        .then(r=>r.json())
+        .then(d=>{ setAllUnmappedProducts(d.products||[]); setAllUnmappedVendors(d.vendors||[]); setAllUnmappedUpdatedAt(d.updated_at||new Date().toISOString()); setAllUnmappedLoaded(true); })
+        .catch(()=>{}).finally(()=>setAllUnmappedRescanning(false));
     };
     const openAllUnmapped = () => { setAllUnmappedView(true); if (!allUnmappedLoaded) loadAllUnmapped(); };
     // Smart Map, but starting from the CC side instead of the vendor side —
@@ -13048,12 +13060,22 @@
     useEffect(()=>{ if (mapModal) { const t = mapModal.vendorProduct?.title || ''; setCcSearch(t); setCcProducts([]); searchCcProducts(t); } }, [mapModal]);
     useEffect(()=>{ if (smartMap?.step==='search_cc') { const t = smartMap.req?.product_title || ''; setCcSearch(t); setCcProducts([]); searchCcProducts(t); } }, [smartMap?.step]);
 
-    const saveMapping = async (ccProduct, ccVariant) => {
+    const saveMapping = async (ccProduct, ccVariant, force) => {
       if (!mapModal) return;
       setMapSaving(true);
       const vendorName = mapModal.vendorName || selected;
-      await fetch('/admin/vendor-sync/map', { method:'POST', headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
-        body: JSON.stringify({ vendor_name: vendorName, vendor_product_id: String(mapModal.vendorProduct.id), vendor_variant_id: String(mapModal.vendorVariant.id), croscrow_product_id: String(ccProduct.id), croscrow_variant_id: String(ccVariant.id), sync_inventory: true }) });
+      const r = await fetch('/admin/vendor-sync/map', { method:'POST', headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
+        body: JSON.stringify({ vendor_name: vendorName, vendor_product_id: String(mapModal.vendorProduct.id), vendor_variant_id: String(mapModal.vendorVariant.id), croscrow_product_id: String(ccProduct.id), croscrow_variant_id: String(ccVariant.id), sync_inventory: true, force }) });
+      const d = await r.json().catch(()=>({}));
+      if (r.status === 409 && d.warning === 'already_mapped') {
+        setMapSaving(false);
+        const ex = d.existing || {};
+        const label = `${ex.vendor_name||'another vendor'}${ex.vendor_product_title?` ("${ex.vendor_product_title}"${ex.vendor_variant_title?` — ${ex.vendor_variant_title}`:''})`:''}`;
+        if (window.confirm(`⚠️ This CROSCROW variant is already mapped to ${label}.\n\nMap it to ${vendorName} as well anyway? This leaves it linked to two vendor products — only do this if that's actually intended.`)) {
+          return saveMapping(ccProduct, ccVariant, true);
+        }
+        return;
+      }
       // If came from an approval request, mark it as approved
       if (mapModal.uploadRequestId) {
         await fetch(`/admin/vendor-sync/upload-requests/${mapModal.uploadRequestId}`, { method:'PUT', headers:{'Content-Type':'application/json',Authorization:'Bearer '+token}, body: JSON.stringify({ status:'approved', action:'mapped' }) });
@@ -13288,18 +13310,23 @@
             return (
             <div>
               <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:16,flexWrap:'wrap',gap:8}}>
-                <div style={{fontSize:16,fontWeight:700,color:'var(--text)'}}>⚠️ Unmapped CROSCROW Products — all vendors{!allUnmappedLoading?` (${filtered.length})`:''}</div>
+                <div>
+                  <div style={{fontSize:16,fontWeight:700,color:'var(--text)'}}>⚠️ Unmapped CROSCROW Products — all vendors{!allUnmappedLoading?` (${filtered.length})`:''}</div>
+                  {allUnmappedUpdatedAt && <div style={{fontSize:10.5,color:'var(--text-muted)',marginTop:2}}>As of last scan: {fmtDate(allUnmappedUpdatedAt)} — updates automatically as products get mapped/deleted, rescan for brand-new products.</div>}
+                </div>
                 <div style={{display:'flex',gap:8,alignItems:'center'}}>
                   <select value={allUnmappedFilter} onChange={e=>setAllUnmappedFilter(e.target.value)}
                     style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 10px',color:'var(--text)',fontSize:12}}>
                     <option value="">All brands</option>
                     {allUnmappedVendors.map(v=><option key={v} value={v}>{v}</option>)}
                   </select>
-                  <button className="btn btn-sm btn-ghost" onClick={loadAllUnmapped} disabled={allUnmappedLoading}>{allUnmappedLoading?'Scanning…':'↻ Refresh'}</button>
+                  <button className="btn btn-sm btn-ghost" onClick={rescanAllUnmapped} disabled={allUnmappedRescanning || allUnmappedLoading} title="Full re-scan of every vendor's store — slow, only needed for brand-new products since the last scan">
+                    {allUnmappedRescanning?'Rescanning…':'↻ Rescan'}
+                  </button>
                 </div>
               </div>
               {allUnmappedLoading ? (
-                <div style={{color:'var(--text-muted)',fontSize:12,padding:30,textAlign:'center'}}>Scanning every connected vendor's products on CROSCROW — this can take a minute…</div>
+                <div style={{color:'var(--text-muted)',fontSize:12,padding:30,textAlign:'center'}}>Loading…</div>
               ) : filtered.length===0 ? (
                 <div style={{background:'var(--bg-card)',borderRadius:10,padding:40,textAlign:'center',color:'var(--text-muted)',fontSize:12}}>
                   {allUnmappedFilter ? `No unmapped active products for ${allUnmappedFilter}.` : 'Nothing unmapped — every active product across every connected vendor has its variants mapped. 🎉'}
@@ -13798,7 +13825,7 @@
             const matches = autoMatch(vp.variants||[], smartMap.ccProduct.variants||[]);
             setSmartMap(s=>({...s, step:'review', vendorVariants: vp.variants||[], matches, req:{...s.req, product_id: vp.id} }));
           };
-          const confirmSave = async () => {
+          const confirmSave = async (force) => {
             setSmartMap(s=>({...s, saving:true, saveMsg:''}));
             const mappings = smartMap.matches.map(m => ({
               vendor_variant_id: String(m.vendorVariant.id),
@@ -13812,8 +13839,16 @@
             }));
             try {
               const r = await fetch('/admin/vendor-sync/smart-map', { method:'POST', headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
-                body: JSON.stringify({ vendor_name: smartMap.req.vendor_name, vendor_product_id: String(smartMap.req.product_id), croscrow_product_id: String(smartMap.ccProduct.id), mappings, ...(smartMap.req._id ? { upload_request_id: String(smartMap.req._id) } : {}) }) });
+                body: JSON.stringify({ vendor_name: smartMap.req.vendor_name, vendor_product_id: String(smartMap.req.product_id), croscrow_product_id: String(smartMap.ccProduct.id), mappings, force, ...(smartMap.req._id ? { upload_request_id: String(smartMap.req._id) } : {}) }) });
               const d = await r.json();
+              if (r.status === 409 && d.warning === 'already_mapped') {
+                setSmartMap(s=>({...s, saving:false}));
+                const names = (d.existing||[]).map(e=>`${e.vendor_name||'another vendor'}${e.vendor_product_title?` ("${e.vendor_product_title}"${e.vendor_variant_title?` — ${e.vendor_variant_title}`:''})`:''}`).join(', ');
+                if (window.confirm(`⚠️ Some of these CROSCROW variants are already mapped elsewhere: ${names}.\n\nMap them to ${smartMap.req.vendor_name} as well anyway? This leaves them linked to two vendor products — only do this if that's actually intended.`)) {
+                  return confirmSave(true);
+                }
+                return;
+              }
               if (!r.ok) throw new Error(d.error);
               setSmartMap(s=>({...s, saving:false, saveMsg:`✅ ${d.mapped} mapped${d.skipped?`, ${d.skipped} skipped`:''}${d.errors?.length?`, ${d.errors.length} errors`:''}`}));
               loadApprovals(); loadVendorProducts(smartMap.req.vendor_name);
@@ -13945,7 +13980,7 @@
                   {smartMap.saveMsg && <div style={{marginBottom:10,fontSize:12,color:smartMap.saveMsg.startsWith('✅')?'var(--green)':'var(--red)'}}>{smartMap.saveMsg}</div>}
                   <div style={{display:'flex',gap:10,justifyContent:'flex-end'}}>
                     <button className="btn btn-ghost" onClick={()=>setSmartMap(null)} disabled={smartMap.saving}>Cancel</button>
-                    <button className="btn btn-primary" onClick={confirmSave} disabled={smartMap.saving}>
+                    <button className="btn btn-primary" onClick={()=>confirmSave()} disabled={smartMap.saving}>
                       {smartMap.saving?'Saving…':`✓ Confirm & Save ${smartMap.matches.filter(m=>m.action!=='skip').length} Mappings`}
                     </button>
                   </div>

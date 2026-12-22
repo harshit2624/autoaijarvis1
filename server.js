@@ -19571,45 +19571,105 @@ async function shopifyRESTRawRetry(path, attempt = 1) {
   const data = await res.json();
   return { data, link: res.headers.get("link") || "" };
 }
+// The actual cross-vendor scan — slow (one paginated REST call per
+// connected vendor), so this only ever runs on an explicit rebuild, never
+// on a normal page load. Result is persisted to vendor_sync_unmapped_cache
+// (a single doc, _id:'all') and served from there otherwise.
+async function scanAllUnmappedCrossVendor() {
+  const conns = await mdb.collection('vendor_shopify_connections')
+    .find({ vendor_name: { $ne: null } }, { projection: { vendor_name: 1, _id: 0 } }).toArray();
+  const vendorNames = [...new Set(conns.map(c => c.vendor_name))].sort((a, b) => a.localeCompare(b));
+
+  const out = [];
+  for (const vendor of vendorNames) {
+    let products = [];
+    let path = `/products.json?limit=250&status=active&vendor=${encodeURIComponent(vendor)}&fields=id,title,status,published_at,images,variants,options`;
+    try {
+      while (path) {
+        const { data, link } = await shopifyRESTRawRetry(path);
+        products.push(...(data.products || []));
+        const m = link.match(/<[^>]*\/admin\/api\/[^>]*(\/products\.json\?[^>]+)>;\s*rel="next"/);
+        path = m ? m[1] : null;
+        if (path) await new Promise(r => setTimeout(r, 400));
+      }
+    } catch (e) { console.error(`all-unmapped-croscrow-products: ${vendor} fetch failed:`, e.message); continue; }
+
+    const mappings = await VPM.allForVendor(vendor);
+    const mappedCcVariants = new Set(mappings.map(m => String(m.croscrow_variant_id)));
+    for (const p of products) {
+      const variants = (p.variants || []).map(v => ({
+        id: v.id, title: v.title, mapped: mappedCcVariants.has(String(v.id)),
+        price: v.price, compare_at_price: v.compare_at_price,
+        selected_options: (p.options || []).map((opt, i) => ({ name: opt.name, value: v[`option${i + 1}`] })),
+      }));
+      if (variants.every(v => v.mapped)) continue;
+      out.push({
+        id: p.id, title: p.title, status: p.status, published: !!p.published_at,
+        image: p.images?.[0]?.src || null, vendor_name: vendor, variants,
+      });
+    }
+    await new Promise(r => setTimeout(r, 300));
+  }
+  return { vendors: vendorNames, products: out };
+}
+
+async function rebuildAllUnmappedCache() {
+  const result = await scanAllUnmappedCrossVendor();
+  await mdb.collection('vendor_sync_unmapped_cache').updateOne(
+    { _id: 'all' },
+    { $set: { vendors: result.vendors, products: result.products, updated_at: new Date().toISOString() } },
+    { upsert: true }
+  );
+  return result;
+}
+
+// Fast path for normal page loads — reads the persisted snapshot instead of
+// re-scanning every vendor's store live. Mapping and deleting a CC product
+// patch this snapshot in place (see markCcVariantMappedInCache /
+// removeCcProductFromCache below), so it stays accurate between rebuilds
+// without needing a full re-scan on every open.
 app.get("/admin/vendor-sync/all-unmapped-croscrow-products", adminAuth, async (req, res) => {
   try {
-    const conns = await mdb.collection('vendor_shopify_connections')
-      .find({ vendor_name: { $ne: null } }, { projection: { vendor_name: 1, _id: 0 } }).toArray();
-    const vendorNames = [...new Set(conns.map(c => c.vendor_name))].sort((a, b) => a.localeCompare(b));
-
-    const out = [];
-    for (const vendor of vendorNames) {
-      let products = [];
-      let path = `/products.json?limit=250&status=active&vendor=${encodeURIComponent(vendor)}&fields=id,title,status,published_at,images,variants,options`;
-      try {
-        while (path) {
-          const { data, link } = await shopifyRESTRawRetry(path);
-          products.push(...(data.products || []));
-          const m = link.match(/<[^>]*\/admin\/api\/[^>]*(\/products\.json\?[^>]+)>;\s*rel="next"/);
-          path = m ? m[1] : null;
-          if (path) await new Promise(r => setTimeout(r, 400));
-        }
-      } catch (e) { console.error(`all-unmapped-croscrow-products: ${vendor} fetch failed:`, e.message); continue; }
-
-      const mappings = await VPM.allForVendor(vendor);
-      const mappedCcVariants = new Set(mappings.map(m => String(m.croscrow_variant_id)));
-      for (const p of products) {
-        const variants = (p.variants || []).map(v => ({
-          id: v.id, title: v.title, mapped: mappedCcVariants.has(String(v.id)),
-          price: v.price, compare_at_price: v.compare_at_price,
-          selected_options: (p.options || []).map((opt, i) => ({ name: opt.name, value: v[`option${i + 1}`] })),
-        }));
-        if (variants.every(v => v.mapped)) continue;
-        out.push({
-          id: p.id, title: p.title, status: p.status, published: !!p.published_at,
-          image: p.images?.[0]?.src || null, vendor_name: vendor, variants,
-        });
-      }
-      await new Promise(r => setTimeout(r, 300));
-    }
-    res.json({ vendors: vendorNames, products: out });
+    const cached = await mdb.collection('vendor_sync_unmapped_cache').findOne({ _id: 'all' });
+    if (cached) return res.json({ vendors: cached.vendors || [], products: cached.products || [], updated_at: cached.updated_at, cached: true });
+    const fresh = await rebuildAllUnmappedCache();
+    res.json({ ...fresh, cached: false });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
+
+// Explicit "Refresh" — does the real, slow scan and overwrites the cache.
+app.post("/admin/vendor-sync/all-unmapped-croscrow-products/rebuild", adminAuth, async (req, res) => {
+  try {
+    const fresh = await rebuildAllUnmappedCache();
+    res.json({ ...fresh, cached: false });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Patches the cached snapshot in place instead of a full re-scan — called
+// right after a mapping succeeds (/map, /smart-map) so the "All Unmapped"
+// list doesn't go stale between manual rebuilds.
+async function markCcVariantMappedInCache(croscrow_product_id, croscrow_variant_id, vendor_name) {
+  try {
+    const doc = await mdb.collection('vendor_sync_unmapped_cache').findOne({ _id: 'all' });
+    if (!doc || !Array.isArray(doc.products)) return;
+    const pid = Number(croscrow_product_id), vid = Number(croscrow_variant_id);
+    const products = doc.products
+      .map(p => (p.id === pid && p.vendor_name === vendor_name)
+        ? { ...p, variants: (p.variants || []).map(v => v.id === vid ? { ...v, mapped: true } : v) }
+        : p)
+      .filter(p => (p.variants || []).some(v => !v.mapped));
+    await mdb.collection('vendor_sync_unmapped_cache').updateOne({ _id: 'all' }, { $set: { products } });
+  } catch (e) { console.error('markCcVariantMappedInCache error:', e.message); }
+}
+
+// Called right after a CC product is deleted so it drops out of the
+// cached "All Unmapped" snapshot immediately, not just on the next rebuild.
+async function removeCcProductFromCache(croscrow_product_id) {
+  try {
+    const pid = Number(croscrow_product_id);
+    await mdb.collection('vendor_sync_unmapped_cache').updateOne({ _id: 'all' }, { $pull: { products: { id: pid } } });
+  } catch (e) { console.error('removeCcProductFromCache error:', e.message); }
+}
 
 // DELETE /admin/vendor-sync/croscrow-product/:id — removes the product from
 // CROSCROW's own Shopify store entirely, plus any mappings pointing at it.
@@ -19626,6 +19686,7 @@ app.delete("/admin/vendor-sync/croscrow-product/:id", adminAuth, async (req, res
     }
     const r = await mdb.collection('vendor_product_mappings').deleteMany({ croscrow_product_id: String(req.params.id) });
     auditLog('admin', 'croscrow_product_deleted', req.params.id, { mappings_removed: r.deletedCount });
+    removeCcProductFromCache(req.params.id).catch(() => {});
     res.json({ success: true, mappings_removed: r.deletedCount });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -19762,9 +19823,21 @@ app.post("/admin/vendor-sync/import", adminAuth, async (req, res) => {
 
 // ── Admin: map vendor variant to existing CROSCROW variant ────────────────
 app.post("/admin/vendor-sync/map", adminAuth, async (req, res) => {
-  const { vendor_name, vendor_product_id, vendor_variant_id, croscrow_product_id, croscrow_variant_id, sync_inventory = true } = req.body || {};
+  const { vendor_name, vendor_product_id, vendor_variant_id, croscrow_product_id, croscrow_variant_id, sync_inventory = true, force } = req.body || {};
   if (!vendor_name || !vendor_variant_id || !croscrow_product_id || !croscrow_variant_id)
     return res.status(400).json({ error: "vendor_name, vendor_variant_id, croscrow_product_id, croscrow_variant_id required." });
+
+  // A CC variant already tied to a different vendor product is almost
+  // always a mistake (duplicate product on CROSCROW, or the wrong variant
+  // picked) — warn once instead of silently letting one CC variant end up
+  // mapped to two different vendor products.
+  if (!force) {
+    const conflict = await mdb.collection('vendor_product_mappings').findOne({
+      croscrow_variant_id: String(croscrow_variant_id),
+      $or: [{ vendor_name: { $ne: vendor_name } }, { vendor_product_id: { $ne: String(vendor_product_id || '') } }],
+    }, { projection: { vendor_name: 1, vendor_product_title: 1, vendor_variant_title: 1, _id: 0 } });
+    if (conflict) return res.status(409).json({ warning: 'already_mapped', existing: conflict });
+  }
 
   await VPM.upsert(vendor_name, String(vendor_variant_id), {
     vendor_product_id: String(vendor_product_id || ''),
@@ -19773,6 +19846,7 @@ app.post("/admin/vendor-sync/map", adminAuth, async (req, res) => {
     sync_inventory: sync_inventory ? 1 : 0,
     last_synced_at: Date.now(),
   });
+  markCcVariantMappedInCache(croscrow_product_id, croscrow_variant_id, vendor_name).catch(() => {});
   auditLog("admin", "vendor_variant_mapped", vendor_variant_id, { vendor_name, croscrow_product_id, croscrow_variant_id });
   res.json({ success: true });
 });
@@ -20057,12 +20131,26 @@ app.post("/admin/vendor-sync/sync-inventory", adminAuth, async (req, res) => {
 // ── Admin: search CROSCROW products (for mapping UI) ─────────────────────
 // ── Admin: smart batch map vendor variants → CC variants (with optional create) ─
 app.post("/admin/vendor-sync/smart-map", adminAuth, async (req, res) => {
-  const { vendor_name, vendor_product_id, croscrow_product_id, mappings, upload_request_id } = req.body || {};
+  const { vendor_name, vendor_product_id, croscrow_product_id, mappings, upload_request_id, force } = req.body || {};
   if (!vendor_name || !vendor_product_id || !croscrow_product_id || !Array.isArray(mappings)) {
     return res.status(400).json({ error: 'Missing required fields' });
   }
   const { ObjectId } = require('mongodb');
   const results = [];
+
+  // Same duplicate-mapping guard as the plain /map endpoint, batched — any
+  // target CC variant already linked to a different vendor product gets
+  // flagged before anything is written, not after.
+  if (!force) {
+    const targetVids = [...new Set(mappings.filter(m => m.action === 'map' && m.croscrow_variant_id).map(m => String(m.croscrow_variant_id)))];
+    if (targetVids.length) {
+      const conflicts = await mdb.collection('vendor_product_mappings').find({
+        croscrow_variant_id: { $in: targetVids },
+        $or: [{ vendor_name: { $ne: vendor_name } }, { vendor_product_id: { $ne: String(vendor_product_id) } }],
+      }, { projection: { vendor_name: 1, vendor_product_title: 1, vendor_variant_title: 1, croscrow_variant_id: 1, _id: 0 } }).toArray();
+      if (conflicts.length) return res.status(409).json({ warning: 'already_mapped', existing: conflicts });
+    }
+  }
 
   // Fetch vendor product once to get inventory_item_ids, images etc.
   let conn = await VSC.get(vendor_name);
@@ -20112,6 +20200,7 @@ app.post("/admin/vendor-sync/smart-map", adminAuth, async (req, res) => {
         sync_inventory: 1,
         last_synced_at: Date.now(),
       });
+      markCcVariantMappedInCache(croscrow_product_id, ccVariantId, vendor_name).catch(() => {});
       results.push({ vendor_variant_id: m.vendor_variant_id, cc_variant_id: ccVariantId, action: m.action });
     } catch(e) { results.push({ vendor_variant_id: m.vendor_variant_id, action: 'error', error: e.message }); }
   }
