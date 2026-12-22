@@ -6293,6 +6293,28 @@
       return [...s].sort();
     },[periodOrders]);
 
+    // Order counts for the payment-type pills — every OTHER active filter
+    // (search/vendor/campaign/tags) applied, but not the payment filter
+    // itself, so each pill shows how many orders you'd see if you clicked
+    // it, not just how many are currently showing.
+    const paymentCounts = useMemo(() => {
+      let l = [...periodOrders];
+      if (search.trim()) { const q = search.toLowerCase(); l = l.filter(o => (o.id||'').toLowerCase().includes(q)||String(o.shopifyId||'').includes(q)||(o.customer||'').toLowerCase().includes(q)||(o.vendors||[]).some(v=>v.toLowerCase().includes(q))||(o.lineItems||[]).some(li=>(li.title||'').toLowerCase().includes(q))); }
+      if (filterVendor !== 'all') l = l.filter(o => (o.vendors||[]).includes(filterVendor));
+      if (filterCampaign === '__none__') l = l.filter(o => !o.adCampaign);
+      else if (filterCampaign !== 'all') l = l.filter(o => o.adCampaign === filterCampaign);
+      if (filterTags.size > 0) {
+        const orderTags = o => new Set((o.tags||'').split(',').map(t=>t.trim()).filter(Boolean));
+        l = l.filter(o => { const ot = orderTags(o); return [...filterTags].every(t => ot.has(t)); });
+      }
+      return {
+        all: l.length,
+        prepaid: l.filter(o => o.paymentType === 'prepaid').length,
+        cod: l.filter(o => o.paymentType !== 'prepaid' && !(o.advancePaid > 0)).length,
+        partial: l.filter(o => o.advancePaid > 0).length,
+      };
+    }, [periodOrders, search, filterVendor, filterCampaign, filterTags]);
+
     // Every filter EXCEPT the stage pill — this is the "universe" the new
     // header summary box is computed from, so it always shows the full
     // stage breakdown of whatever period/vendor/payment/tags/campaign is
@@ -6788,7 +6810,7 @@
                 color: filterPayment===p ? (p==='all'?'#fff':'#000') : 'var(--text-muted)',
                 transition:'all 0.15s',
               }}>
-                {p==='all'?'All Payments':p==='prepaid'?'Prepaid':p==='cod'?'COD':'Partial'}
+                {p==='all'?'All Payments':p==='prepaid'?'Prepaid':p==='cod'?'COD':'Partial'} <span style={{opacity:0.7}}>{paymentCounts[p]}</span>
               </button>
             ))}
             {(filterVendor!=='all'||filterPayment!=='all'||filterCampaign!=='all'||filterTags.size>0) && (
