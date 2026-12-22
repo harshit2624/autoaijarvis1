@@ -2184,7 +2184,14 @@
      DASHBOARD VIEW
   ══════════════════════════════════ */
   function Dashboard({ stats, orders, loading, onOpenOrder, period, onPeriodChange, vendorName }) {
-    const recent = orders.slice(0,8);
+    // Pending = not yet dispatched (stage new/confirmed/partial — same
+    // pre-dispatch set used everywhere else in this app, e.g. DISPATCHED_STAGES
+    // server-side). A vendor opening their home page wants to see what still
+    // needs THEM to act, not just whatever's most recent regardless of
+    // status — the most recent 8 of ANY status often showed nothing but
+    // already-shipped orders with nothing left to do.
+    const pendingOrders = orders.filter(o => ['new','confirmed','partial'].includes(o.stage));
+    const recent = pendingOrders.slice(0,8);
     const periodSub = period ? period.label : 'All Time';
     const hour = new Date().getHours();
     const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
@@ -2211,8 +2218,8 @@
 
         <div className="card">
           <div className="card-header">
-            <span className="card-title">Recent Orders</span>
-            <span className="card-sub">{orders.length} total</span>
+            <span className="card-title">Recent Pending Orders</span>
+            <span className="card-sub">{pendingOrders.length} awaiting dispatch</span>
           </div>
           <div className="tbl-wrap">
             <table>
@@ -2222,7 +2229,7 @@
               <tbody>
                 {loading ? Array.from({length:6}).map((_,i)=><SkelRow key={i} cols={10}/>) :
                  recent.length===0 ? (
-                  <tr><td colSpan={11}><div className="empty"><div className="empty-icon">📦</div><div className="empty-title">No orders yet</div></div></td></tr>
+                  <tr><td colSpan={11}><div className="empty"><div className="empty-icon">✅</div><div className="empty-title">Nothing pending — all caught up!</div></div></td></tr>
                  ) :
                  recent.map(o=>(
                   <tr key={o.id} onClick={()=>onOpenOrder(o)}>
