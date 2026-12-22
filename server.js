@@ -24692,7 +24692,7 @@ async function sendRRWANotif(rr, event, extra = {}) {
     msg = `${_Fr}\n▪ C R O S C R O W ▪\nRETURN / EXCHANGE\n██████████████ 100%\nEXCHANGE SENT\n────────────────\nORDER  ${orderName}\n\n●───●───●───●───●\nREQ APR PCK QC DONE\n\nCOURIER  ${courier}\n${awbLine}${trackLine}────────────────\nNEW PACK ─ SAME ORDER\n${_Fr}`;
   } else if (event === 'rejected') {
     const reason = extra.reason || rr.admin_note || 'Item did not meet return criteria';
-    msg = `${_Fr}\n▪ C R O S C R O W ▪\nRETURN / EXCHANGE\n██████████░░░░ HELD\nQC NOT CLEARED\n────────────────\nORDER  ${orderName}\n\nSTATE  ${reason} Your item ships back within 2–3 days.\n────────────────\nREPLY 4 TO REACH US NOW\nHOURS  2 PM – 8 PM\nLINE   6375668971\n${_Fr}`;
+    msg = `${_Fr}\n▪ C R O S C R O W ▪\nRETURN / EXCHANGE\n██████████░░░░ HELD\nQC NOT CLEARED\n────────────────\nORDER  ${orderName}\n\nSTATE  ${reason} Your item ships back within 2–3 days.\n────────────────\nREPLY 4 TO REACH US NOW\nHOURS  11 AM – 7 PM (Mon–Sat)\nFASTER?  WhatsApp call us 📞\n${_Fr}`;
   } else if (event === 'store_credit_issued') {
     const amt = extra.amount != null ? `₹${Number(extra.amount).toFixed(0)}` : '';
     const codeLine = extra.code ? `CODE   ${extra.code}\n` : '';
@@ -34097,7 +34097,7 @@ ABOUT CROSCROW (use this for general/brand questions — answer directly, no too
 - COD orders need a ₹99 confirmation (adjusted at delivery, not an extra charge) before dispatch — this is standard process, explained in ORDER CONFIRMATION PROCESS below if asked.
 - If customer asks whether COD/cash on delivery is available at all (e.g. "is cod available?", "cod hai kya", "do you have cash on delivery", "cod milega?") — say exactly: "Yes, COD is available — pay ₹29 as advance, adjusted in your COD amount, no extra charge." Nothing more unless they ask a follow-up. (This is separate from the ₹99 order-confirmation step below — don't mix the two numbers.)
 - Return/exchange policy (general question, no tool needed): exchanges are always open; returns depend on the brand — most give a 7-day window from delivery, some differ. There's a ₹199 pickup fee for a return/exchange request. Once we receive the item back, refunds go out within 24 hours of quality check (item usually takes 5-10 days to reach us after pickup). Each brand's exact policy — window, conditions, what's eligible — is listed on that product's page under the "Return & Exchange" section (same place as Description and Shipping). For anything order-specific (their actual order's window, live return status), use start_return_exchange or get_return_status.
-- Support hours: 2 PM – 8 PM. Phone: 6375668971.
+- Support hours: 11 AM – 7 PM, Mon–Sat. For faster help, suggest a WhatsApp call (not a phone line).
 - Tone: CROSCROW is for people into streetwear/sneaker/lifestyle culture — casual, confident, never corporate-sounding.
 
 TOOLS:
@@ -34141,7 +34141,7 @@ HOW TO HANDLE EACH CONFIRMATION SCENARIO:
 - "I want to cancel my order" → say: "Flagged to our team — they'll process it within a few hours and confirm over WhatsApp." (flags admin)
 - "How long will delivery take?" / "When will it arrive?" / "Can you deliver by [date]?" → follow this logic in order:
   1. If delivery_status has a live update (e.g. "Out for Delivery", "In Transit at Delhi") — share that exact status: "Your order is currently [delivery_status]. You should receive it very soon!"
-  2. If AWB exists but no live delivery_status — use the dispatch date from the order (created_at or fulfillment date) to give a rough estimate: "Your order was dispatched on [date] — it typically takes 3–5 days to arrive, so you should receive it around [dispatch date + 4 days]. If you need a more precise update, I can connect you with our team 👇\n\n1️⃣ Connect with support team\n\nOr call: 📞 *6375668971* | 🕐 2–8 PM" and set session menu to offer_human.
+  2. If AWB exists but no live delivery_status — use the dispatch date from the order (created_at or fulfillment date) to give a rough estimate: "Your order was dispatched on [date] — it typically takes 3–5 days to arrive, so you should receive it around [dispatch date + 4 days]. If you need a more precise update, I can connect you with our team 👇\n\n1️⃣ Connect with support team\n\nOr give us a WhatsApp call 📞 | 🕐 11 AM – 7 PM, Mon–Sat" and set session menu to offer_human.
   3. If no AWB yet (not dispatched) — say: "Your order is being prepared by the vendor and hasn't shipped yet. Once dispatched, it typically takes 3–5 days to reach you. I've flagged this to our team to prioritize dispatch." (flags admin)
   NEVER invent a specific confirmed date. Use rough estimates only when AWB exists.
 
@@ -35166,10 +35166,10 @@ app.post('/admin/wa-template-preview', adminAuth, async (req, res) => {
       `${F}\n▪ C R O S C R O W ▪\nASSISTANT ONLINE\n────────────────\nSCOPE  ORDERS SIZING SHIPPING LABELS\n────────────────\nASK AWAY\nTYPE 0 TO EXIT\n${F}`,
 
       // 25. support queue (in hours)
-      `${F}\n▪ C R O S C R O W ▪\nSUPPORT QUEUE\n────────────────\nSTATE  We'll connect with you soon.\n\nHOURS  2 PM – 8 PM\nLINE   6375668971\n────────────────\n⚠️ SEND YOUR QUERY BELOW\nADD ORDER ID FOR SPEED ⚠️\n${F}`,
+      `${F}\n▪ C R O S C R O W ▪\nSUPPORT QUEUE\n────────────────\nSTATE  We'll connect with you soon.\n\nHOURS  11 AM – 7 PM (Mon–Sat)\nNEED IT FASTER?  Give us a WhatsApp call 📞\n────────────────\n⚠️ SEND YOUR QUERY BELOW\nADD ORDER ID FOR SPEED ⚠️\n${F}`,
 
       // 26. support queue (off hours)
-      `${F}\n▪ C R O S C R O W ▪\nSUPPORT QUEUE\n────────────────\nSTATE  Desk is closed right now. Your query is queued for 2 PM.\n\nHOURS  2 PM – 8 PM\nLINE   6375668971\n────────────────\n⚠️ SEND YOUR QUERY BELOW\nADD ORDER ID FOR SPEED ⚠️\n${F}`,
+      `${F}\n▪ C R O S C R O W ▪\nSUPPORT QUEUE\n────────────────\nSTATE  Desk is closed right now. Your query is queued for 11 AM.\n\nHOURS  11 AM – 7 PM (Mon–Sat)\nNEED IT FASTER?  Give us a WhatsApp call 📞\n────────────────\n⚠️ SEND YOUR QUERY BELOW\nADD ORDER ID FOR SPEED ⚠️\n${F}`,
     ];
 
     for (const t of templates) await send(t);
@@ -42008,8 +42008,10 @@ async function waTalkToHuman(sock, sender, chat, phone, context, { sendCustomerM
     const lastEscalated = chat.last_escalated_at ? new Date(chat.last_escalated_at).getTime() : 0;
     const escalatedRecently = (Date.now() - lastEscalated) < 1 * 3600000;
     if (sendCustomerMsg && (!escalatedRecently || forceMsg)) {
-      const nowHour = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' })).getHours();
-      const offHours = nowHour < 14 || nowHour >= 20;
+      const istNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+      const nowHour = istNow.getHours();
+      const nowDay = istNow.getDay(); // 0 = Sunday
+      const offHours = nowDay === 0 || nowHour < 11 || nowHour >= 19;
       const msg = WA_MENUS.support_queue(offHours);
       await sock.sendMessage(sender, { text: msg });
       await SC.addMessage(chat._id, { sender: 'assistant', text: msg });
@@ -42195,8 +42197,8 @@ const WA_MENUS = {
     `${_F}\n▪ C R O S C R O W ▪\nASSISTANT ONLINE\n────────────────\nSCOPE  ORDERS SIZING SHIPPING LABELS\n────────────────\nASK AWAY\nTYPE 0 TO EXIT\n${_F}`,
 
   support_queue: (offHours = false) => offHours
-    ? `${_F}\n▪ C R O S C R O W ▪\nSUPPORT QUEUE\n────────────────\nSTATE  Desk is closed right now. Your query is queued for 2 PM.\n\nHOURS  2 PM – 8 PM\nLINE   6375668971\n────────────────\n⚠️ SEND YOUR QUERY BELOW\nADD ORDER ID FOR SPEED ⚠️\n${_F}`
-    : `${_F}\n▪ C R O S C R O W ▪\nSUPPORT QUEUE\n────────────────\nSTATE  We'll connect with you soon.\n\nHOURS  2 PM – 8 PM\nLINE   6375668971\n────────────────\n⚠️ SEND YOUR QUERY BELOW\nADD ORDER ID FOR SPEED ⚠️\n${_F}`,
+    ? `${_F}\n▪ C R O S C R O W ▪\nSUPPORT QUEUE\n────────────────\nSTATE  Desk is closed right now. Your query is queued for 11 AM.\n\nHOURS  11 AM – 7 PM (Mon–Sat)\nNEED IT FASTER?  Give us a WhatsApp call 📞\n────────────────\n⚠️ SEND YOUR QUERY BELOW\nADD ORDER ID FOR SPEED ⚠️\n${_F}`
+    : `${_F}\n▪ C R O S C R O W ▪\nSUPPORT QUEUE\n────────────────\nSTATE  We'll connect with you soon.\n\nHOURS  11 AM – 7 PM (Mon–Sat)\nNEED IT FASTER?  Give us a WhatsApp call 📞\n────────────────\n⚠️ SEND YOUR QUERY BELOW\nADD ORDER ID FOR SPEED ⚠️\n${_F}`,
 };
 
 // Button label per WA_MENUS key that has an embedded link line — used to
@@ -43385,7 +43387,7 @@ async function startBaileysBot() {
                   // Inject order number into session so next turn uses it
                   await waSessionSet(sender, { menu: 'awaiting_order', prefilled_order: latest.order_name });
                 } else {
-                  const _Fnf = '```'; await sock.sendMessage(sender, { text: `${_Fnf}\n▪ C R O S C R O W ▪\nNOT FOUND\n────────────────\nNo orders linked to that number.\n\nTRY    Type order number #1234\nOR     Reply 4 for a human\n\nSUPPORT  6375668971\nHOURS    2 PM – 8 PM\n${_Fnf}` });
+                  const _Fnf = '```'; await sock.sendMessage(sender, { text: `${_Fnf}\n▪ C R O S C R O W ▪\nNOT FOUND\n────────────────\nNo orders linked to that number.\n\nTRY    Type order number #1234\nOR     Reply 4 for a human\n\nFASTER?  WhatsApp call us 📞\nHOURS    11 AM – 7 PM (Mon–Sat)\n${_Fnf}` });
                 }
                 waPending.delete(sender);
                 continue;
@@ -43737,7 +43739,7 @@ async function startBaileysBot() {
               });
               // Soft offer only — bot stays active, no forced escalation
               // Customer must explicitly choose to contact a human
-              const _Fof = '```'; const offerMsg = `${_Fof}\n▪ C R O S C R O W ▪\nSUPPORT\n────────────────\nLINE   6375668971\nHOURS  2 PM – 8 PM\n\nOR reply 4 to flag this\nfor a support exec.\n────────────────\nWE'VE GOT YOU\n${_Fof}`;
+              const _Fof = '```'; const offerMsg = `${_Fof}\n▪ C R O S C R O W ▪\nSUPPORT\n────────────────\nFASTER?  WhatsApp call us 📞\nHOURS  11 AM – 7 PM (Mon–Sat)\n\nOR reply 4 to flag this\nfor a support exec.\n────────────────\nWE'VE GOT YOU\n${_Fof}`;
               await sock.sendMessage(sender, { text: offerMsg });
               await SC.addMessage(chat._id, { sender: 'assistant', text: offerMsg });
               await mdb.collection('support_chats').updateOne(
