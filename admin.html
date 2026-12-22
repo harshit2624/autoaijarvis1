@@ -12909,6 +12909,22 @@
       } catch(e) { alert('❌ ' + e.message); }
       setCcDeleting(null);
     };
+    // Cross-vendor "All Unmapped" view — independent of which vendor is
+    // selected on the left, so it's reachable with nothing selected.
+    const [allUnmappedView,     setAllUnmappedView]     = useState(false);
+    const [allUnmappedLoading,  setAllUnmappedLoading]  = useState(false);
+    const [allUnmappedProducts, setAllUnmappedProducts] = useState([]);
+    const [allUnmappedVendors,  setAllUnmappedVendors]  = useState([]);
+    const [allUnmappedFilter,   setAllUnmappedFilter]   = useState('');
+    const [allUnmappedLoaded,   setAllUnmappedLoaded]   = useState(false);
+    const loadAllUnmapped = () => {
+      setAllUnmappedLoading(true);
+      fetch('/admin/vendor-sync/all-unmapped-croscrow-products', { headers:{ Authorization:'Bearer '+token } })
+        .then(r=>r.json())
+        .then(d=>{ setAllUnmappedProducts(d.products||[]); setAllUnmappedVendors(d.vendors||[]); setAllUnmappedLoaded(true); })
+        .catch(()=>{}).finally(()=>setAllUnmappedLoading(false));
+    };
+    const openAllUnmapped = () => { setAllUnmappedView(true); if (!allUnmappedLoaded) loadAllUnmapped(); };
     // Smart Map, but starting from the CC side instead of the vendor side —
     // the CC product is already known, so this opens the same modal one
     // step later ('search_vendor' instead of 'loading'/'search_cc'), auto-
@@ -13214,6 +13230,10 @@
         {/* Left: connections list */}
         <div style={{width:240,flexShrink:0}}>
           <div style={{fontSize:13,fontWeight:700,color:'var(--text)',marginBottom:12}}>🔄 Connected Stores</div>
+          <button onClick={openAllUnmapped} style={{width:'100%',textAlign:'left',padding:'10px 12px',marginBottom:12,borderRadius:8,cursor:'pointer',fontSize:12,fontWeight:600,
+            background:allUnmappedView?'var(--red-bg)':'var(--bg-card)', border:`1px solid ${allUnmappedView?'var(--red)':'var(--border)'}`, color:allUnmappedView?'var(--red)':'var(--text)'}}>
+            ⚠️ All Unmapped (all vendors)
+          </button>
           {loading ? <div style={{color:'var(--text-muted)',fontSize:12}}>Loading…</div> : connections.length===0 ? (
             <div style={{background:'var(--bg-card)',borderRadius:8,padding:16,fontSize:12,color:'var(--text-muted)',textAlign:'center'}}>
               No vendor stores connected yet.<br/><br/>Vendors connect from their panel → Settings → Connect Shopify.
@@ -13237,7 +13257,7 @@
                 </div>
               ) : (
                 <div style={{background:selected===c.vendor_name?'var(--indigo-dim)':'var(--bg-card)',border:`1px solid ${selected===c.vendor_name?'var(--indigo)':'var(--border)'}`,borderRadius:8,overflow:'hidden'}}>
-                  <button onClick={()=>{ setProductSearch(''); setCollectionFilter(''); loadVendorProducts(c.vendor_name, ''); loadVendorCollections(c.vendor_name); }}
+                  <button onClick={()=>{ setAllUnmappedView(false); setProductSearch(''); setCollectionFilter(''); loadVendorProducts(c.vendor_name, ''); loadVendorCollections(c.vendor_name); }}
                     style={{width:'100%',textAlign:'left',padding:'10px 12px',cursor:'pointer',color:'var(--text)',background:'transparent',border:'none'}}>
                     <div style={{fontWeight:600,fontSize:13}}>{c.vendor_name}</div>
                     <div style={{fontSize:10,color:'var(--text-muted)',marginTop:2}}>{c.shop_domain}</div>
@@ -13260,7 +13280,58 @@
 
         {/* Right: products / mappings */}
         <div style={{flex:1,minWidth:0}}>
-          {!selected ? (
+          {allUnmappedView ? (() => {
+            const filtered = allUnmappedFilter ? allUnmappedProducts.filter(p=>p.vendor_name===allUnmappedFilter) : allUnmappedProducts;
+            return (
+            <div>
+              <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:16,flexWrap:'wrap',gap:8}}>
+                <div style={{fontSize:16,fontWeight:700,color:'var(--text)'}}>⚠️ Unmapped CROSCROW Products — all vendors{!allUnmappedLoading?` (${filtered.length})`:''}</div>
+                <div style={{display:'flex',gap:8,alignItems:'center'}}>
+                  <select value={allUnmappedFilter} onChange={e=>setAllUnmappedFilter(e.target.value)}
+                    style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 10px',color:'var(--text)',fontSize:12}}>
+                    <option value="">All brands</option>
+                    {allUnmappedVendors.map(v=><option key={v} value={v}>{v}</option>)}
+                  </select>
+                  <button className="btn btn-sm btn-ghost" onClick={loadAllUnmapped} disabled={allUnmappedLoading}>{allUnmappedLoading?'Scanning…':'↻ Refresh'}</button>
+                </div>
+              </div>
+              {allUnmappedLoading ? (
+                <div style={{color:'var(--text-muted)',fontSize:12,padding:30,textAlign:'center'}}>Scanning every connected vendor's products on CROSCROW — this can take a minute…</div>
+              ) : filtered.length===0 ? (
+                <div style={{background:'var(--bg-card)',borderRadius:10,padding:40,textAlign:'center',color:'var(--text-muted)',fontSize:12}}>
+                  {allUnmappedFilter ? `No unmapped active products for ${allUnmappedFilter}.` : 'Nothing unmapped — every active product across every connected vendor has its variants mapped. 🎉'}
+                </div>
+              ) : (
+                <div style={{display:'flex',flexDirection:'column',gap:8}}>
+                  {filtered.map(p => {
+                    const mappedCount = p.variants.filter(v=>v.mapped).length;
+                    return (
+                      <div key={p.vendor_name+'-'+p.id} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px',display:'flex',gap:10,alignItems:'flex-start'}}>
+                        {p.image ? <img src={p.image} style={{width:40,height:40,borderRadius:6,objectFit:'cover',flexShrink:0}}/> : <div style={{width:40,height:40,borderRadius:6,background:'var(--bg-card2)',flexShrink:0}}/>}
+                        <div style={{flex:1,minWidth:0}}>
+                          <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap',marginBottom:4}}>
+                            <span style={{fontWeight:600,fontSize:13}}>{p.title}</span>
+                            <span style={{fontSize:9,fontWeight:700,padding:'2px 7px',borderRadius:99,background:'var(--indigo-dim)',color:'var(--indigo)'}}>{p.vendor_name}</span>
+                            <span style={{fontSize:9,fontWeight:700,padding:'2px 7px',borderRadius:99,background:'rgba(239,68,68,0.12)',color:'var(--red)'}}>{mappedCount}/{p.variants.length} mapped</span>
+                          </div>
+                          <div style={{display:'flex',gap:5,flexWrap:'wrap'}}>
+                            {p.variants.map(v => (
+                              <span key={v.id} style={{fontSize:10,padding:'3px 8px',borderRadius:6,border:'1px solid '+(v.mapped?'var(--border)':'rgba(239,68,68,0.4)'),color:v.mapped?'var(--text-muted)':'var(--red)'}}>
+                                {v.title} {v.mapped ? '✓' : ''}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                        <button onClick={()=>{ setAllUnmappedView(false); setSelected(p.vendor_name); setProductSearch(''); setCollectionFilter(''); loadVendorProducts(p.vendor_name, ''); loadVendorCollections(p.vendor_name); setTab('croscrow'); loadCcProducts(); }}
+                          style={{fontSize:11,padding:'6px 10px',borderRadius:6,border:'none',background:'var(--indigo)',color:'#fff',cursor:'pointer',flexShrink:0}}>Open in {p.vendor_name} →</button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            );
+          })() : !selected ? (
             <div style={{background:'var(--bg-card)',borderRadius:10,padding:60,textAlign:'center',color:'var(--text-muted)'}}>
               <div style={{fontSize:32,marginBottom:12}}>🔄</div>
               <div style={{fontSize:14,fontWeight:600,marginBottom:6}}>Vendor Product Sync</div>

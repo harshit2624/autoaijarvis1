@@ -19472,6 +19472,67 @@ app.get("/admin/vendor-sync/:vendor/croscrow-products", adminAuth, async (req, r
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// GET /admin/vendor-sync/all-unmapped-croscrow-products — the same
+// "CROSCROW Products" view as the per-vendor endpoint above, but run across
+// EVERY connected vendor at once and filtered down to only products that
+// have at least one unmapped variant — for an admin-wide "what's still
+// unmapped" view, with an optional ?vendor= filter applied client-side-style
+// here (so the vendor dropdown on this section can narrow an already-loaded
+// result without a second full scan).
+async function shopifyRESTRawRetry(path, attempt = 1) {
+  const token = await getAccessToken();
+  const res = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01${path}`, {
+    headers: { "X-Shopify-Access-Token": token, "Content-Type": "application/json" },
+  });
+  if (res.status === 429 && attempt <= 5) {
+    const wait = (parseFloat(res.headers.get('retry-after')) || 1) * 1000 + 300;
+    await new Promise(r => setTimeout(r, wait));
+    return shopifyRESTRawRetry(path, attempt + 1);
+  }
+  if (!res.ok) throw new Error(`Shopify REST error ${res.status} on ${path}`);
+  const data = await res.json();
+  return { data, link: res.headers.get("link") || "" };
+}
+app.get("/admin/vendor-sync/all-unmapped-croscrow-products", adminAuth, async (req, res) => {
+  try {
+    const conns = await mdb.collection('vendor_shopify_connections')
+      .find({ vendor_name: { $ne: null } }, { projection: { vendor_name: 1, _id: 0 } }).toArray();
+    const vendorNames = [...new Set(conns.map(c => c.vendor_name))].sort((a, b) => a.localeCompare(b));
+
+    const out = [];
+    for (const vendor of vendorNames) {
+      let products = [];
+      let path = `/products.json?limit=250&status=active&vendor=${encodeURIComponent(vendor)}&fields=id,title,status,published_at,images,variants,options`;
+      try {
+        while (path) {
+          const { data, link } = await shopifyRESTRawRetry(path);
+          products.push(...(data.products || []));
+          const m = link.match(/<[^>]*\/admin\/api\/[^>]*(\/products\.json\?[^>]+)>;\s*rel="next"/);
+          path = m ? m[1] : null;
+          if (path) await new Promise(r => setTimeout(r, 400));
+        }
+      } catch (e) { console.error(`all-unmapped-croscrow-products: ${vendor} fetch failed:`, e.message); continue; }
+
+      const mappings = await VPM.allForVendor(vendor);
+      const mappedCcVariants = new Set(mappings.map(m => String(m.croscrow_variant_id)));
+      for (const p of products) {
+        const variants = (p.variants || []).map(v => ({
+          id: v.id, title: v.title, mapped: mappedCcVariants.has(String(v.id)),
+          price: v.price, compare_at_price: v.compare_at_price,
+          selected_options: (p.options || []).map((opt, i) => ({ name: opt.name, value: v[`option${i + 1}`] })),
+        }));
+        if (variants.every(v => v.mapped)) continue;
+        out.push({
+          id: p.id, title: p.title, status: p.status, published: !!p.published_at,
+          image: p.images?.[0]?.src || null, vendor_name: vendor, variants,
+        });
+      }
+      await new Promise(r => setTimeout(r, 300));
+    }
+    res.json({ vendors: vendorNames, products: out });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // DELETE /admin/vendor-sync/croscrow-product/:id — removes the product from
 // CROSCROW's own Shopify store entirely, plus any mappings pointing at it.
 // Destructive — the frontend must confirm before calling this.
