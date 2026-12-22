@@ -42290,6 +42290,16 @@ async function waTalkToHuman(sock, sender, chat, phone, context, { sendCustomerM
   const _category = TICKET_CATEGORY_LABELS[scTicketCategory(chat)] || '💬 Query';
 
   if (_shouldTicket) {
+    // Is there already an open ticket on this chat? Determines whether this
+    // is a genuinely first-time escalation or the customer following up on
+    // one still being worked — changes both the admin alert (no repeat "NEW
+    // TICKET" noise for the same unresolved ticket) and what the customer
+    // sees (the WhatsApp-call option only appears from the 2nd ask onward).
+    const _existingTicket = await mdb.collection('support_tickets').findOne(
+      { chat_id: String(chat._id), status: { $in: ['open', 'in_progress', 'overdue'] } }
+    );
+    const _isRepeat = !!_existingTicket;
+
     // Human explicitly requested or angry customer — create ticket + transfer
     // Build enriched context note from last customer messages so ticket has real query reason
     const _querySummary = _lastMsgs.length
@@ -42301,7 +42311,11 @@ async function waTalkToHuman(sock, sender, chat, phone, context, { sendCustomerM
     // REQUIRED. (This branch only fires when humanRequested || _isAngry, so
     // there's no lower "general" tier here — that's fine, both are real asks.)
     const _severityTag = _isAngry ? '🔴 CRITICAL' : '🟠 ACTION REQUIRED';
-    await waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nNEW TICKET ${_severityTag}\n────────────────\n${_nameStr}${_phoneStr}${_orderStr}TYPE   ${_category}\nSLA    Respond within 8h\n────────────────\n${context.slice(0, 100)}${_chatSnippet}\n────────────────\nAdmin → Support Tickets\n\`\`\``, 'support_escalation');
+    if (_isRepeat) {
+      await waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nCUSTOMER FOLLOWED UP ${_severityTag}\n────────────────\n${_nameStr}${_phoneStr}${_orderStr}TYPE   ${_category}\nSTATE  Still waiting on the existing open ticket\n────────────────\n${context.slice(0, 100)}${_chatSnippet}\n────────────────\nAdmin → Support Tickets\n\`\`\``, 'support_escalation');
+    } else {
+      await waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nNEW TICKET ${_severityTag}\n────────────────\n${_nameStr}${_phoneStr}${_orderStr}TYPE   ${_category}\nSLA    Respond within 8h\n────────────────\n${context.slice(0, 100)}${_chatSnippet}\n────────────────\nAdmin → Support Tickets\n\`\`\``, 'support_escalation');
+    }
 
     const lastEscalated = chat.last_escalated_at ? new Date(chat.last_escalated_at).getTime() : 0;
     const escalatedRecently = (Date.now() - lastEscalated) < 1 * 3600000;
@@ -42310,7 +42324,7 @@ async function waTalkToHuman(sock, sender, chat, phone, context, { sendCustomerM
       const nowHour = istNow.getHours();
       const nowDay = istNow.getDay(); // 0 = Sunday
       const offHours = nowDay === 0 || nowHour < 11 || nowHour >= 19;
-      const msg = WA_MENUS.support_queue(offHours);
+      const msg = WA_MENUS.support_queue(offHours, _isRepeat);
       await sock.sendMessage(sender, { text: msg });
       await SC.addMessage(chat._id, { sender: 'assistant', text: msg });
     }
@@ -42494,9 +42508,17 @@ const WA_MENUS = {
   ai_assistant:
     `${_F}\n▪ C R O S C R O W ▪\nASSISTANT ONLINE\n────────────────\nSCOPE  ORDERS SIZING SHIPPING LABELS\n────────────────\nASK AWAY\nTYPE 0 TO EXIT\n${_F}`,
 
-  support_queue: (offHours = false) => offHours
-    ? `${_F}\n▪ C R O S C R O W ▪\nSUPPORT QUEUE\n────────────────\nSTATE  Desk is closed right now. Your query is queued for 11 AM.\n\nHOURS  11 AM – 7 PM (Mon–Sat)\nNEED IT FASTER?  Give us a WhatsApp call 📞\n────────────────\n⚠️ SEND YOUR QUERY BELOW\nADD ORDER ID FOR SPEED ⚠️\n${_F}`
-    : `${_F}\n▪ C R O S C R O W ▪\nSUPPORT QUEUE\n────────────────\nSTATE  We'll connect with you soon.\n\nHOURS  11 AM – 7 PM (Mon–Sat)\nNEED IT FASTER?  Give us a WhatsApp call 📞\n────────────────\n⚠️ SEND YOUR QUERY BELOW\nADD ORDER ID FOR SPEED ⚠️\n${_F}`,
+  // showCall: the WhatsApp-call option only shows from the SECOND time a
+  // customer escalates onward (an already-waiting customer who's following
+  // up) — the first ticket keeps it simple with just the queue message, no
+  // call line, so it doesn't train every first-time query to skip straight
+  // to calling.
+  support_queue: (offHours = false, showCall = false) => {
+    const callLine = showCall ? '\nNEED IT FASTER?  Give us a WhatsApp call 📞' : '';
+    return offHours
+      ? `${_F}\n▪ C R O S C R O W ▪\nSUPPORT QUEUE\n────────────────\nSTATE  Desk is closed right now. Your query is queued for 11 AM.\n\nHOURS  11 AM – 7 PM (Mon–Sat)${callLine}\n────────────────\n⚠️ SEND YOUR QUERY BELOW\nADD ORDER ID FOR SPEED ⚠️\n${_F}`
+      : `${_F}\n▪ C R O S C R O W ▪\nSUPPORT QUEUE\n────────────────\nSTATE  We'll connect with you soon.\n\nHOURS  11 AM – 7 PM (Mon–Sat)${callLine}\n────────────────\n⚠️ SEND YOUR QUERY BELOW\nADD ORDER ID FOR SPEED ⚠️\n${_F}`;
+  },
 };
 
 // Button label per WA_MENUS key that has an embedded link line — used to
