@@ -2998,6 +2998,21 @@ async function addShopifyOrderTag(shopifyId, tag) {
   } catch (e) { console.error(`addShopifyOrderTag(${tag}) error:`, e.message); }
 }
 
+// Most support_chats docs never get a shopify_order_id linked (confirmed
+// live: a WA chat that came in without the bot ever matching an order, or
+// before the manual "Link order" field existed) — the "refunded" tag
+// triggers need an order to tag even then, so fall back to this customer's
+// most recent order by phone, same match order_meta's own phone lookups use
+// elsewhere. Returns the shopify_id or null.
+async function resolveOrderIdForPhone(phone10) {
+  if (!phone10 || phone10.length !== 10) return null;
+  const meta = await mdb.collection('order_meta').findOne(
+    { customer_phone: phone10 },
+    { projection: { shopify_id: 1, _id: 0 }, sort: { shopify_created_at: -1 } }
+  );
+  return meta?.shopify_id || null;
+}
+
 async function tagOrderManuallyEdited(shopifyId) {
   try {
     const token = await getAccessToken();
@@ -36020,8 +36035,13 @@ app.post('/admin/support/chats/:id/reply', requirePermission('supportchats'), as
   // WA reply box) — tag the linked order "Refunded" on Shopify the same as
   // the structured flow does, so it's tracked either way. Word-boundary
   // match so "refund"/"refunding" alone don't trigger it, only "refunded".
-  if (chat.shopify_order_id && /\brefunded\b/i.test(text)) {
-    addShopifyOrderTag(chat.shopify_order_id, 'Refunded').catch(() => {});
+  // Most chats never get shopify_order_id linked at all (confirmed live,
+  // 2026-12-22: #4644's chat had none) — fall back to this customer's most
+  // recent order by phone so the tag still lands.
+  if (/\brefunded\b/i.test(text)) {
+    (chat.shopify_order_id ? Promise.resolve(chat.shopify_order_id) : resolveOrderIdForPhone(chat.customer_phone))
+      .then(sid => { if (sid) addShopifyOrderTag(sid, 'Refunded'); })
+      .catch(() => {});
   }
 
   // Close any open ticket for this chat
@@ -38727,8 +38747,13 @@ app.post('/webhooks/whatsapp-cloud', async (req, res) => {
         // typing it straight into the actual WhatsApp Business app (instead
         // of the support panel) still goes through this echo, so it needs
         // the same hook or that path would silently never tag anything.
-        if (outChat.shopify_order_id && /\brefunded\b/i.test(outText)) {
-          addShopifyOrderTag(outChat.shopify_order_id, 'Refunded').catch(() => {});
+        // Falls back to a phone lookup when this chat never got an order
+        // linked — confirmed live this is the common case, not the
+        // exception (e.g. #4644's chat, 2026-12-22).
+        if (/\brefunded\b/i.test(outText)) {
+          (outChat.shopify_order_id ? Promise.resolve(outChat.shopify_order_id) : resolveOrderIdForPhone(outPhone))
+            .then(sid => { if (sid) addShopifyOrderTag(sid, 'Refunded'); })
+            .catch(() => {});
         }
         const _pauseUntil1h = Date.now() + 1 * 60 * 60 * 1000;
         await mdb.collection('support_chats').updateOne(
@@ -42933,8 +42958,11 @@ async function startBaileysBot() {
               );
               if (outChat) {
                 await SC.addMessage(outChat._id, { sender: 'admin', text: outText });
-                if (outChat.shopify_order_id && /\brefunded\b/i.test(outText)) {
-                  addShopifyOrderTag(outChat.shopify_order_id, 'Refunded').catch(() => {});
+                if (/\brefunded\b/i.test(outText)) {
+                  const _outPhoneDigits = String(outTo).replace(/@.*$/, '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
+                  (outChat.shopify_order_id ? Promise.resolve(outChat.shopify_order_id) : resolveOrderIdForPhone(_outPhoneDigits))
+                    .then(sid => { if (sid) addShopifyOrderTag(sid, 'Refunded'); })
+                    .catch(() => {});
                 }
                 // Always keep bot paused 1h from last admin message, resolved or not
                 const _resolve6h = Date.now() + 1 * 60 * 60 * 1000;
