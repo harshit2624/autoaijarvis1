@@ -12906,6 +12906,7 @@
         const d = await r.json();
         if (!r.ok) throw new Error(d.error);
         setCcVendorProducts(prev => prev.filter(x => x.id !== p.id));
+        setAllUnmappedProducts(prev => prev.filter(x => x.id !== p.id));
       } catch(e) { alert('❌ ' + e.message); }
       setCcDeleting(null);
     };
@@ -12932,10 +12933,12 @@
     // product's title (same as the existing flow auto-fills the CC search
     // with the vendor product's title). Loads the vendor's products first
     // if the Products tab hasn't been opened yet this session.
-    const startCcSmartMap = (ccProduct) => {
-      if (!products.length && !prodLoading) loadVendorProducts(selected);
+    const startCcSmartMap = (ccProduct, vendorOverride) => {
+      const vendor = vendorOverride || selected;
+      if (vendorOverride && vendorOverride !== selected) { setSelected(vendorOverride); loadVendorProducts(vendorOverride); }
+      else if (!products.length && !prodLoading) loadVendorProducts(vendor);
       setCcSearch(ccProduct.title);
-      setSmartMap({ step:'search_vendor', req:{ vendor_name:selected, product_title:ccProduct.title }, vendorVariants:[], ccProduct, matches:[], saving:false, saveMsg:'', fromCc:true });
+      setSmartMap({ step:'search_vendor', req:{ vendor_name:vendor, product_title:ccProduct.title }, vendorVariants:[], ccProduct, matches:[], saving:false, saveMsg:'', fromCc:true });
     };
 
     const importProduct = async (product) => {
@@ -13322,8 +13325,10 @@
                             ))}
                           </div>
                         </div>
-                        <button onClick={()=>{ setAllUnmappedView(false); setSelected(p.vendor_name); setProductSearch(''); setCollectionFilter(''); loadVendorProducts(p.vendor_name, ''); loadVendorCollections(p.vendor_name); setTab('croscrow'); loadCcProducts(); }}
-                          style={{fontSize:11,padding:'6px 10px',borderRadius:6,border:'none',background:'var(--indigo)',color:'#fff',cursor:'pointer',flexShrink:0}}>Open in {p.vendor_name} →</button>
+                        <div style={{display:'flex',flexDirection:'column',gap:6,flexShrink:0}}>
+                          <button onClick={()=>startCcSmartMap(p, p.vendor_name)} style={{fontSize:11,padding:'6px 10px',borderRadius:6,border:'none',background:'var(--indigo)',color:'#fff',cursor:'pointer'}}>🔗 Smart Map</button>
+                          <button onClick={()=>deleteCcProduct(p)} disabled={ccDeleting===p.id} style={{fontSize:11,padding:'6px 10px',borderRadius:6,border:'1px solid rgba(239,68,68,0.4)',background:'transparent',color:'var(--red)',cursor:'pointer'}}>{ccDeleting===p.id?'…':'🗑 Delete'}</button>
+                        </div>
                       </div>
                     );
                   })}
@@ -13811,7 +13816,15 @@
               const d = await r.json();
               if (!r.ok) throw new Error(d.error);
               setSmartMap(s=>({...s, saving:false, saveMsg:`✅ ${d.mapped} mapped${d.skipped?`, ${d.skipped} skipped`:''}${d.errors?.length?`, ${d.errors.length} errors`:''}`}));
-              loadApprovals(); loadVendorProducts(selected);
+              loadApprovals(); loadVendorProducts(smartMap.req.vendor_name);
+              // Reflect the just-saved mappings in whichever CC-side product lists
+              // are loaded, instead of waiting on a full re-scan.
+              const nowMapped = new Set(smartMap.matches.filter(m=>m.action==='map').map(m=>String(m.overrideCcVariantId||(m.ccVariant?m.ccVariant.id:''))));
+              const applyMapped = list => list.map(p => p.id !== smartMap.ccProduct.id ? p : {
+                ...p, variants: p.variants.map(v => nowMapped.has(String(v.id)) ? { ...v, mapped:true } : v),
+              }).filter(p => p.id !== smartMap.ccProduct.id || p.variants.some(v=>!v.mapped));
+              setCcVendorProducts(applyMapped);
+              setAllUnmappedProducts(applyMapped);
               setTimeout(()=>setSmartMap(null), 1800);
             } catch(e) { setSmartMap(s=>({...s, saving:false, saveMsg:'❌ '+e.message})); }
           };
