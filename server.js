@@ -570,7 +570,7 @@ const OVS = {
     const sid = String(shopify_id);
     const existing = await mdb.collection('order_vendor_stage').findOne(
       { shopify_id: sid, vendor_name },
-      { projection: { stage: 1, dispatched_at: 1, stage_history: 1, manually_overridden: 1, _id: 0 } }
+      { projection: { stage: 1, dispatched_at: 1, stage_history: 1, manually_overridden: 1, awb: 1, _id: 0 } }
     );
 
     // If admin has manually locked this vendor's stage, automated systems must
@@ -662,6 +662,25 @@ const OVS = {
       { $set: { shopify_id: sid, vendor_name, ...fields, ...stageHistoryUpdate, _updated: new Date() } },
       { upsert: true }
     );
+
+    // A genuinely NEW awb replacing an old one (re-shipped after RTO/lost/
+    // cancelled-and-redone, or a second vendor's AWB on a multi-vendor order)
+    // must re-arm the shipment-stage WA notifications — sendShipmentWANotif's
+    // dedup is a lifetime-once-per-order flag (order_meta.wa_notif_sent.pickup
+    // etc.), so without this, a real re-dispatch the customer never got
+    // notified about silently sends nothing, forever, because some EARLIER
+    // AWB on this same order already flipped that flag once. Confirmed live
+    // on #4644/#4439 (2026-12-22): both re-fulfilled with a brand new AWB,
+    // neither sent a pickup WA message, because the original AWB from
+    // 2026-12-15 had already set wa_notif_sent.pickup. Only fires when an
+    // OLDER awb genuinely existed and differs — the very first AWB ever set
+    // on an order must never clear anything (there's nothing stale to clear).
+    if (fields.awb && existing?.awb && fields.awb !== existing.awb) {
+      await mdb.collection('order_meta').updateOne(
+        { shopify_id: sid },
+        { $unset: { 'wa_notif_sent.pickup': '', 'wa_notif_sent.transit': '', 'wa_notif_sent.ofd': '', 'wa_notif_sent.delivered': '' } }
+      ).catch(() => {});
+    }
 
     // Keep order_meta.stage from lagging behind reality. Every reader that
     // wants the TRUE current stage already merges order_meta with every
