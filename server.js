@@ -152,6 +152,7 @@ async function startServer() {
       mdb.collection("email_settings").createIndex({ id: 1 }, { unique: true }),
       mdb.collection("vendor_shopify_connections").createIndex({ vendor_name: 1 }, { unique: true }),
       mdb.collection("vendor_product_mappings").createIndex({ vendor_name: 1, vendor_variant_id: 1 }, { unique: true }),
+      mdb.collection("vendor_inventory_deductions").createIndex({ shopify_id: 1, line_item_id: 1 }, { unique: true }),
       mdb.collection("order_vendor_stage").createIndex({ shopify_id: 1, vendor_name: 1 }, { unique: true }),
       mdb.collection("order_penalties").createIndex({ shopify_id: 1, vendor_name: 1 }),
       mdb.collection("order_notes").createIndex({ shopify_id: 1 }),
@@ -3425,6 +3426,11 @@ app.post("/webhooks/orders", (req, res) => {
         // flags when a fresh order could be fulfilled from CC stock already
         // sitting at Kekri from a prior return, instead of restocking fresh.
         notifyOrderMatchesCCStock(payload).catch(e => console.error('notifyOrderMatchesCCStock error:', e.message));
+
+        // Tell every mapped vendor's OWN store that we just sold their
+        // stock — see deductVendorInventoryForOrder for why this never
+        // existed before (sync was pull-only, vendor -> us).
+        deductVendorInventoryForOrder(payload).catch(e => console.error('deductVendorInventoryForOrder error:', e.message));
 
         const settingsRow = await ES.get();
         if (settingsRow?.enabled === 0) return;
@@ -26020,6 +26026,90 @@ setInterval(shipsagarTrackingCronGuarded, 30 * 60 * 1000);
 setTimeout(shipmozoTrackingCronGuarded, 90000);
 setInterval(shipmozoTrackingCronGuarded, 30 * 60 * 1000);
 
+// ── Deduct vendor-side inventory when WE sell a mapped item ─────────────────
+// Every existing sync path (products-update webhook, inventory-update
+// webhook, vendorInventoryResyncCron above) only ever pulls FROM the
+// vendor's store INTO ours — nothing ever told the vendor's own store that
+// an item sold on CROSCROW, so their displayed stock stayed wrong until
+// something on THEIR side happened to notice (their own sale, or a manual
+// recount). That's a real oversell risk if the vendor also sells the same
+// item elsewhere (their own site, another channel) — our inventory would
+// look fine right up until their actual stock ran out with no warning.
+// This closes the loop: on every order, push a negative inventory
+// adjustment to each mapped vendor variant for the quantity just sold.
+// Idempotent via a unique (shopify_id, line_item_id) index — a duplicate
+// webhook delivery for the same order just hits the dup-key error and
+// no-ops, never double-deducts.
+const _vendorLocationIdCache = new Map(); // shop_domain -> location_id, process-lifetime cache
+async function getVendorPrimaryLocationId(conn, token) {
+  if (_vendorLocationIdCache.has(conn.shop_domain)) return _vendorLocationIdCache.get(conn.shop_domain);
+  const res = await fetch(`https://${conn.shop_domain}/admin/api/2025-01/locations.json`, { headers: { 'X-Shopify-Access-Token': token } });
+  const data = await res.json();
+  const locId = data.locations?.[0]?.id || null;
+  if (locId) _vendorLocationIdCache.set(conn.shop_domain, locId);
+  return locId;
+}
+
+async function deductVendorInventoryForOrder(payload) {
+  if (!mdb) return;
+  const sid = String(payload.id);
+  for (const li of (payload.line_items || [])) {
+    if (!li.variant_id) continue;
+    try {
+      const mapping = await mdb.collection('vendor_product_mappings').findOne({
+        croscrow_variant_id: String(li.variant_id),
+        sync_inventory: 1,
+        vendor_tracks_inventory: true,
+      });
+      if (!mapping) continue; // not vendor-mapped, or vendor doesn't track inventory — nothing to deduct
+
+      const conn = await mdb.collection('vendor_shopify_connections').findOne({ vendor_name: mapping.vendor_name });
+      if (!conn) continue;
+
+      let invItemId = mapping.vendor_inventory_item_id;
+      const token = await getValidVendorToken(conn);
+      if (!invItemId) {
+        // Not backfilled yet on this mapping — fetch and cache it now rather
+        // than skip the deduction entirely.
+        const vData = await fetch(`https://${conn.shop_domain}/admin/api/2025-01/variants/${mapping.vendor_variant_id}.json?fields=inventory_item_id`, { headers: { 'X-Shopify-Access-Token': token } }).then(r => r.json());
+        invItemId = vData.variant?.inventory_item_id;
+        if (invItemId) await mdb.collection('vendor_product_mappings').updateOne({ _id: mapping._id }, { $set: { vendor_inventory_item_id: String(invItemId) } });
+      }
+      if (!invItemId) continue;
+
+      const locationId = await getVendorPrimaryLocationId(conn, token);
+      if (!locationId) continue;
+
+      // Reserve this line item BEFORE calling Shopify — if two webhook
+      // deliveries for the same order race each other, only the first to
+      // insert wins; the second hits the unique-index dup-key error and
+      // exits without ever calling the vendor's API a second time.
+      try {
+        await mdb.collection('vendor_inventory_deductions').insertOne({
+          shopify_id: sid, line_item_id: String(li.id), vendor_name: mapping.vendor_name,
+          vendor_variant_id: mapping.vendor_variant_id, quantity: li.quantity, created_at: new Date().toISOString(),
+        });
+      } catch (e) {
+        if (e.code === 11000) continue; // already deducted for this line item
+        throw e;
+      }
+
+      const adjRes = await fetch(`https://${conn.shop_domain}/admin/api/2025-01/inventory_levels/adjust.json`, {
+        method: 'POST',
+        headers: { 'X-Shopify-Access-Token': token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ location_id: locationId, inventory_item_id: invItemId, available_adjustment: -Math.abs(li.quantity || 1) }),
+      });
+      if (!adjRes.ok) {
+        const errText = await adjRes.text();
+        console.error(`❌ Vendor inventory deduction failed for ${mapping.vendor_name} (order ${payload.name}, line ${li.id}): ${errText}`);
+        await mdb.collection('vendor_inventory_deductions').updateOne({ shopify_id: sid, line_item_id: String(li.id) }, { $set: { error: errText.slice(0, 500) } });
+      }
+    } catch (e) {
+      console.error(`❌ deductVendorInventoryForOrder (order ${payload.name}, line ${li.id}):`, e.message);
+    }
+  }
+}
+
 // ── Vendor inventory re-sync cron ───────────────────────────────────────────
 // The webhook-driven sync (POST /vendor/shopify/webhook/products-update)
 // only re-checks a mapping's tracking state when the vendor edits the
@@ -26062,6 +26152,33 @@ async function vendorInventoryResyncCron() {
 
       const idMap = Object.fromEntries(mappings.map(m => [`gid://shopify/ProductVariant/${m.vendor_variant_id}`, m]));
       const gids = Object.keys(idMap);
+      // Also pull CROSCROW's OWN current inventory_policy for every mapped
+      // variant in this batch — confirmed live root cause (2026-12-22, "COR3
+      // RUST BLUE JEANS" size 36): comparing only against our own cached
+      // vendor_tracks_inventory flag means a policy that drifted via some
+      // OTHER path (e.g. the products-update webhook's untracked-variant
+      // branch) looks like "nothing changed" to this cron even though the
+      // live CC-side policy is objectively wrong — the cron was blind to any
+      // corruption it didn't itself cause. Checking the real current policy
+      // closes that loophole regardless of how it got wrong.
+      const ccGids = mappings.map(m => `gid://shopify/ProductVariant/${m.croscrow_variant_id}`);
+      const ccPolicyMap = {}; // croscrow_variant_id -> current policy on CC store
+      for (let j = 0; j < ccGids.length; j += 200) {
+        try {
+          const ccBatch = ccGids.slice(j, j + 200);
+          const ccQuery = `{ nodes(ids: ${JSON.stringify(ccBatch)}) { ... on ProductVariant { id inventoryPolicy } } }`;
+          const ccRes = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/graphql.json`, {
+            method: 'POST',
+            headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query: ccQuery }),
+          });
+          const ccData = await ccRes.json();
+          for (const node of (ccData.data?.nodes || [])) {
+            if (!node) continue;
+            ccPolicyMap[gidToNumeric(node.id)] = (node.inventoryPolicy || '').toLowerCase();
+          }
+        } catch (e) { runLog.errors.push({ vendor: vkey, error: 'CC policy pre-check failed: ' + e.message }); }
+      }
       for (let i = 0; i < gids.length; i += 200) {
         const batch = gids.slice(i, i + 200);
         let data;
@@ -26085,16 +26202,23 @@ async function vendorInventoryResyncCron() {
           if (!m) continue;
           runLog.checked++;
           const liveTracked = !!node.inventoryItem?.tracked;
-          const liveQty = Math.max(0, parseInt(node.inventoryQuantity ?? 0));
+          // rawQty (unclamped) drives drift detection and what we remember —
+          // confirmed live root cause: a vendor's raw quantity moving
+          // 0 -> -1 was invisible here because BOTH clamped to 0 via
+          // Math.max(0,...) before comparison, so qtyDrifted stayed false
+          // and this variant's policy was never re-checked. liveQty (the
+          // clamped, non-negative value) is still what actually gets
+          // written to CC's inventory_levels/set below — only the
+          // comparison itself needed the unclamped number.
+          const rawQty = parseInt(node.inventoryQuantity ?? 0);
+          const liveQty = Math.max(0, rawQty);
           const storedTracked = !!m.vendor_tracks_inventory;
-          // Even with no tracking-flag flip, a tracked vendor's quantity can
-          // simply have moved since the last webhook — always push the
-          // current quantity, not just on a tracked/untracked transition.
-          const qtyDrifted = liveTracked && (m._last_known_qty !== liveQty);
-          if (liveTracked === storedTracked && !qtyDrifted) continue;
+          const qtyDrifted = liveTracked && (m._last_known_qty !== rawQty);
+          const targetPolicy = liveTracked ? 'deny' : 'continue';
+          const ccPolicyWrong = ccPolicyMap[m.croscrow_variant_id] !== undefined && ccPolicyMap[m.croscrow_variant_id] !== targetPolicy;
+          if (liveTracked === storedTracked && !qtyDrifted && !ccPolicyWrong) continue;
 
           try {
-            const targetPolicy = liveTracked ? 'deny' : 'continue';
             await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/variants/${m.croscrow_variant_id}.json`, {
               method: 'PUT',
               headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
@@ -26113,7 +26237,7 @@ async function vendorInventoryResyncCron() {
             }
             await mdb.collection('vendor_product_mappings').updateOne(
               { _id: m._id },
-              { $set: { vendor_tracks_inventory: liveTracked, _last_known_qty: liveTracked ? liveQty : null, last_synced_at: Date.now() } }
+              { $set: { vendor_tracks_inventory: liveTracked, _last_known_qty: liveTracked ? rawQty : null, last_synced_at: Date.now() } }
             );
             runLog.corrected++;
             if (liveTracked && liveQty <= 0) {
