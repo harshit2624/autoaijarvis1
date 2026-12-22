@@ -1280,6 +1280,35 @@
     const [submittingDelay, setSubmittingDelay] = useState(false);
     const delayRef = React.useRef(null);
 
+    const [showCancelReq,     setShowCancelReq]     = useState(false);
+    const [cancelReason,      setCancelReason]       = useState('');
+    const [cancelRemark,      setCancelRemark]       = useState('');
+    const [submittingCancelReq, setSubmittingCancelReq] = useState(false);
+    const CANCEL_REQ_REASONS = [
+      { code:'oos', label:'Out of stock' },
+      { code:'courier_unavailable', label:'Courier not serviceable' },
+      { code:'duplicate', label:'Duplicate order' },
+      { code:'pricing_error', label:'Pricing / listing error' },
+      { code:'high_risk', label:'High-risk / suspected fraud' },
+      { code:'other', label:'Other' },
+    ];
+    const submitCancelRequest = async () => {
+      if (!cancelReason) return;
+      if (cancelReason === 'other' && !cancelRemark.trim()) { setMsg({type:'error',text:"Enter a remark for 'Other'."}); return; }
+      setSubmittingCancelReq(true);
+      try {
+        const r = await fetch(`${API}/vendor/orders/${order.shopifyId}/cancellation-request`, {
+          method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
+          body: JSON.stringify({ reason_code: cancelReason, remark: cancelRemark.trim() }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setMsg({type:'success', text:'Cancellation request sent to admin for review.'});
+        setShowCancelReq(false); setCancelReason(''); setCancelRemark('');
+      } catch(e) { setMsg({type:'error', text:e.message}); }
+      setSubmittingCancelReq(false);
+    };
+
     const loadNotes = () => {
       fetch(`${API}/vendor/orders/${order.shopifyId}/notes`,{headers:{Authorization:`Bearer ${token}`}})
         .then(r=>r.json()).then(d=>{ setNoteThread(d.notes||[]); setRemarks(d.remarks||[]); }).catch(()=>{});
@@ -1971,11 +2000,44 @@
             <div style={{marginTop:22,borderTop:'1px solid var(--border)',paddingTop:18}} ref={delayRef}>
               <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:12}}>
                 <div style={{fontSize:12,fontWeight:700,color:'var(--text)',letterSpacing:.5}}>💬 Notes & Delay Remarks</div>
-                <button style={{fontSize:11,padding:'4px 12px',borderRadius:6,border:'1px solid #f59e0b',background:'transparent',color:'#f59e0b',cursor:'pointer',fontWeight:600}}
-                  onClick={()=>setShowDelay(v=>!v)}>
-                  {showDelay ? '✕ Cancel' : '⏰ Report Delay'}
-                </button>
+                <div style={{display:'flex',gap:8}}>
+                  {!['cancelled','delivered','misc','rto'].includes(order.stage) && (
+                    <button style={{fontSize:11,padding:'4px 12px',borderRadius:6,border:'1px solid #ef4444',background:'transparent',color:'#ef4444',cursor:'pointer',fontWeight:600}}
+                      onClick={()=>{ setShowCancelReq(v=>!v); setShowDelay(false); }}>
+                      {showCancelReq ? '✕ Cancel' : '🚫 Request Cancellation'}
+                    </button>
+                  )}
+                  <button style={{fontSize:11,padding:'4px 12px',borderRadius:6,border:'1px solid #f59e0b',background:'transparent',color:'#f59e0b',cursor:'pointer',fontWeight:600}}
+                    onClick={()=>{ setShowDelay(v=>!v); setShowCancelReq(false); }}>
+                    {showDelay ? '✕ Cancel' : '⏰ Report Delay'}
+                  </button>
+                </div>
               </div>
+
+              {/* Request cancellation form */}
+              {showCancelReq && (
+                <div style={{background:'#1a0f0f',border:'1px solid #ef444466',borderRadius:8,padding:14,marginBottom:12}}>
+                  <div style={{fontSize:12,fontWeight:700,color:'#ef4444',marginBottom:10}}>Request Cancellation for this Order</div>
+                  <div style={{marginBottom:10}}>
+                    <label style={{fontSize:11,color:'var(--text-muted)',display:'block',marginBottom:4}}>Reason</label>
+                    <select className="form-input" style={{width:'100%',boxSizing:'border-box'}} value={cancelReason} onChange={e=>setCancelReason(e.target.value)}>
+                      <option value="">— choose a reason —</option>
+                      {CANCEL_REQ_REASONS.map(r=><option key={r.code} value={r.code}>{r.label}</option>)}
+                    </select>
+                  </div>
+                  <div style={{marginBottom:12}}>
+                    <label style={{fontSize:11,color:'var(--text-muted)',display:'block',marginBottom:4}}>{cancelReason==='other' ? 'Describe the reason' : 'Additional detail (optional)'}</label>
+                    <textarea className="form-input" rows={3} style={{resize:'vertical',width:'100%',boxSizing:'border-box'}}
+                      placeholder={cancelReason==='other' ? 'Required for "Other"…' : 'e.g. which size, which courier, etc.'}
+                      value={cancelRemark} onChange={e=>setCancelRemark(e.target.value)}/>
+                  </div>
+                  <button className="btn btn-sm" style={{background:'#ef4444',color:'#fff',border:'none'}} onClick={submitCancelRequest}
+                    disabled={submittingCancelReq || !cancelReason || (cancelReason==='other' && !cancelRemark.trim())}>
+                    {submittingCancelReq?'Submitting…':'Submit Cancellation Request'}
+                  </button>
+                  <div style={{fontSize:11,color:'var(--text-muted)',marginTop:6}}>Admin will review this — the order stays as-is until they approve it. A penalty may apply depending on the reason.</div>
+                </div>
+              )}
 
               {/* Delay remarks */}
               {remarks.map(r=>(
@@ -2027,7 +2089,7 @@
                   </div>
                 </div>
               ))}
-              {noteThread.length===0 && remarks.length===0 && !showDelay && (
+              {noteThread.length===0 && remarks.length===0 && !showDelay && !showCancelReq && (
                 <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:8}}>No notes yet.</div>
               )}
 

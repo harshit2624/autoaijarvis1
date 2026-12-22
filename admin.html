@@ -22956,6 +22956,114 @@
     );
   }
 
+  function AdminCancellationRequests({ token, onApproved }) {
+    const [requests, setRequests] = useState(null); // null = loading
+    const [tab, setTab] = useState('pending'); // pending | all
+    const [busy, setBusy] = useState(null); // id currently acting on
+    const [reviewing, setReviewing] = useState(null); // { cr, action: 'approve'|'reject' }
+    const [amountDraft, setAmountDraft] = useState('');
+    const [noteDraft, setNoteDraft] = useState('');
+    const [msg, setMsg] = useState(null);
+
+    const load = () => {
+      setRequests(null);
+      fetch(`${API}/admin/cancellation-requests?status=${tab==='pending'?'pending':'all'}`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>setRequests(d.requests||[])).catch(()=>setRequests([]));
+    };
+    useEffect(load, [tab, token]);
+
+    const openReview = (cr, action) => {
+      setReviewing({ cr, action });
+      setAmountDraft(cr.suggested_penalty != null ? String(cr.suggested_penalty) : '');
+      setNoteDraft('');
+      setMsg(null);
+    };
+
+    const submitReview = async () => {
+      if (!reviewing) return;
+      const { cr, action } = reviewing;
+      setBusy(cr.id);
+      try {
+        const body = action==='approve' ? { penalty_amount: parseFloat(amountDraft)||0, admin_note: noteDraft.trim() } : { admin_note: noteDraft.trim() };
+        const r = await fetch(`${API}/admin/cancellation-requests/${cr.id}/${action}`, {
+          method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify(body),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setMsg({ type:'success', text: action==='approve' ? `${cr.order_name || cr.shopify_id} cancelled.` : `Request rejected.` });
+        setReviewing(null);
+        if (action==='approve' && onApproved) onApproved();
+        load();
+      } catch(e) { setMsg({ type:'error', text:e.message }); }
+      setBusy(null);
+    };
+
+    const STATUS_COLOR = { pending:'#f59e0b', approved:'#ef4444', rejected:'#6b7280' };
+    const PAYMENT_LABEL = { cod:'COD', prepaid:'Prepaid', partial:'Partial' };
+
+    return (
+      <div>
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:16,flexWrap:'wrap',gap:8}}>
+          <div style={{display:'flex',gap:6,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:9,padding:4,width:'fit-content'}}>
+            {[{id:'pending',label:'Pending'},{id:'all',label:'All'}].map(t=>(
+              <button key={t.id} onClick={()=>setTab(t.id)} style={{padding:'7px 14px',borderRadius:6,border:'none',cursor:'pointer',fontSize:12,fontWeight:700,background:tab===t.id?'var(--indigo)':'transparent',color:tab===t.id?'#fff':'var(--text-muted)'}}>{t.label}</button>
+            ))}
+          </div>
+          <button className="btn btn-ghost btn-sm" onClick={load}>↻ Refresh</button>
+        </div>
+        {msg && <div style={{marginBottom:12,fontSize:12,padding:'8px 12px',borderRadius:6,background:msg.type==='success'?'var(--green-dim)':'var(--red-bg)',color:msg.type==='success'?'var(--green)':'var(--red)'}}>{msg.text}</div>}
+
+        {requests===null ? <div style={{color:'var(--text-muted)',fontSize:12,padding:30,textAlign:'center'}}>Loading…</div> :
+         requests.length===0 ? <div style={{background:'var(--bg-card)',borderRadius:10,padding:40,textAlign:'center',color:'var(--text-muted)',fontSize:12}}>
+           {tab==='pending' ? 'No pending cancellation requests. 🎉' : 'No cancellation requests yet.'}
+         </div> :
+         <div style={{display:'flex',flexDirection:'column',gap:8}}>
+           {requests.map(cr => (
+             <div key={cr.id} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:'12px 16px'}}>
+               <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap',marginBottom:6}}>
+                 <span style={{fontWeight:700,fontSize:13}}>{cr.order_name || cr.shopify_id}</span>
+                 <span style={{fontSize:11,color:'var(--text-muted)'}}>· {cr.vendor_name}</span>
+                 <span style={{fontSize:9,fontWeight:700,padding:'2px 8px',borderRadius:99,textTransform:'uppercase',background:STATUS_COLOR[cr.status]+'22',color:STATUS_COLOR[cr.status]}}>{cr.status}</span>
+                 <span style={{fontSize:9,fontWeight:700,padding:'2px 8px',borderRadius:99,background:'var(--bg-card2)',color:'var(--text-muted)'}}>{PAYMENT_LABEL[cr.payment_type]||cr.payment_type}</span>
+                 <span style={{fontSize:11,color:'var(--text-muted)',marginLeft:'auto'}}>{fmtDate(cr.requested_at)}</span>
+               </div>
+               <div style={{fontSize:12,marginBottom:4}}><b>Reason:</b> {cr.reason_label}{cr.remark ? ` — "${cr.remark}"` : ''}</div>
+               <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:cr.status==='pending'?10:0}}>
+                 Suggested penalty: {cr.suggested_penalty==null ? 'admin to decide' : `₹${cr.suggested_penalty}`}
+                 {cr.status!=='pending' && cr.final_penalty_amount!=null && <> · Final: ₹{cr.final_penalty_amount}{cr.admin_note?` — "${cr.admin_note}"`:''}</>}
+               </div>
+               {cr.status==='pending' && (
+                 <div style={{display:'flex',gap:8}}>
+                   <button className="btn btn-sm" style={{background:'var(--green)',color:'#fff',border:'none'}} disabled={busy===cr.id} onClick={()=>openReview(cr,'approve')}>✓ Approve & Cancel</button>
+                   <button className="btn btn-ghost btn-sm" style={{borderColor:'var(--red)',color:'var(--red)'}} disabled={busy===cr.id} onClick={()=>openReview(cr,'reject')}>✕ Reject</button>
+                 </div>
+               )}
+             </div>
+           ))}
+         </div>}
+
+        {reviewing && (
+          <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:1000,display:'flex',alignItems:'center',justifyContent:'center',padding:16}} onClick={()=>setReviewing(null)}>
+            <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:12,padding:22,width:420,maxWidth:'100%'}} onClick={e=>e.stopPropagation()}>
+              <h3 style={{margin:'0 0 4px',fontSize:15,fontWeight:800}}>{reviewing.action==='approve' ? 'Approve & cancel order' : 'Reject cancellation request'}</h3>
+              <p style={{margin:'0 0 14px',fontSize:12,color:'var(--text-muted)'}}>{reviewing.cr.order_name || reviewing.cr.shopify_id} · {reviewing.cr.vendor_name} · {reviewing.cr.reason_label}</p>
+              {reviewing.action==='approve' && (<>
+                <label className="form-label">Penalty amount (₹) — set 0 to waive</label>
+                <input className="form-input" type="number" min="0" value={amountDraft} onChange={e=>setAmountDraft(e.target.value)} style={{marginBottom:10}}/>
+              </>)}
+              <label className="form-label">Admin note {reviewing.action==='reject' ? '(why this was rejected)' : '(optional)'}</label>
+              <textarea className="form-input" rows={3} value={noteDraft} onChange={e=>setNoteDraft(e.target.value)} style={{width:'100%',resize:'vertical',marginBottom:14}}/>
+              <div style={{display:'flex',gap:8,justifyContent:'flex-end'}}>
+                <button className="btn btn-ghost btn-sm" onClick={()=>setReviewing(null)} disabled={busy===reviewing.cr.id}>Cancel</button>
+                <button className="btn btn-primary btn-sm" onClick={submitReview} disabled={busy===reviewing.cr.id}>{busy===reviewing.cr.id?'Saving…':(reviewing.action==='approve'?'Confirm Cancellation':'Confirm Rejection')}</button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   function App() {
     // First visit to an impersonation link: seed this tab's sessionStorage
     // from the URL token once, then strip it from the address bar so a
@@ -22983,6 +23091,18 @@
       };
       loadRrCounts();
       const t = setInterval(loadRrCounts, 60000);
+      return () => clearInterval(t);
+    },[token]);
+    // Sidebar badge for vendor-submitted cancellation requests awaiting review.
+    const [cancelReqPending, setCancelReqPending] = useState(0);
+    useEffect(()=>{
+      if (!token) return;
+      const loadCancelReqCount = () => {
+        fetch(`${API}/admin/cancellation-requests?status=pending`,{headers:{Authorization:`Bearer ${token}`}})
+          .then(r=>r.json()).then(d=>{ if (!d.error) setCancelReqPending(d.pending_count||0); }).catch(()=>{});
+      };
+      loadCancelReqCount();
+      const t = setInterval(loadCancelReqCount, 60000);
       return () => clearInterval(t);
     },[token]);
     // Lazily picks the right starting page from whatever's already in
@@ -23133,6 +23253,7 @@
       { id:'delays',      icon:'⏳', label:'Delays',          section:'main' },
       { id:'ccinventory', icon:'🏬', label:'CC Inventory',  section:'main' },
       { id:'bulkship',    icon:'📦', label:'Bulk Shipping', section:'main' },
+      { id:'cancellationrequests', icon:'🚫', label:'Cancellation Req', section:'main' },
       { id:'settlements', icon:'₹', label:'Settlements',  section:'finance' },
       { id:'settings',    icon:'⚙', label:'Settings',     section:'finance' },
       { id:'tagmappings', icon:'🏷', label:'Tag Mappings', section:'finance' },
@@ -23203,7 +23324,7 @@
       return () => clearInterval(t);
     }, [token, isAdmin]);
 
-    const titles = { dashboard:'Dashboard', orders:'Orders', vendors:'Vendors', jarvis:'JARVIS AI', settlements:'Settlements', settings:'Settings', audit:'Audit Log', theme:'Theme', supportchats:'Support Chats', returns:'Returns', pixeltracker:'Pixel Tracker', siteanalytics:'Site Analytics', vendorscores:'Vendor Scores', abandonedcarts:'Abandoned Carts' };
+    const titles = { dashboard:'Dashboard', orders:'Orders', vendors:'Vendors', jarvis:'JARVIS AI', settlements:'Settlements', settings:'Settings', audit:'Audit Log', theme:'Theme', supportchats:'Support Chats', returns:'Returns', pixeltracker:'Pixel Tracker', siteanalytics:'Site Analytics', vendorscores:'Vendor Scores', abandonedcarts:'Abandoned Carts', cancellationrequests:'Cancellation Requests' };
 
     // All hooks have run by this point — safe to branch on a conditional
     // return now without ever changing the hook count between renders (that
@@ -23244,6 +23365,9 @@
                         {rrCounts.overdue>0 && <span title={`${rrCounts.overdue} approved 48h+ ago — pickup overdue`} style={{background:'var(--red)',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{rrCounts.overdue}</span>}
                       </span>
                     )}
+                    {n.id==='cancellationrequests' && cancelReqPending>0 && (
+                      <span title={`${cancelReqPending} pending cancellation request${cancelReqPending!==1?'s':''}`} style={{marginLeft:'auto',background:'var(--red)',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{cancelReqPending}</span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -23280,6 +23404,7 @@
           {view==='delays'      && <Delays token={token} onViewOrder={(id)=>{ window.__openOrderId=id; setView('orders'); }}/>}
           {view==='ccinventory' && <CCInventory token={token}/>}
           {view==='bulkship'    && <AdminBulkShipping token={token}/>}
+          {view==='cancellationrequests' && <AdminCancellationRequests token={token} onApproved={()=>setCancelReqPending(c=>Math.max(0,c-1))}/>}
           {view==='jarvis'      && <JarvisChat  token={token}/>}
           {view==='settlements' && <Settlements token={token}/>}
           {view==='settings'    && <Settings    token={token}/>}

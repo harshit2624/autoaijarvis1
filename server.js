@@ -155,6 +155,8 @@ async function startServer() {
       mdb.collection("vendor_inventory_deductions").createIndex({ shopify_id: 1, line_item_id: 1 }, { unique: true }),
       mdb.collection("order_vendor_stage").createIndex({ shopify_id: 1, vendor_name: 1 }, { unique: true }),
       mdb.collection("order_penalties").createIndex({ shopify_id: 1, vendor_name: 1 }),
+      mdb.collection("vendor_cancellation_requests").createIndex({ shopify_id: 1, vendor_name: 1 }),
+      mdb.collection("vendor_cancellation_requests").createIndex({ status: 1 }),
       mdb.collection("order_notes").createIndex({ shopify_id: 1 }),
       mdb.collection("delay_remarks").createIndex({ shopify_id: 1, vendor_name: 1 }),
       mdb.collection("croscrow_profile").createIndex({ id: 1 }, { unique: true }),
@@ -11406,6 +11408,139 @@ const STAGE_CHANGE_REASON_CODES = {
   pricing_error: 'Pricing / listing error',
   other: 'Other',
 };
+
+// Vendor-initiated cancellation requests — a vendor asks to cancel an order
+// they can't fulfil, admin reviews and decides whether to actually cancel
+// it + what penalty (if any) to confirm. Suggested amounts are defaults the
+// admin review dialog pre-fills, NOT auto-charged — nothing is billed until
+// admin explicitly approves. Reuses the same reason-code vocabulary as
+// STAGE_CHANGE_REASON_CODES where they overlap, so cancellation data stays
+// joinable with the general stage-change-reason analytics.
+const CANCEL_REQUEST_REASONS = {
+  oos:                 { label: 'Out of stock',                   cod: 100, prepaid: 100 },
+  courier_unavailable: { label: 'Courier not serviceable',         cod: 100, prepaid: 0 },
+  duplicate:           { label: 'Duplicate order',                 cod: 0,   prepaid: 0 },
+  pricing_error:       { label: 'Pricing / listing error',         cod: 100, prepaid: 100 },
+  high_risk:           { label: 'High-risk / suspected fraud',     cod: 100, prepaid: 100 },
+  other:               { label: 'Other',                           cod: null, prepaid: null },
+};
+
+// ── POST /vendor/orders/:shopifyId/cancellation-request ───────────────────
+app.post("/vendor/orders/:shopifyId/cancellation-request", vendorAuth, async (req, res) => {
+  try {
+    const shopifyId = String(req.params.shopifyId);
+    const { reason_code, remark } = req.body || {};
+    const reasonDef = CANCEL_REQUEST_REASONS[reason_code];
+    if (!reasonDef) return res.status(400).json({ error: "Invalid reason." });
+    if (reason_code === 'other' && !remark?.trim()) return res.status(400).json({ error: "Enter a remark for 'Other'." });
+
+    const existingPending = await mdb.collection('vendor_cancellation_requests').findOne({ shopify_id: shopifyId, vendor_name: req.vendor, status: 'pending' });
+    if (existingPending) return res.status(400).json({ error: "You already have a pending cancellation request for this order." });
+
+    const meta = await mdb.collection('order_meta').findOne({ shopify_id: shopifyId }, { projection: { order_name: 1, payment_type: 1, _id: 0 } }) || {};
+    let orderName = meta.order_name || '';
+    if (!orderName) {
+      try { orderName = (await shopifyREST(`/orders/${shopifyId}.json?fields=id,name`))?.order?.name || ''; } catch {}
+    }
+    const paymentType = meta.payment_type || 'cod';
+    const isPrepaidOrPartial = paymentType !== 'cod';
+    const suggestedPenalty = reasonDef[isPrepaidOrPartial ? 'prepaid' : 'cod'];
+
+    const id = await nextId('vendor_cancellation_requests');
+    const requested_at = new Date().toISOString();
+    await mdb.collection('vendor_cancellation_requests').insertOne({
+      id, shopify_id: shopifyId, order_name: orderName, vendor_name: req.vendor,
+      reason_code, reason_label: reasonDef.label, remark: remark?.trim() || '',
+      payment_type: paymentType, suggested_penalty: suggestedPenalty,
+      status: 'pending', requested_at,
+    });
+    auditLog("vendor", "cancellation_request_submitted", shopifyId, { vendor_name: req.vendor, reason_code });
+    waAdminAlert(`❌ *Cancellation request* — ${orderName || shopifyId} from *${req.vendor}*\nReason: ${reasonDef.label}${remark ? ` — "${remark.trim()}"` : ''}\nSuggested penalty: ${suggestedPenalty == null ? 'admin to decide' : `₹${suggestedPenalty}`}`, 'cancellation_requests').catch(() => {});
+    res.json({ success: true, id, suggested_penalty: suggestedPenalty });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── GET /vendor/cancellation-requests — this vendor's own requests ────────
+app.get("/vendor/cancellation-requests", vendorAuth, async (req, res) => {
+  try {
+    const requests = await mdb.collection('vendor_cancellation_requests')
+      .find({ vendor_name: req.vendor }, { projection: { _id: 0 } })
+      .sort({ requested_at: -1 }).limit(200).toArray();
+    res.json({ requests });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── Admin: review vendor cancellation requests ─────────────────────────────
+app.get("/admin/cancellation-requests", requirePermission('orders'), async (req, res) => {
+  try {
+    const status = req.query.status;
+    const q = status && status !== 'all' ? { status } : {};
+    const requests = await mdb.collection('vendor_cancellation_requests')
+      .find(q, { projection: { _id: 0 } }).sort({ requested_at: -1 }).toArray();
+    const pending_count = await mdb.collection('vendor_cancellation_requests').countDocuments({ status: 'pending' });
+    res.json({ requests, pending_count });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/admin/cancellation-requests/:id/approve", requirePermission('orders'), async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    const { penalty_amount, admin_note } = req.body || {};
+    const cr = await mdb.collection('vendor_cancellation_requests').findOne({ id });
+    if (!cr) return res.status(404).json({ error: "Not found." });
+    if (cr.status !== 'pending') return res.status(400).json({ error: `Already ${cr.status}.` });
+
+    const amount = parseFloat(penalty_amount) || 0;
+    const now = new Date().toISOString();
+
+    // Actually cancel the order for this vendor — same OVS path as every
+    // other cancel-with-reason flow, with the same reason gate already
+    // satisfied (the vendor's own submitted reason is reused here).
+    const existingOVS = await mdb.collection('order_vendor_stage').findOne({ shopify_id: cr.shopify_id, vendor_name: cr.vendor_name }, { projection: { stage_started_at: 1, _id: 0 } });
+    await OVS.upsert(cr.shopify_id, cr.vendor_name, {
+      stage: 'cancelled', updated_at: now, stage_started_at: existingOVS?.stage_started_at || 0,
+      warning_sent: 0, penalty_triggered: 0, manually_overridden: true,
+      stage_reason_code: cr.reason_code, stage_remark: cr.remark || '',
+    });
+    mdb.collection('stage_change_reasons').insertOne({
+      shopify_id: cr.shopify_id, vendor_name: cr.vendor_name, stage: 'cancelled',
+      reason_code: cr.reason_code, reason_label: cr.reason_label, remark: cr.remark || '',
+      changed_by: req.staffUsername || 'admin', changed_at: now,
+    }).catch(() => {});
+
+    const penId = await nextId('order_penalties');
+    await mdb.collection('order_penalties').insertOne({
+      id: penId, shopify_id: cr.shopify_id, vendor_name: cr.vendor_name, order_name: cr.order_name,
+      triggered_at: Date.now(), trigger_reason: `Vendor cancellation request: ${cr.reason_label}`,
+      status: amount > 0 ? 'confirmed' : 'cancelled', penalty_amount: amount,
+      admin_note: admin_note || '', resolved_at: Date.now(), resolved_by: 'admin',
+    });
+
+    await mdb.collection('vendor_cancellation_requests').updateOne({ id }, { $set: {
+      status: 'approved', final_penalty_amount: amount, admin_note: admin_note || '',
+      resolved_at: now, resolved_by: req.staffUsername || 'admin',
+    } });
+    auditLog("admin", "cancellation_request_approved", cr.shopify_id, { vendor_name: cr.vendor_name, penalty_amount: amount });
+    res.json({ success: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post("/admin/cancellation-requests/:id/reject", requirePermission('orders'), async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    const { admin_note } = req.body || {};
+    const cr = await mdb.collection('vendor_cancellation_requests').findOne({ id });
+    if (!cr) return res.status(404).json({ error: "Not found." });
+    if (cr.status !== 'pending') return res.status(400).json({ error: `Already ${cr.status}.` });
+
+    const now = new Date().toISOString();
+    await mdb.collection('vendor_cancellation_requests').updateOne({ id }, { $set: {
+      status: 'rejected', admin_note: admin_note || '', resolved_at: now, resolved_by: req.staffUsername || 'admin',
+    } });
+    auditLog("admin", "cancellation_request_rejected", cr.shopify_id, { vendor_name: cr.vendor_name });
+    res.json({ success: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
 
 app.put("/admin/orders/:id/vendor-stage", requirePermission('orders'), async (req, res) => {
   const { id } = req.params;
