@@ -2371,15 +2371,26 @@
       return l;
     },[pool,search,stage,filterPayment,sort,dir]);
 
-    // Counts for the payment pills — based on the search-filtered pool only
-    // (not the current stage/payment selection), so each pill always shows
-    // how many of this vendor's orders overall match that payment type.
+    // Counts for the payment pills — based on the search-filtered pool AND
+    // the currently selected stage tab (not the payment filter itself), so
+    // each pill shows how many orders in the CURRENT stage view match —
+    // e.g. selecting "Confirmed" should make these counts add up to the
+    // same total as the Confirmed tab, not the all-stages total.
+    const stageScoped = useMemo(() => {
+      if (stage === 'all') return pool;
+      if (stage === 'confirmed') return pool.filter(o=>['confirmed','partial'].includes(o.stage||'new'));
+      if (stage === 'rr_return_pending')   return pool.filter(o=>o.rrStage==='return_pending');
+      if (stage === 'rr_exchange_pending') return pool.filter(o=>o.rrStage==='exchange_pending');
+      if (stage === 'rr_returned')         return pool.filter(o=>o.rrStage==='returned');
+      if (stage === 'rr_exchanged')        return pool.filter(o=>o.rrStage==='exchanged');
+      return pool.filter(o=>(o.stage||'new')===stage);
+    }, [pool, stage]);
     const paymentCounts = useMemo(() => ({
-      all: pool.length,
-      prepaid: pool.filter(o=>o.paymentType==='prepaid').length,
-      cod: pool.filter(o=>o.paymentType!=='prepaid' && !(o.advancePaid>0)).length,
-      partial: pool.filter(o=>o.advancePaid>0).length,
-    }), [pool]);
+      all: stageScoped.length,
+      prepaid: stageScoped.filter(o=>o.paymentType==='prepaid').length,
+      cod: stageScoped.filter(o=>o.paymentType!=='prepaid' && !(o.advancePaid>0)).length,
+      partial: stageScoped.filter(o=>o.advancePaid>0).length,
+    }), [stageScoped]);
 
     const pages = Math.max(1,Math.ceil(filtered.length/PER));
     const cur   = Math.min(page,pages);
