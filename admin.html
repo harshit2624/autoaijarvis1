@@ -17960,7 +17960,8 @@
     );
   }
 
-  function SupportChats({ token }) {
+  function SupportChats({ token, staffName, onViewOrder }) {
+    const [trackBusy, setTrackBusy] = useState(false);
     const [chats,      setChats]      = useState([]);
     const [loading,    setLoading]    = useState(true);
     const [tab,        setTab]        = useState('pending');
@@ -18147,6 +18148,21 @@
       setChats(prev => prev.map(c => c._id === selected._id ? { ...c, assigned_to: assignDraft.trim() || null } : c));
     };
 
+    const trackOrder = async () => {
+      if (!selected?.shopify_order_id) return;
+      setTrackBusy(true);
+      try {
+        const r = await fetch(`${API}/admin/orders/${selected.shopify_order_id}/tracking-cached`, { headers:{ Authorization:'Bearer '+token } });
+        const d = await r.json();
+        const awb = d.awb || d.vendors?.[0]?.awb || '';
+        const courier = d.courier || d.vendors?.[0]?.courier || '';
+        const url = trackingUrlFromCourier(courier, awb);
+        if (url) window.open(url, '_blank');
+        else setActionMsg('❌ No tracking number on this order yet.');
+      } catch { setActionMsg('❌ Could not fetch tracking.'); }
+      setTrackBusy(false);
+    };
+
     const CANNED_REPLIES = [
       "Hey! Thanks for reaching out — looking into this right now, give me a moment 🙏",
       "Sorry for the delay on this order! Your vendor has confirmed dispatch is happening shortly — tracking will be shared as soon as it's picked up.",
@@ -18203,7 +18219,7 @@
       setSending(true); setWaWarn('');
       // Optimistic bubble — replaced/confirmed by the next poll tick, never
       // blocks on the network round-trip the way a full reload would.
-      setMessages(prev => [...prev, { sender:'admin', sender_name:'CROSCROW Support', text, created_at: new Date().toISOString(), _pending: true }]);
+      setMessages(prev => [...prev, { sender:'admin', sender_name: staffName || 'CROSCROW Support', text, created_at: new Date().toISOString(), _pending: true }]);
       try {
         const r = await fetch(`${API}/admin/support/chats/${selected._id}/reply`, {
           method:'POST', headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
@@ -18816,6 +18832,7 @@
                     <div style={{flex:1,minWidth:0}}>
                       <div style={{fontSize:15,fontWeight:700,color:WA.text,display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
                         <span>{custLabel(selected)}</span>
+                        {selected.order_name && <span style={{fontSize:12.5,fontWeight:600,color:'var(--indigo)'}}>{selected.order_name.startsWith('#')?selected.order_name:'#'+selected.order_name}</span>}
                         {selected.vendor_names?.length > 0 && <span style={{fontSize:12,color:WA.textDim}}>· {selected.vendor_names.join(', ')}</span>}
                         <SourceBadge src={selected.source} />
                       </div>
@@ -18829,9 +18846,16 @@
                         ))}
                       </div>
                     </div>
+                    {selected.shopify_order_id && (
+                      <div style={{display:'flex',gap:6,flexShrink:0}}>
+                        <button onClick={()=>onViewOrder?.(selected.shopify_order_id)} style={{padding:'6px 12px',borderRadius:7,border:'1px solid var(--border)',background:'transparent',color:'var(--text)',cursor:'pointer',fontSize:12,fontWeight:600,fontFamily:'var(--font-family)',whiteSpace:'nowrap'}}>View order</button>
+                        <button onClick={trackOrder} disabled={trackBusy} style={{padding:'6px 12px',borderRadius:7,border:'1px solid var(--border)',background:'transparent',color:'var(--text)',cursor:'pointer',fontSize:12,fontWeight:600,fontFamily:'var(--font-family)',whiteSpace:'nowrap'}}>{trackBusy?'…':'Track order'}</button>
+                      </div>
+                    )}
                   </div>
+
                   {/* Category + assign row */}
-                  <div style={{display:'flex',gap:6,flexWrap:'wrap',alignItems:'center',marginBottom:8}}>
+                  <div style={{display:'flex',gap:6,flexWrap:'wrap',alignItems:'center',marginBottom:10}}>
                     {CATEGORY_KEYS.map(k => (
                       <button key={k} onClick={()=>setCategory(k)} style={{
                         padding:'4px 10px', borderRadius:99, fontSize:10, fontWeight:700, cursor:'pointer', fontFamily:'var(--font-family)',
@@ -18844,14 +18868,22 @@
                       onBlur={saveAssign} onKeyDown={e=>e.key==='Enter'&&saveAssign()}
                       style={{marginLeft:'auto',fontSize:11,padding:'4px 10px',borderRadius:99,border:'1px solid var(--border)',background:'var(--bg)',color:'var(--text)',width:140}}/>
                   </div>
-                  {/* Action buttons */}
-                  <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-                    <button className="btn btn-ghost btn-sm" onClick={toggleHide} style={{flex:'1 1 auto',minWidth:110,padding:'8px 10px',fontSize:12}}>{selected.hidden_from_vendors ? '👁 Unhide' : '🚫 Hide'}</button>
-                    <button className={`btn btn-sm ${selected.resolved?'btn-ghost':'btn-indigo'}`} onClick={toggleResolve} style={{flex:'1 1 auto',minWidth:110,padding:'8px 10px',fontSize:12}}>{selected.resolved ? '↺ Reopen' : '✓ Resolved'}</button>
-                    <button className="btn btn-ghost btn-sm" onClick={()=>setActionPanel(actionPanel==='unlock'?null:'unlock')} style={{flex:'1 1 auto',minWidth:110,padding:'8px 10px',fontSize:12}}>🔓 Unlock R&E</button>
-                    <button className="btn btn-ghost btn-sm" onClick={()=>setActionPanel(actionPanel==='waive'?null:'waive')} style={{flex:'1 1 auto',minWidth:110,padding:'8px 10px',fontSize:12}}>🏷 Waive Fee</button>
-                    <button className="btn btn-ghost btn-sm" onClick={()=>setActionPanel(actionPanel==='credit'?null:'credit')} style={{flex:'1 1 auto',minWidth:110,padding:'8px 10px',fontSize:12}}>💰 Store Credit</button>
+
+                  {/* Primary actions */}
+                  <div style={{display:'flex',gap:8,marginBottom:8}}>
+                    <button className={`btn btn-sm ${selected.resolved?'btn-ghost':'btn-indigo'}`} onClick={toggleResolve} style={{flex:1,padding:'8px 10px',fontSize:12.5,fontWeight:600}}>{selected.resolved ? '↺ Reopen' : '✓ Mark resolved'}</button>
+                    <button className="btn btn-ghost btn-sm" onClick={toggleHide} style={{padding:'8px 14px',fontSize:12.5}}>{selected.hidden_from_vendors ? '👁 Unhide' : '🚫 Hide'}</button>
                   </div>
+
+                  {/* Order remedies — only meaningful with a linked order */}
+                  {selected.shopify_order_id && (
+                    <div style={{display:'flex',gap:6,flexWrap:'wrap',paddingTop:8,borderTop:`1px solid ${WA.border}`}}>
+                      <span style={{fontSize:10,fontWeight:700,color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'.04em',alignSelf:'center',marginRight:2}}>Order:</span>
+                      <button className="btn btn-ghost btn-sm" onClick={()=>setActionPanel(actionPanel==='unlock'?null:'unlock')} style={{padding:'6px 12px',fontSize:11.5}}>🔓 Unlock R&E</button>
+                      <button className="btn btn-ghost btn-sm" onClick={()=>setActionPanel(actionPanel==='waive'?null:'waive')} style={{padding:'6px 12px',fontSize:11.5}}>🏷 Waive Fee</button>
+                      <button className="btn btn-ghost btn-sm" onClick={()=>setActionPanel(actionPanel==='credit'?null:'credit')} style={{padding:'6px 12px',fontSize:11.5}}>💰 Store Credit</button>
+                    </div>
+                  )}
                   {actionPanel && (
                     <div style={{marginTop:8,padding:10,background:'var(--bg)',border:'1px solid var(--border)',borderRadius:8}}>
                       {actionPanel === 'credit' && (
@@ -22885,7 +22917,7 @@
           {view==='leakage'     && <LeakageFunnel token={token}/>}
           {view==='reports'     && <Reports token={token}/>}
           {view==='brains'      && <Brains token={token}/>}
-          {view==='supportchats' && <SupportChats token={token}/>}
+          {view==='supportchats' && <SupportChats token={token} staffName={staffName} onViewOrder={(id)=>{ window.__openOrderId=id; setView('orders'); }}/>}
           {view==='supporttickets' && <StandaloneTicketsPage token={token} onGoToChat={()=>setView('supportchats')}/>}
           {view==='escalatedtickets' && <StandaloneTicketsPage token={token} onlyEscalated onGoToChat={()=>setView('supportchats')}/>}
           {view==='whatsapp'    && <WhatsAppSettings token={token}/>}

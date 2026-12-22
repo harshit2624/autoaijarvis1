@@ -35898,7 +35898,15 @@ app.post('/admin/support/chats/:id/reply', requirePermission('supportchats'), as
   const chat = await SC.get(req.params.id);
   if (!chat) return res.status(404).json({ error: 'Chat not found' });
   const actor = req.staffUsername || 'admin';
-  const msg = await SC.addMessage(chat._id, { sender:'admin', sender_name:'CROSCROW Support', text: text.trim(), meta: { replied_by: actor } });
+  // Internal label only (never sent to the customer — the actual WA send
+  // below carries just the plain text) — shows which staff member replied,
+  // instead of a generic "CROSCROW Support" for everyone sharing the panel.
+  let actorLabel = 'CROSCROW Support';
+  if (req.staffUsername) {
+    const staffDoc = await mdb.collection('staff_accounts').findOne({ username: req.staffUsername }, { projection: { name: 1 } });
+    actorLabel = staffDoc?.name || req.staffUsername;
+  }
+  const msg = await SC.addMessage(chat._id, { sender:'admin', sender_name: actorLabel, text: text.trim(), meta: { replied_by: actor } });
 
   // Close any open ticket for this chat
   await closeSupportTicket(chat._id, actor).catch(() => {});
