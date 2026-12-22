@@ -4765,6 +4765,19 @@
                   <div>
                     <div style={{fontSize:9,fontWeight:700,color:'#94a3b8',textTransform:'uppercase',letterSpacing:0.3,marginBottom:4}}>○ Not Confirmed ({fs.notConfirmed||0})</div>
                     <StageRows rows={notConfirmedStages} den={fs.notConfirmed||1} totalDen={fs.total||1} wasConfirmedMap={fs.confirmedTagMap}/>
+                    {/* Stuck lives in the Confirmed bucket's own count (it IS
+                        a confirmed order, just dispatched-and-jammed) — shown
+                        again here too since it's just as much "needs your
+                        attention" as Cancelled/Misc, per request. Only the
+                        %-of-all-orders figure is shown, not a bucket %,
+                        since it isn't actually part of this (22) total. */}
+                    {(sm.stuck||0) > 0 && (
+                      <div style={{padding:'4px 0',borderTop:'1px dashed var(--border)',marginTop:4,display:'flex',alignItems:'center',gap:4}}>
+                        <span style={{fontSize:10,color:'var(--text-dim)',flex:'1 1 54px'}} title="Also counted in Confirmed — shown here too since it needs attention">🚨 Stuck</span>
+                        <span style={{fontSize:11,fontWeight:700,color:'#dc2626'}}>{sm.stuck}</span>
+                        <span style={{fontSize:9,color:'var(--text-muted)',opacity:0.6}}>{fs.total>0?Math.round((sm.stuck||0)/fs.total*100):0}% all</span>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
