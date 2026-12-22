@@ -34517,6 +34517,24 @@ async function scEnrichChatsWithDispatchInfo(chats) {
   ]).toArray() : [];
   const custTextByChat = Object.fromEntries(custTextsAgg.map(m => [m._id, (m.texts || []).join(' \n ')]));
 
+  // Passive auto-notification messages (order confirmed, shipment/RR status
+  // updates mirrored in by mirrorCustomerTemplateToChat — see sender:
+  // 'notification') don't make a chat worth a human looking at on their own.
+  // A chat only counts as "real" if it has at least one message from an
+  // actual customer, admin, vendor, or assistant turn — used to hide
+  // pure-notification chats from the main inbox so they don't flood it.
+  const realMsgAgg = chatIds.length ? await mdb.collection('support_messages').aggregate([
+    { $match: { chat_id: { $in: chatIds }, sender: { $ne: 'notification' } } },
+    { $group: { _id: '$chat_id' } },
+  ]).toArray() : [];
+  const realMsgChatIds = new Set(realMsgAgg.map(m => m._id));
+
+  const ticketChatsAgg = chatIds.length ? await mdb.collection('support_tickets').aggregate([
+    { $match: { chat_id: { $in: chatIds } } },
+    { $group: { _id: '$chat_id' } },
+  ]).toArray() : [];
+  const ticketChatIds = new Set(ticketChatsAgg.map(t => t._id));
+
   return chats.map(c => {
     const vs = byOrder[c.shopify_order_id] || [];
     const dispatch_info = vs.map(s => ({
@@ -34536,6 +34554,8 @@ async function scEnrichChatsWithDispatchInfo(chats) {
     const matched = digits.length === 10 ? phoneMatches[digits] : null;
     return {
       ...c, dispatch_info, category, unread,
+      has_real_message: realMsgChatIds.has(String(c._id)),
+      has_ticket: ticketChatIds.has(String(c._id)),
       last_message: last ? { text: last.text, sender: last.sender, created_at: last.created_at } : null,
       // The real customer name + their most recent order, matched by phone
       // from order_meta — falls back to whatever was already on the chat
@@ -35690,8 +35710,16 @@ app.get('/admin/support/chats', requirePermission('supportchats'), async (req, r
   const filter = {};
   if (req.query.source === 'whatsapp') filter.source = 'whatsapp';
   else if (req.query.source === 'web') filter.source = { $in: ['web', null] };
-  const chats = await mdb.collection('support_chats').find(filter).sort({ updated_at: -1 }).limit(200).toArray();
-  res.json({ chats: await scEnrichChatsWithDispatchInfo(chats) });
+  // Fetch extra and trim after enrichment — pure-notification chats (no real
+  // customer/admin/vendor/assistant message, just mirrored auto-sends) are
+  // dropped below so a run of order-confirmed/shipment-update notifications
+  // never floods the inbox; fetching 400 instead of 200 keeps the final
+  // page reasonably full even when a lot of raw rows get filtered out.
+  const chats = await mdb.collection('support_chats').find(filter).sort({ updated_at: -1 }).limit(400).toArray();
+  let enriched = await scEnrichChatsWithDispatchInfo(chats);
+  enriched = enriched.filter(c => c.has_real_message);
+  if (req.query.ticket === '1') enriched = enriched.filter(c => c.has_ticket);
+  res.json({ chats: enriched.slice(0, 200) });
 });
 app.get('/admin/support/chats/by-order/:shopifyOrderId', requirePermission('supportchats'), async (req, res) => {
   try {
@@ -37458,6 +37486,7 @@ async function sendWACloudTemplate({ phone10, templateName, lang, headerImageUrl
     console.log(`✅ WA Cloud template sent → ${to} (${templateName})`);
     const wamid = data.messages?.[0]?.id;
     logWASend({ phone10, wamid, kind: 'template', name: templateName, sent: true, category: _waTemplateCategoryCache.get(templateName) || null }).catch(() => {});
+    mirrorCustomerTemplateToChat(phone10, templateName, bodyParams).catch(() => {});
     return { sent: true, messageId: wamid };
   } catch (e) {
     console.error(`❌ WA Cloud template "${templateName}" error:`, e.message);
@@ -37593,6 +37622,72 @@ const WA_TPL = {
   // label, eta_date, delivery_start, delivery_end.
   ORDER_DELAY_UPDATE: 'order_delay_update_v1',
 };
+
+// Readable preview for customer-facing template sends, mirrored into the
+// matching support_chats thread so the support team's chat view shows every
+// WA message that actually went out — order confirmations, shipment status,
+// return/exchange flow, abandoned cart, delay updates — not just the ones
+// that happened to route through the support bot. Deliberately NOT a
+// verbatim copy of the approved Meta template text (that's templated and
+// would need re-deriving per language/edit); it's a short internal summary
+// built from the same bodyParams already passed to sendWACloudTemplate, with
+// an index into bodyParams for the order name where one exists. Only
+// templates listed here get mirrored — every vendor/staff/admin/internal
+// template name is simply absent from this map and is silently skipped, so
+// this can never leak into a vendor's or admin's own WA thread.
+const WA_TPL_CUSTOMER_META = {
+  [WA_TPL.ORDER_CONFIRMED_PREPAID]:     { emoji: '✅', label: 'Order confirmed (Prepaid)', orderIdx: null },
+  [WA_TPL.ORDER_CONFIRMED_COD_ADVANCE]: { emoji: '✅', label: 'Order confirmed (COD advance)', orderIdx: null },
+  [WA_TPL.SHIPMENT_PICKUP]:             { emoji: '📦', label: 'Shipment picked up', orderIdx: 0 },
+  [WA_TPL.SHIPMENT_TRANSIT]:            { emoji: '🚚', label: 'Shipment in transit', orderIdx: 0 },
+  [WA_TPL.SHIPMENT_OFD]:                { emoji: '🚚', label: 'Out for delivery', orderIdx: 0 },
+  [WA_TPL.SHIPMENT_DELIVERED]:          { emoji: '✅', label: 'Delivered', orderIdx: 0 },
+  [WA_TPL.SHIPMENT_RTO]:                { emoji: '↩️', label: 'Return to origin', orderIdx: 0 },
+  [WA_TPL.DELIVERY_ATTEMPT_FAILED]:     { emoji: '⚠️', label: 'Delivery attempt failed', orderIdx: 0 },
+  [WA_TPL.RR_REQUEST_RECEIVED]:         { emoji: '🔄', label: 'Return/exchange request received', orderIdx: 1 },
+  [WA_TPL.RR_APPROVED]:                 { emoji: '🔄', label: 'Return/exchange approved', orderIdx: 1 },
+  [WA_TPL.RR_PICKUP_SCHEDULED]:         { emoji: '🔄', label: 'Pickup scheduled', orderIdx: 0 },
+  [WA_TPL.RR_PICKED_UP]:                { emoji: '🔄', label: 'Item picked up', orderIdx: 0 },
+  [WA_TPL.RR_QUALITY_CHECK]:            { emoji: '🔄', label: 'Quality check in progress', orderIdx: 0 },
+  [WA_TPL.RR_REFUND_APPROVED]:          { emoji: '💰', label: 'Refund approved', orderIdx: 0 },
+  [WA_TPL.RR_EXCHANGE_SENT]:            { emoji: '🔄', label: 'Exchange shipped', orderIdx: 0 },
+  [WA_TPL.RR_QC_NOT_CLEARED]:           { emoji: '⚠️', label: 'Quality check not cleared', orderIdx: 0 },
+  [WA_TPL.RR_STORE_CREDIT_ISSUED]:      { emoji: '💰', label: 'Store credit issued', orderIdx: 0 },
+  [WA_TPL.ABANDONED_CART_TOUCH2]:       { emoji: '🛒', label: 'Abandoned cart reminder', orderIdx: null },
+  [WA_TPL.ABANDONED_CART_TOUCH3]:       { emoji: '🛒', label: 'Abandoned cart reminder (final)', orderIdx: null },
+  [WA_TPL.WIN_BACK_GIFT_ORDER]:         { emoji: '🎁', label: 'Win-back offer', orderIdx: 1 },
+  [WA_TPL.ORDER_DELAY_UPDATE]:          { emoji: '⏳', label: 'Dispatch delay update', orderIdx: 1 },
+  [WA_TPL.ORDER_AWAITING_CONFIRMATION]: { emoji: '💳', label: 'Payment confirmation needed', orderIdx: 0 },
+  [WA_TPL.ORDER_HIGH_RISK_ADVANCE]:     { emoji: '💳', label: 'Advance payment requested', orderIdx: 0 },
+  [WA_TPL.ORDER_CONFIRM_CANCEL]:        { emoji: '❓', label: 'Confirm or cancel order', orderIdx: null },
+  [WA_TPL.BACK_IN_STOCK]:               { emoji: '🔔', label: 'Back in stock', orderIdx: null },
+};
+
+async function mirrorCustomerTemplateToChat(phone10, templateName, bodyParams = []) {
+  try {
+    const meta = WA_TPL_CUSTOMER_META[templateName];
+    if (!meta) return; // not a tracked customer-facing template — never mirrors vendor/staff/admin sends
+    if (!phone10 || phone10.length !== 10) return;
+    const orderParam = meta.orderIdx != null ? bodyParams[meta.orderIdx] : null;
+    const orderPart = orderParam ? ` — ${String(orderParam).startsWith('#') ? orderParam : '#' + orderParam}` : '';
+    const text = `${meta.emoji} ${meta.label}${orderPart}`;
+    const sender = `91${phone10}@s.whatsapp.net`;
+    let chat = await mdb.collection('support_chats').findOne({ whatsapp_sender: sender }, { sort: { updated_at: -1 } });
+    if (!chat) {
+      const now = new Date().toISOString();
+      const r = await mdb.collection('support_chats').insertOne({
+        whatsapp_sender: sender, customer_phone: phone10, source: 'whatsapp',
+        status: 'open', resolved: false, created_at: now, updated_at: now,
+      });
+      chat = { _id: r.insertedId };
+    }
+    // sender:'notification' — a passive FYI, not a turn needing a reply, so
+    // it must never flip needs_human/unread or bump the chat's updated_at
+    // (that would resurrect a resolved/old thread into the live queue just
+    // because an automated shipment update fired).
+    await SC.addMessage(chat._id, { sender: 'notification', sender_name: 'CROSCROW', text, meta: { template: templateName, auto: true } });
+  } catch (e) { console.error('mirrorCustomerTemplateToChat error:', e.message); }
+}
 
 // ── Cloud API session messages (free-form text/image, no template needed) ──
 // Only valid within 24h of the customer's last inbound message — which is

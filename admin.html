@@ -18259,12 +18259,13 @@
       const statusOk = statusFilter === 'resolved' ? c.resolved
         : statusFilter === 'unread' ? (!c.resolved && c.unread)
         : statusFilter === 'read' ? (!c.resolved && !c.unread)
+        : statusFilter === 'tickets' ? c.has_ticket
         : !c.resolved; // 'all'
       const catOk = categoryFilter === 'all' || c.category === categoryFilter;
       return statusOk && catOk;
     }).sort((a,b) => new Date(b.last_message?.created_at || b.updated_at || 0) - new Date(a.last_message?.created_at || a.updated_at || 0));
     const SourceBadge = ({ src }) => src === 'whatsapp'
-      ? <span style={{fontSize:9,fontWeight:700,padding:'2px 6px',borderRadius:99,background:'rgba(37,211,102,0.12)',color:'#25d366',letterSpacing:0.3}}>📱 WA</span>
+      ? null
       : <span style={{fontSize:9,fontWeight:700,padding:'2px 6px',borderRadius:99,background:'rgba(99,102,241,0.10)',color:'#6366f1',letterSpacing:0.3}}>💬 Web</span>;
     const SEV = { customer:'#0a0a0a', assistant:'#6366f1', vendor:'#b45309', admin:'#16a34a' };
 
@@ -18506,6 +18507,10 @@
                     background: mainTab===id?'rgba(99,102,241,0.08)':'transparent', color: mainTab===id?'var(--indigo)':'var(--text)',
                   }}>{label}</button>
                 ))}
+                <button onClick={()=>{setTicketsDrawer('tickets');setMoreMenuOpen(false);}} style={{
+                  display:'block',width:'100%',textAlign:'left',padding:'10px 14px',fontSize:12,fontWeight:600,border:'none',cursor:'pointer',fontFamily:'var(--font-family)',
+                  background:'transparent', color:'var(--text)',
+                }}>🎫 Tickets &amp; Order Tickets</button>
               </div>
             )}
           </div>
@@ -18717,10 +18722,11 @@
           {/* Filters — full width, above the list/detail split, not squeezed into the narrow sidebar */}
           <div style={{flexShrink:0,background:WA.headerBg,borderBottom:'1px solid var(--border)',padding:'10px 16px 8px'}}>
             <div style={{display:'flex',gap:6,overflowX:'auto',WebkitOverflowScrolling:'touch',scrollbarWidth:'none',alignItems:'center',marginBottom:6}}>
-              {[['all','All'],['unread','Unread'],['read','Read'],['resolved','Resolved']].map(([s,label]) => {
+              {[['all','All'],['unread','Unread'],['read','Read'],['tickets','Tickets'],['resolved','Resolved']].map(([s,label]) => {
                 const count = s==='all' ? chats.filter(c=>!c.resolved).length
                   : s==='unread' ? chats.filter(c=>!c.resolved && c.unread).length
                   : s==='read' ? chats.filter(c=>!c.resolved && !c.unread).length
+                  : s==='tickets' ? chats.filter(c=>c.has_ticket).length
                   : chats.filter(c=>c.resolved).length;
                 return (
                   <button key={s} onClick={()=>{ setStatusFilter(s); setTab(s==='resolved'?'resolved':'pending'); }} style={{
@@ -18732,17 +18738,6 @@
                   }}>{label} <span style={{opacity:0.75}}>{count}</span></button>
                 );
               })}
-              <button onClick={()=>setTicketsDrawer('tickets')} title="Tickets & order tickets" style={{flexShrink:0,padding:'6px 10px',borderRadius:99,fontSize:12,fontWeight:700,background:'#fff',color:WA.textDim,border:`1px solid ${WA.border}`,cursor:'pointer'}}>🎫</button>
-              <div style={{display:'flex',gap:4,marginLeft:'auto',flexShrink:0}}>
-                {[['all','All'],['web','💬 Web'],['whatsapp','📱 WA']].map(([s,label]) => (
-                  <button key={s} onClick={()=>switchSource(s)} style={{
-                    padding:'4px 9px', borderRadius:6, fontSize:10, fontWeight:600,
-                    background: source===s ? WA.accentDim : 'transparent',
-                    color: source===s ? WA.accent : WA.textDim,
-                    border:`1px solid ${source===s?WA.accent:WA.border}`, cursor:'pointer', fontFamily:'var(--font-family)',
-                  }}>{label}</button>
-                ))}
-              </div>
             </div>
             <div style={{display:'flex',gap:6,overflowX:'auto',WebkitOverflowScrolling:'touch',scrollbarWidth:'none'}}>
               <button onClick={()=>setCategoryFilter('all')} style={{
@@ -18790,10 +18785,11 @@
                       <span style={{fontSize:10,color: c.unread?WA.accent:WA.textDim,fontWeight:c.unread?700:400,whiteSpace:'nowrap'}}>{elapsed(c.last_message?.created_at || c.created_at)}</span>
                     </div>
                     {c.last_message && <div style={{fontSize:12,color: c.unread?WA.text:WA.textDim,fontWeight:c.unread?600:400,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',marginBottom:5}}>
-                      {c.last_message.sender!=='customer' ? '✓ ' : ''}{c.last_message.text}
+                      {c.last_message.sender==='notification' ? '🔔 ' : c.last_message.sender!=='customer' ? '✓ ' : ''}{c.last_message.text}
                     </div>}
                     <div style={{display:'flex',gap:5,flexWrap:'wrap',alignItems:'center'}}>
                       <span style={{fontSize:9,fontWeight:700,padding:'2px 7px',borderRadius:99,background:cat.color+'18',color:cat.color}}>{cat.label}</span>
+                      {c.has_ticket && <span style={{fontSize:9,fontWeight:700,padding:'2px 7px',borderRadius:99,background:'rgba(168,85,247,0.12)',color:'#a855f7'}}>🎫 Ticket</span>}
                       <SourceBadge src={c.source} />
                       {c.assigned_to && <span style={{fontSize:9,fontWeight:700,padding:'2px 7px',borderRadius:99,background:'rgba(100,116,139,0.12)',color:'#64748b'}}>👤 {c.assigned_to}</span>}
                       {c.needs_human && <span style={{fontSize:9,background:'rgba(239,68,68,0.12)',color:'#ef4444',borderRadius:4,padding:'1px 5px',fontWeight:700}}>🔴 Needs help</span>}
