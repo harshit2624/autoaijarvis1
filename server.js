@@ -11169,7 +11169,7 @@ app.post("/admin/orders/:shopifyId/send-high-risk-advance-ask", requirePermissio
 // ── PUT /admin/orders/:id/stage ───────────────────────────────────────────
 app.put("/admin/orders/:id/stage", requirePermission('orders'), async (req, res) => {
   const { id } = req.params;
-  const { stage } = req.body || {};
+  const { stage, reason_code, remark } = req.body || {};
   const VALID = ["new","confirmed","partial","ready","pickup","transit","ofd","delivered","rto","stuck","hold","cancelled","misc","returned"];
   if (!VALID.includes(stage)) return res.status(400).json({ error: "Invalid stage." });
 
@@ -11178,6 +11178,16 @@ app.put("/admin/orders/:id/stage", requirePermission('orders'), async (req, res)
     const currentMeta = await mdb.collection('order_meta').findOne({ shopify_id: String(id) }, { projection: { stage: 1, _id: 0 } });
     if (currentMeta?.stage === 'rto')
       return res.status(400).json({ error: "RTO orders cannot be moved to misc. RTO is a courier-confirmed terminal stage." });
+  }
+
+  // Same reason-required gate as the per-vendor /vendor-stage endpoint —
+  // this single-order path (used for single-vendor orders from the Orders
+  // detail modal) previously had NO reason gate at all, unlike the
+  // multi-vendor per-vendor path, so a single-vendor cancel/misc left no
+  // record of why. See STAGE_CHANGE_REASON_CODES above for the full note.
+  if (['cancelled', 'misc'].includes(stage)) {
+    if (!reason_code || !STAGE_CHANGE_REASON_CODES[reason_code]) return res.status(400).json({ error: "A reason is required to cancel or move an order to Misc." });
+    if (reason_code === 'other' && !remark?.trim()) return res.status(400).json({ error: "Enter a remark for 'Other'." });
   }
 
   const now = new Date().toISOString();
@@ -11221,12 +11231,19 @@ app.put("/admin/orders/:id/stage", requirePermission('orders'), async (req, res)
       // forever, blocking a later real ofd/delivered signal), turning every
       // correction into a permanent manual chore. 2026-12-04.
       const isTerminalOverride = LOCKING_OVERRIDE_STAGES.has(stage);
-      await OVS.upsert(id, vendor, { stage, updated_at: now, stage_started_at: newStartedAt, warning_sent: newWarning, penalty_triggered: newPenalty, manually_overridden: isTerminalOverride });
+      const reasonExtra = ['cancelled', 'misc'].includes(stage) ? { stage_reason_code: reason_code, stage_remark: remark?.trim() || '' } : {};
+      await OVS.upsert(id, vendor, { stage, updated_at: now, stage_started_at: newStartedAt, warning_sent: newWarning, penalty_triggered: newPenalty, manually_overridden: isTerminalOverride, ...reasonExtra });
       logStageEvent({ shopifyId: id, orderName, vendor, fromStage: existing?.stage || null, toStage: stage, awb: existing?.awb || '', actor: 'admin', actorId, source: 'admin_stage_change' });
+      if (['cancelled', 'misc'].includes(stage)) {
+        mdb.collection('stage_change_reasons').insertOne({
+          shopify_id: id, vendor_name: vendor, stage, reason_code, reason_label: STAGE_CHANGE_REASON_CODES[reason_code],
+          remark: remark?.trim() || '', changed_by: actorId, changed_at: now,
+        }).catch(() => {});
+      }
     }
   } catch(e) { console.error('vendor stage sync error:', e.message); }
 
-  auditLog("admin", "stage_change", id, { stage });
+  auditLog("admin", "stage_change", id, { stage, reason_code });
   fireStageEmails(id, stage).catch(()=>{});
   res.json({ success: true, stage });
 });
@@ -11236,7 +11253,7 @@ app.put("/admin/orders/:id/stage", requirePermission('orders'), async (req, res)
 // ── POST /admin/orders/bulk-update ────────────────────────────────────────
 // Bulk set stage + add/remove Shopify tags for multiple orders
 app.post("/admin/orders/bulk-update", requirePermission('orders'), async (req, res) => {
-  const { order_ids, stage, add_tags = [], remove_tags = [] } = req.body || {};
+  const { order_ids, stage, add_tags = [], remove_tags = [], reason_code, remark } = req.body || {};
   if (!Array.isArray(order_ids) || order_ids.length === 0)
     return res.status(400).json({ error: "order_ids array required." });
   if (!stage && add_tags.length === 0 && remove_tags.length === 0)
@@ -11245,6 +11262,15 @@ app.post("/admin/orders/bulk-update", requirePermission('orders'), async (req, r
   const VALID_STAGES = ["new","confirmed","partial","ready","pickup","transit","ofd","delivered","rto","stuck","hold","cancelled","misc","returned"];
   if (stage && !VALID_STAGES.includes(stage))
     return res.status(400).json({ error: "Invalid stage." });
+
+  // Same reason-required gate as the single-order and per-vendor endpoints —
+  // a bulk cancel/misc previously skipped it entirely (every order in the
+  // batch silently got no reason on record), the other gap the single-order
+  // endpoint above also had.
+  if (stage && ['cancelled', 'misc'].includes(stage)) {
+    if (!reason_code || !STAGE_CHANGE_REASON_CODES[reason_code]) return res.status(400).json({ error: "A reason is required to cancel or move an order to Misc." });
+    if (reason_code === 'other' && !remark?.trim()) return res.status(400).json({ error: "Enter a remark for 'Other'." });
+  }
 
   const now = new Date().toISOString();
   const results = { updated: [], failed: [] };
@@ -11296,8 +11322,15 @@ app.post("/admin/orders/bulk-update", requirePermission('orders'), async (req, r
             // so normal pipeline stages (confirmed/ready/etc.) still get picked up
             // by real courier-tracking auto-sync afterward, same as before.
             const stickyOverride = ['misc', 'hold', 'returned'].includes(stage);
-            await OVS.upsert(id, vendor, { stage, updated_at: now, stage_started_at: newStartedAt, warning_sent: fulfilledStages.includes(stage)?0:(existing?.warning_sent||0), penalty_triggered: fulfilledStages.includes(stage)?0:(existing?.penalty_triggered||0), ...(stickyOverride && { manually_overridden: true }) });
+            const reasonExtra = ['cancelled', 'misc'].includes(stage) ? { stage_reason_code: reason_code, stage_remark: remark?.trim() || '' } : {};
+            await OVS.upsert(id, vendor, { stage, updated_at: now, stage_started_at: newStartedAt, warning_sent: fulfilledStages.includes(stage)?0:(existing?.warning_sent||0), penalty_triggered: fulfilledStages.includes(stage)?0:(existing?.penalty_triggered||0), ...(stickyOverride && { manually_overridden: true }), ...reasonExtra });
             logStageEvent({ shopifyId: id, orderName, vendor, fromStage: existing?.stage || null, toStage: stage, awb: existing?.awb || '', actor: 'admin', actorId: bulkActorId, source: 'admin_bulk_update' });
+            if (['cancelled', 'misc'].includes(stage)) {
+              mdb.collection('stage_change_reasons').insertOne({
+                shopify_id: id, vendor_name: vendor, stage, reason_code, reason_label: STAGE_CHANGE_REASON_CODES[reason_code],
+                remark: remark?.trim() || '', changed_by: bulkActorId, changed_at: now,
+              }).catch(() => {});
+            }
           }
         } catch(e) { /* non-fatal */ }
       }

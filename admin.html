@@ -2126,7 +2126,14 @@
       setSavingTags(false);
     };
 
-    const save = async () => {
+    const save = async (reasonCode, remark) => {
+      // Single-vendor orders set stage directly here (multi-vendor orders go
+      // through saveVendorStage per-vendor instead, which already gates
+      // this) — cancel/misc needs a reason on record same as that path.
+      if (['cancelled','misc'].includes(stage) && !reasonCode) {
+        setStageReasonModal({ single: true });
+        return;
+      }
       // Warn before moving a delivered order to misc/returned — it will be excluded from settlement
       if ((stage === 'misc' || stage === 'returned') && (order.stage === 'delivered' || order.deliveryStatus?.toLowerCase() === 'delivered')) {
         const isReturn = stage === 'returned';
@@ -2141,7 +2148,7 @@
       try {
         const r1 = await fetch(`${API}/admin/orders/${order.shopifyId}/stage`, {
           method:'PUT', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
-          body: JSON.stringify({ stage }),
+          body: JSON.stringify({ stage, ...(reasonCode ? { reason_code: reasonCode, remark } : {}) }),
         });
         const r2 = await fetch(`${API}/admin/orders/${order.shopifyId}/meta`, {
           method:'PUT', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
@@ -2149,6 +2156,7 @@
         });
         if (!r1.ok || !r2.ok) throw new Error('Save failed.');
         setMsg({ type:'success', text:'Saved.' });
+        setStageReasonModal(null);
         onUpdated();
       } catch(e) { setMsg({ type:'error', text: e.message }); }
       setSaving(false);
@@ -3253,7 +3261,7 @@
               <span style={{fontSize:11,color:'#ef4444',alignSelf:'center'}}>{nudgeMsg[order.vendors[0]]}</span>
             )}
             {(order.vendors||[]).length <= 1 && (
-              <button className="btn btn-indigo" onClick={save} disabled={saving}>
+              <button className="btn btn-indigo" onClick={()=>save()} disabled={saving}>
                 {saving ? <><span className="spin">↻</span> Saving…</> : '✓ Save Changes'}
               </button>
             )}
@@ -3261,11 +3269,11 @@
         </div>
         {stageReasonModal && (
           <StageReasonModal
-            stage={vendorStages[stageReasonModal.vendor]}
-            orderLabel={`${order.id} · ${stageReasonModal.vendor}`}
-            busy={!!savingVS[stageReasonModal.vendor]}
+            stage={stageReasonModal.single ? stage : vendorStages[stageReasonModal.vendor]}
+            orderLabel={stageReasonModal.single ? order.id : `${order.id} · ${stageReasonModal.vendor}`}
+            busy={stageReasonModal.single ? saving : !!savingVS[stageReasonModal.vendor]}
             onCancel={()=>setStageReasonModal(null)}
-            onConfirm={(reasonCode, remark)=>saveVendorStage(stageReasonModal.vendor, reasonCode, remark)}
+            onConfirm={(reasonCode, remark)=> stageReasonModal.single ? save(reasonCode, remark) : saveVendorStage(stageReasonModal.vendor, reasonCode, remark)}
           />
         )}
       </div>
@@ -6164,6 +6172,7 @@
     const [bulkRmTags,  setBulkRmTags]  = useState([]); // array of tag strings
     const [bulkMsg,     setBulkMsg]     = useState(null);
     const [bulkBusy,    setBulkBusy]    = useState(false);
+    const [stageReasonModal, setStageReasonModal] = useState(null); // {} — bulk cancel/misc needs a reason first
     const [allTags,     setAllTags]     = useState([]);
     const [syncing,   setSyncing]   = useState(false);
     const [syncMsg,   setSyncMsg]   = useState(null);
@@ -6216,8 +6225,14 @@
       }
     }, [selected.size > 0]);
 
-    const applyBulk = async () => {
+    const applyBulk = async (reasonCode, remark) => {
       if (!bulkStage && bulkAddTags.length === 0 && bulkRmTags.length === 0) { setBulkMsg({type:'error',text:'Select a stage or pick tags to add/remove.'}); return; }
+      // Same reason-required gate as everywhere else cancel/misc is set —
+      // bulk from this page previously skipped it entirely.
+      if (['cancelled','misc'].includes(bulkStage) && !reasonCode) {
+        setStageReasonModal({});
+        return;
+      }
       if (bulkStage === 'misc' || bulkStage === 'returned') {
         const affected = orders.filter(o => selected.has(o.shopifyId));
         const names = affected.map(o => o.id).join('\n');
@@ -6235,13 +6250,14 @@
       try {
         const r = await fetch(`${API}/admin/orders/bulk-update`, {
           method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
-          body: JSON.stringify({ order_ids:[...selected], stage:bulkStage||undefined, add_tags:bulkAddTags, remove_tags:bulkRmTags }),
+          body: JSON.stringify({ order_ids:[...selected], stage:bulkStage||undefined, add_tags:bulkAddTags, remove_tags:bulkRmTags, ...(reasonCode ? { reason_code: reasonCode, remark } : {}) }),
         });
         const d = await r.json();
         if (!r.ok) throw new Error(d.error);
         const tagNote = d.stageTag ? ` · tag "${d.stageTag}" added` : '';
         setBulkMsg({type:'success',text:`Updated ${d.updated.length} order${d.updated.length!==1?'s':''}${tagNote}${d.failed.length?' · '+d.failed.length+' failed':''}`});
         clearSelect(); setBulkStage(''); setBulkAddTag(''); setBulkRmTag('');
+        setStageReasonModal(null);
         load();
       } catch(e) { setBulkMsg({type:'error',text:e.message}); }
       setBulkBusy(false);
@@ -6900,7 +6916,7 @@
                 </div>
               );
             })()}
-            <button className="btn btn-indigo btn-sm" onClick={applyBulk} disabled={bulkBusy}>{bulkBusy?<><span className="spin">↻</span> …</>:'✓ Apply'}</button>
+            <button className="btn btn-indigo btn-sm" onClick={()=>applyBulk()} disabled={bulkBusy}>{bulkBusy?<><span className="spin">↻</span> …</>:'✓ Apply'}</button>
             <button className="btn btn-ghost btn-sm" onClick={clearSelect}>✕</button>
             {bulkMsg && <span style={{fontSize:11,color:bulkMsg.type==='success'?'var(--green)':'var(--red)',fontWeight:600}}>{bulkMsg.type==='success'?'✓':'⚠'} {bulkMsg.text}</span>}
           </div>
@@ -7018,6 +7034,15 @@
         )}
 
         {modal && <OrderModal order={modal} token={token} onClose={()=>setModal(null)} onUpdated={()=>{load();setModal(null);}}/>}
+        {stageReasonModal && (
+          <StageReasonModal
+            stage={bulkStage}
+            orderLabel={`${selected.size} order${selected.size!==1?'s':''} selected`}
+            busy={bulkBusy}
+            onCancel={()=>setStageReasonModal(null)}
+            onConfirm={(reasonCode, remark)=>applyBulk(reasonCode, remark)}
+          />
+        )}
       </div>
     );
   }
