@@ -36015,6 +36015,15 @@ app.post('/admin/support/chats/:id/reply', requirePermission('supportchats'), as
   }
   const msg = await SC.addMessage(chat._id, { sender:'admin', sender_name: actorLabel, text: text.trim(), meta: { replied_by: actor } });
 
+  // Agent manually told the customer they've been refunded (not via the
+  // structured Returns "mark completed" flow, just typed straight into the
+  // WA reply box) — tag the linked order "Refunded" on Shopify the same as
+  // the structured flow does, so it's tracked either way. Word-boundary
+  // match so "refund"/"refunding" alone don't trigger it, only "refunded".
+  if (chat.shopify_order_id && /\brefunded\b/i.test(text)) {
+    addShopifyOrderTag(chat.shopify_order_id, 'Refunded').catch(() => {});
+  }
+
   // Close any open ticket for this chat
   await closeSupportTicket(chat._id, actor).catch(() => {});
 
