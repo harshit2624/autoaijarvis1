@@ -9701,7 +9701,15 @@ app.get("/admin/analytics", adminAuth, async (req, res) => {
       // than the 386 total shown, with the gap being exactly the OFD count.
       // Revenue accounting below already treated 'ofd' as dispatched; only
       // this count list didn't, so revenue and order counts disagreed too.
-      const DISPATCHED_STAGES = ['ready','pickup','transit','ofd','delivered','rto'];
+      // 'stuck' included — confirmed live: the frontend's confirmedStages
+      // list already displays a "Stuck" row under the Confirmed bucket
+      // (dashboard card 1), but this array (which "active" sums from) left
+      // it out entirely, so a stuck order was counted in `total` but in
+      // neither `active` nor `notConfirmed` — the Confirmed/Not-Confirmed
+      // percentages silently didn't add up to 100% of all orders (e.g.
+      // 407 confirmed + 22 not-confirmed out of 442 total, 13 stuck orders
+      // just vanishing from the breakdown's own denominator).
+      const DISPATCHED_STAGES = ['ready','pickup','transit','ofd','delivered','rto','stuck'];
       const PENDING_STAGES    = ['confirmed','partial'];
       const DISPATCHED_SET    = new Set(DISPATCHED_STAGES);
       const PENDING_SET       = new Set(PENDING_STAGES);
