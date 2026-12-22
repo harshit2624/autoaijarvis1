@@ -42514,10 +42514,16 @@ const WA_MENUS = {
   // call line, so it doesn't train every first-time query to skip straight
   // to calling.
   support_queue: (offHours = false, showCall = false) => {
-    const callLine = showCall ? '\nNEED IT FASTER?  Give us a WhatsApp call 📞' : '';
-    return offHours
-      ? `${_F}\n▪ C R O S C R O W ▪\nSUPPORT QUEUE\n────────────────\nSTATE  Desk is closed right now. Your query is queued for 11 AM.\n\nHOURS  11 AM – 7 PM (Mon–Sat)${callLine}\n────────────────\n⚠️ SEND YOUR QUERY BELOW\nADD ORDER ID FOR SPEED ⚠️\n${_F}`
-      : `${_F}\n▪ C R O S C R O W ▪\nSUPPORT QUEUE\n────────────────\nSTATE  We'll connect with you soon.\n\nHOURS  11 AM – 7 PM (Mon–Sat)${callLine}\n────────────────\n⚠️ SEND YOUR QUERY BELOW\nADD ORDER ID FOR SPEED ⚠️\n${_F}`;
+    // Call line only during actual support hours — off-hours there's no
+    // one to pick up a call either, so showing it then would be misleading.
+    const callLine = (showCall && !offHours) ? '\nNEED IT FASTER?  Give us a WhatsApp call 📞' : '';
+    // showCall doubles as "this is a repeat ask" — STATE line changes too,
+    // framing it as having moved up the queue rather than just waiting
+    // again, per request.
+    const state = showCall
+      ? (offHours ? "You're on the list — moving you to priority now. Desk opens at 11 AM." : "You're on the list — moving you to priority now.")
+      : (offHours ? 'Desk is closed right now. Your query is queued for 11 AM.' : "We'll connect with you soon.");
+    return `${_F}\n▪ C R O S C R O W ▪\nSUPPORT QUEUE\n────────────────\nSTATE  ${state}\n\nHOURS  11 AM – 7 PM (Mon–Sat)${callLine}\n────────────────\n⚠️ SEND YOUR QUERY BELOW\nADD ORDER ID FOR SPEED ⚠️\n${_F}`;
   },
 };
 
