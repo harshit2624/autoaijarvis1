@@ -38723,6 +38723,13 @@ app.post('/webhooks/whatsapp-cloud', async (req, res) => {
         const outChat = await mdb.collection('support_chats').findOne({ whatsapp_sender: outSender }, { sort: { updated_at: -1 } });
         if (!outChat) continue;
         await SC.addMessage(outChat._id, { sender: 'admin', text: outText });
+        // Same "Refunded" tag the dashboard reply box triggers — an agent
+        // typing it straight into the actual WhatsApp Business app (instead
+        // of the support panel) still goes through this echo, so it needs
+        // the same hook or that path would silently never tag anything.
+        if (outChat.shopify_order_id && /\brefunded\b/i.test(outText)) {
+          addShopifyOrderTag(outChat.shopify_order_id, 'Refunded').catch(() => {});
+        }
         const _pauseUntil1h = Date.now() + 1 * 60 * 60 * 1000;
         await mdb.collection('support_chats').updateOne(
           { _id: outChat._id },
@@ -42926,6 +42933,9 @@ async function startBaileysBot() {
               );
               if (outChat) {
                 await SC.addMessage(outChat._id, { sender: 'admin', text: outText });
+                if (outChat.shopify_order_id && /\brefunded\b/i.test(outText)) {
+                  addShopifyOrderTag(outChat.shopify_order_id, 'Refunded').catch(() => {});
+                }
                 // Always keep bot paused 1h from last admin message, resolved or not
                 const _resolve6h = Date.now() + 1 * 60 * 60 * 1000;
                 const wasAlreadyResolved = !!outChat.resolved;
