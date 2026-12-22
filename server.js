@@ -288,7 +288,7 @@ const EA = {
 
 const BRAND = {
   async get() {
-    return (await mdb.collection('branding').findOne({}, { projection: { _id: 0 } })) || { theme: 'midnight', accent_color: '', logo_url: '', icon_style: 'emoji', font_style: 'mono' };
+    return (await mdb.collection('branding').findOne({}, { projection: { _id: 0 } })) || { theme: 'midnight', accent_color: '', logo_url: '', icon_style: 'emoji', font_style: 'sans' };
   },
   async save(fields) {
     await mdb.collection('branding').updateOne({}, { $set: { ...fields, _updated: new Date() } }, { upsert: true });
@@ -35902,7 +35902,26 @@ app.get('/admin/support/tickets', requirePermission('supportchats'), async (req,
       const matched = digits.length === 10 ? phoneMatches[digits] : null;
       return { ...t, customer_name: t.customer_name || matched?.customer_name || null, order_name: t.order_name || matched?.order_name || null };
     });
-    res.json({ tickets: enriched });
+
+    // Summary counts for the pills/cards — scoped to "active" (open/in_progress/
+    // overdue) tickets regardless of the category filter applied above, so a
+    // pill can show "0" for a category with nothing in it, plus how many
+    // tickets were resolved today overall (not scoped to filter/category).
+    const todayStartIST = new Date();
+    todayStartIST.setUTCHours(todayStartIST.getUTCHours() - 5, todayStartIST.getUTCMinutes() - 30, 0, 0); // approx IST midnight
+    if (todayStartIST.getTime() > Date.now()) todayStartIST.setDate(todayStartIST.getDate() - 1);
+    const [categoryCounts, resolvedToday] = await Promise.all([
+      mdb.collection('support_tickets').aggregate([
+        { $match: { status: { $in: ['open', 'in_progress', 'overdue'] } } },
+        { $group: { _id: '$issue_category', count: { $sum: 1 } } },
+      ]).toArray(),
+      mdb.collection('support_tickets').countDocuments({ status: 'closed', closed_at: { $gte: todayStartIST.toISOString() } }),
+    ]);
+    const counts_by_category = {};
+    let total_active = 0;
+    for (const c of categoryCounts) { counts_by_category[c._id || 'general'] = c.count; total_active += c.count; }
+
+    res.json({ tickets: enriched, stats: { total_active, resolved_today: resolvedToday, counts_by_category } });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
