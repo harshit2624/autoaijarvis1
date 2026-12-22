@@ -2285,6 +2285,7 @@
   function Orders({ orders, loading, onOpenOrder, token, onRefresh, stats, period, onPeriodChange }) {
     const [search, setSearch]   = useState('');
     const [stage,  setStage]    = useState('all');
+    const [filterPayment, setFilterPayment] = useState('all'); // all | prepaid | cod | partial
     const [sort,   setSort]     = useState('date');
     const [dir,    setDir]      = useState('desc');
     const [page,   setPage]     = useState(1);
@@ -2347,6 +2348,11 @@
         else if(stage==='rr_exchanged')        l=l.filter(o=>o.rrStage==='exchanged');
         else l=l.filter(o=>(o.stage||'new')===stage);
       }
+      // Payment-type filter — same paymentType/advancePaid split admin's
+      // Orders page uses, so "Partial" means the same thing in both panels.
+      if(filterPayment==='prepaid') l=l.filter(o=>o.paymentType==='prepaid');
+      else if(filterPayment==='cod') l=l.filter(o=>o.paymentType!=='prepaid' && !(o.advancePaid>0));
+      else if(filterPayment==='partial') l=l.filter(o=>o.advancePaid>0);
       const orderNum = o => parseInt(String(o.id).replace(/\D/g,''),10) || 0;
       l.sort((a,b)=>{
         if(sort==='amount')return dir==='desc'?b.myRevenue-a.myRevenue:a.myRevenue-b.myRevenue;
@@ -2363,7 +2369,17 @@
         return dir==='desc'?orderNum(b)-orderNum(a):orderNum(a)-orderNum(b);
       });
       return l;
-    },[pool,search,stage,sort,dir]);
+    },[pool,search,stage,filterPayment,sort,dir]);
+
+    // Counts for the payment pills — based on the search-filtered pool only
+    // (not the current stage/payment selection), so each pill always shows
+    // how many of this vendor's orders overall match that payment type.
+    const paymentCounts = useMemo(() => ({
+      all: pool.length,
+      prepaid: pool.filter(o=>o.paymentType==='prepaid').length,
+      cod: pool.filter(o=>o.paymentType!=='prepaid' && !(o.advancePaid>0)).length,
+      partial: pool.filter(o=>o.advancePaid>0).length,
+    }), [pool]);
 
     const pages = Math.max(1,Math.ceil(filtered.length/PER));
     const cur   = Math.min(page,pages);
@@ -2509,6 +2525,21 @@
                 </button>
               );
             })}
+          </div>
+
+          {/* Payment-type filter — same placement/style as admin's Orders page */}
+          <div style={{display:'flex',gap:6,overflowX:'auto',paddingTop:6,paddingBottom:4,WebkitOverflowScrolling:'touch',scrollbarWidth:'none'}}>
+            {['all','prepaid','cod','partial'].map(p=>(
+              <button key={p} onClick={()=>{setFilterPayment(p);setPage(1);}} style={{
+                flexShrink:0, padding:'4px 10px', borderRadius:20, border:'none', cursor:'pointer',
+                fontSize:11, fontWeight:600, whiteSpace:'nowrap', fontFamily:'var(--font-family)',
+                background: filterPayment===p ? (p==='prepaid'?'#10b981':p==='cod'?'#f59e0b':p==='partial'?'#a78bfa':'var(--green)') : 'var(--bg-card2)',
+                color: filterPayment===p ? (p==='all'?'var(--on-green)':'#000') : 'var(--text-muted)',
+                transition:'all 0.15s',
+              }}>
+                {p==='all'?'All Payments':p==='prepaid'?'Prepaid':p==='cod'?'COD':'Partial'} <span style={{opacity:0.7}}>{paymentCounts[p]}</span>
+              </button>
+            ))}
           </div>
         </div>
 
