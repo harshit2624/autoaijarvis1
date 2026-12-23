@@ -11545,6 +11545,29 @@ app.get("/admin/cancellation-requests", requirePermission('orders'), async (req,
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Shared by every "admin resolved a vendor-submitted request" notification
+// (cancellation requests, self-ship/courier-unserviceable requests) — these
+// previously told the vendor nothing at all once admin approved/rejected,
+// so the vendor had no way to know except checking back manually. Session-
+// first (free) if the vendor messaged us within 24h, falling back to a
+// Meta-approved template otherwise, same pattern used everywhere else a
+// vendor gets proactively messaged.
+async function notifyVendorRequestResolved(vendorName, orderName, outcomeText, templateName) {
+  try {
+    const vp = await mdb.collection('vendor_profiles').findOne({ vendor_name: vendorName }, { projection: { phone: 1 } });
+    const phone10 = (vp?.phone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
+    if (phone10.length !== 10) return;
+    const jid = `91${phone10}@s.whatsapp.net`;
+    let r;
+    if (await waVendorHasOpenSession(vendorName)) {
+      r = await waCloudSendSession(jid, { text: `Hi ${vendorName},\n\nUpdate on order ${orderName}: ${outcomeText}` });
+    }
+    if (!r?.sent) {
+      r = await sendWACloudTemplate({ phone10, templateName, bodyParams: [orderName, outcomeText] });
+    }
+  } catch (e) { console.error('notifyVendorRequestResolved error:', e.message); }
+}
+
 app.post("/admin/cancellation-requests/:id/approve", requirePermission('orders'), async (req, res) => {
   try {
     const id = parseInt(req.params.id);
@@ -11584,6 +11607,7 @@ app.post("/admin/cancellation-requests/:id/approve", requirePermission('orders')
       resolved_at: now, resolved_by: req.staffUsername || 'admin',
     } });
     auditLog("admin", "cancellation_request_approved", cr.shopify_id, { vendor_name: cr.vendor_name, penalty_amount: amount });
+    notifyVendorRequestResolved(cr.vendor_name, cr.order_name, amount > 0 ? `Approved — order cancelled, ₹${amount} penalty confirmed.` : 'Approved — order cancelled, no penalty.', WA_TPL.VENDOR_CANCELLATION_RESOLVED).catch(() => {});
     res.json({ success: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -11601,6 +11625,7 @@ app.post("/admin/cancellation-requests/:id/reject", requirePermission('orders'),
       status: 'rejected', admin_note: admin_note || '', resolved_at: now, resolved_by: req.staffUsername || 'admin',
     } });
     auditLog("admin", "cancellation_request_rejected", cr.shopify_id, { vendor_name: cr.vendor_name });
+    notifyVendorRequestResolved(cr.vendor_name, cr.order_name, `Rejected${admin_note ? ': ' + admin_note : ''} — order stays as-is.`, WA_TPL.VENDOR_CANCELLATION_RESOLVED).catch(() => {});
     res.json({ success: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -32899,7 +32924,22 @@ app.post("/admin/return-requests/:id/refund-fee", requirePermission('returns'), 
     }
     const digits = normalizePhone(rr.customer_phone || '');
     if (digits.length === 10) {
-      waCloudSendSession(`91${digits}@s.whatsapp.net`, { text: `Hi ${rr.customer_name || 'there'}! We've refunded your ₹${amount.toFixed(0)} return/exchange fee for order ${rr.order_name || ''} back to your original payment method — it should reflect within a few days.` }).catch(() => {});
+      // Session-first (free, instant) if the customer messaged us within
+      // 24h, falling back to the Meta-approved template otherwise — same
+      // pattern as every other customer-facing proactive send (see
+      // waCustomerHasOpenSession's own comment). This used to go straight
+      // to a free-session send with zero fallback, so it silently never
+      // reached anyone outside their 24h window.
+      const firstName = (rr.customer_name || 'there').split(' ')[0];
+      (async () => {
+        let r;
+        if (await waCustomerHasOpenSession(digits)) {
+          r = await waCloudSendSession(`91${digits}@s.whatsapp.net`, { text: `Hi ${firstName}! We've refunded your ₹${amount.toFixed(0)} return/exchange fee for order ${rr.order_name || ''} back to your original payment method — it should reflect within a few days.` });
+        }
+        if (!r?.sent) {
+          await sendWACloudTemplate({ phone10: digits, templateName: WA_TPL.RR_FEE_REFUNDED, bodyParams: [firstName, amount.toFixed(0), rr.order_name || ''] });
+        }
+      })().catch(() => {});
     }
 
     res.json({ success: true, fee_refund: feeRefund });
@@ -32992,7 +33032,24 @@ async function sendCourierUnserviceableNotice(rr, { addressId, customAddress, me
   const digits = normalizePhone(rr.customer_phone || '');
   let waSent = false;
   if (digits.length === 10) {
-    const r = await waCloudSendSession(`91${digits}@s.whatsapp.net`, { text: finalMessage }).catch(() => ({ sent: false }));
+    // Session-first if the customer messaged us within 24h (carries the
+    // exact custom message, address and all), falling back to the
+    // Meta-approved template otherwise — this used to be free-session-only
+    // with no fallback at all, so it silently never reached anyone outside
+    // their 24h window (confirmed live on order #4405 — both attempts came
+    // back from Meta as "Re-engagement message" failures, and nothing was
+    // ever retried). The fallback template can't carry the full custom
+    // text/address as a param, so it just points the customer to check
+    // their email, which already got the full message.
+    let r;
+    if (await waCustomerHasOpenSession(digits)) {
+      r = await waCloudSendSession(`91${digits}@s.whatsapp.net`, { text: finalMessage });
+    }
+    if (!r?.sent) {
+      const firstName = (rr.customer_name || 'there').split(' ')[0];
+      const typeLabel = rr.type === 'exchange' ? 'exchange' : 'return';
+      r = await sendWACloudTemplate({ phone10: digits, templateName: WA_TPL.RR_COURIER_UNSERVICEABLE, bodyParams: [firstName, typeLabel, rr.order_name || rr.shopify_order_id || ''] });
+    }
     waSent = !!r?.sent;
   }
 
@@ -33074,6 +33131,7 @@ app.post("/admin/courier-unserviceable-requests/:id/approve", requirePermission(
     const now = new Date().toISOString();
     await mdb.collection('courier_unserviceable_requests').updateOne({ id: cur.id }, { $set: { status: 'approved', resolved_at: now, resolved_by: req.staffUsername || 'admin' } });
     auditLog(req.staffUsername || 'admin', 'courier_unserviceable_approved', cur.request_id, { address: entry.address });
+    notifyVendorRequestResolved(cur.vendor_name, cur.order_name, 'Approved — the customer has been notified to self-ship.', WA_TPL.VENDOR_SELFSHIP_RESOLVED).catch(() => {});
     res.json({ success: true, ...entry });
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
@@ -33086,6 +33144,7 @@ app.post("/admin/courier-unserviceable-requests/:id/reject", requirePermission('
     const now = new Date().toISOString();
     await mdb.collection('courier_unserviceable_requests').updateOne({ id: cur.id }, { $set: { status: 'rejected', resolved_at: now, resolved_by: req.staffUsername || 'admin', admin_note: req.body?.admin_note || '' } });
     auditLog(req.staffUsername || 'admin', 'courier_unserviceable_rejected', cur.request_id, { admin_note: req.body?.admin_note || '' });
+    notifyVendorRequestResolved(cur.vendor_name, cur.order_name, `Rejected${req.body?.admin_note ? ': ' + req.body.admin_note : ''}.`, WA_TPL.VENDOR_SELFSHIP_RESOLVED).catch(() => {});
     res.json({ success: true });
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
@@ -38868,6 +38927,13 @@ const WA_TPL = {
   RR_REFUND_APPROVED: 'rr_refund_approved_v2',
   RR_EXCHANGE_SENT: 'rr_exchange_sent_v2',
   RR_QC_NOT_CLEARED: 'rr_qc_not_cleared_v2',
+  // Pending Meta approval — see project_wa_template_pending_approvals memory.
+  // Code already references these (session-first, falls back here) so they
+  // start working the moment Meta approves them, no further code change.
+  RR_COURIER_UNSERVICEABLE: 'rr_courier_unserviceable_v1',
+  RR_FEE_REFUNDED: 'rr_fee_refunded_v1',
+  VENDOR_CANCELLATION_RESOLVED: 'vendor_cancellation_resolved_v1',
+  VENDOR_SELFSHIP_RESOLVED: 'vendor_selfship_resolved_v1',
   RR_STORE_CREDIT_ISSUED: 'rr_store_credit_issued_v2',
   RR_APPROVED: 'rr_approved_v2',
   ADMIN_ALERT: 'ops_notification',
@@ -38993,6 +39059,8 @@ const WA_TPL_CUSTOMER_META = {
   [WA_TPL.RR_REFUND_APPROVED]:          { emoji: '💰', label: 'Refund approved', orderIdx: 0 },
   [WA_TPL.RR_EXCHANGE_SENT]:            { emoji: '🔄', label: 'Exchange shipped', orderIdx: 0 },
   [WA_TPL.RR_QC_NOT_CLEARED]:           { emoji: '⚠️', label: 'Quality check not cleared', orderIdx: 0 },
+  [WA_TPL.RR_COURIER_UNSERVICEABLE]:    { emoji: '📪', label: 'Courier unserviceable — self-ship', orderIdx: 2 },
+  [WA_TPL.RR_FEE_REFUNDED]:             { emoji: '💳', label: 'Return/exchange fee refunded', orderIdx: 2 },
   [WA_TPL.RR_STORE_CREDIT_ISSUED]:      { emoji: '💰', label: 'Store credit issued', orderIdx: 0 },
   [WA_TPL.ABANDONED_CART_TOUCH2]:       { emoji: '🛒', label: 'Abandoned cart reminder', orderIdx: null },
   [WA_TPL.ABANDONED_CART_TOUCH3]:       { emoji: '🛒', label: 'Abandoned cart reminder (final)', orderIdx: null },
