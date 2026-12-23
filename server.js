@@ -32768,16 +32768,34 @@ app.post("/admin/return-requests/:id/store-credit", requirePermission('returns')
 
 // ── Refund the RR fee (₹199, collected via Razorpay) back to the customer's
 // original payment method ─────────────────────────────────────────────────
-// Razorpay's refund API (POST /v1/payments/{id}/refund) doesn't need to wait
-// for Razorpay's own settlement/remittance cycle to CROSCROW's bank account —
-// Razorpay fronts the refund from their own float immediately and nets it
-// against the next settlement, so this can run the moment admin decides to
-// refund, with no "wait 24h for remittance first" step. `speed: 'optimum'`
-// asks for an instant refund (typically seconds, on UPI/cards where
-// Razorpay's instant-refund network supports it) and automatically falls
-// back to Razorpay's own normal processing (standard few-day bank cycle) for
+// Razorpay's refund API (POST /v1/payments/{id}/refund) debits CROSCROW's own
+// Razorpay ACCOUNT BALANCE, not CROSCROW's bank account — it is NOT fronted
+// from some separate float. If a payment already settled out to the bank
+// days ago, that money is no longer sitting in the Razorpay balance, and a
+// refund can fail outright with an insufficient-balance error (confirmed:
+// account balance was ₹179.45 when a ₹199 fee refund failed on 2026-12-24).
+// There's no automatic bank clawback either way — a failure here just means
+// retry once incoming payments replenish the balance, or top up a Reserve
+// Balance from the Razorpay Dashboard. `speed: 'optimum'` asks for an
+// instant refund (typically seconds, on UPI/cards where Razorpay's
+// instant-refund network supports it) and automatically falls back to
+// Razorpay's own normal processing (standard few-day bank cycle) for
 // payment methods/amounts it doesn't support instant refunds for — never an
-// error, just a different speed, so no special-casing needed here.
+// error by itself, just a different speed.
+// The razorpay SDK doesn't throw real Error objects — its internal
+// normalizeError() throws a plain { statusCode, error } object with NO
+// `.message` property at all (confirmed in node_modules/razorpay/dist/api.js).
+// Reading `.message` off that (as this endpoint used to) silently gives
+// `undefined`, which JSON.stringify then DROPS from the response body
+// entirely — so the client saw `{}`, built `new Error(undefined)` (message
+// `''`), and the modal's `{err && <div>...}` never rendered since an empty
+// string is falsy. That's exactly why a failed refund (e.g. insufficient
+// Razorpay balance) showed neither an error nor a success message. Always
+// pull the real text from Razorpay's own `.error.description` first.
+function razorpayErrorMessage(err, fallback = 'Request failed.') {
+  return err?.error?.description || err?.error?.reason || err?.message || fallback;
+}
+
 app.post("/admin/return-requests/:id/refund-fee", requirePermission('returns'), async (req, res) => {
   try {
     const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { _id: 0 } });
@@ -32792,8 +32810,17 @@ app.post("/admin/return-requests/:id/refund-fee", requirePermission('returns'), 
       refund = await rzp.payments.refund(rr.payment_id, { amount: Math.round(amount * 100), speed: 'optimum', notes: { request_id: rr.request_id, order_name: rr.order_name || '', reason: req.body?.notes || 'Return/exchange fee refund' } });
     } catch (e) {
       // 'optimum' can be rejected outright for some payment methods — retry
-      // on Razorpay's normal (non-instant) processing instead of failing.
-      refund = await rzp.payments.refund(rr.payment_id, { amount: Math.round(amount * 100), speed: 'normal', notes: { request_id: rr.request_id, order_name: rr.order_name || '', reason: req.body?.notes || 'Return/exchange fee refund' } });
+      // on Razorpay's normal (non-instant) processing instead of failing
+      // outright. If THIS also fails (e.g. insufficient Razorpay account
+      // balance — refunds debit your Razorpay balance, not your bank, so a
+      // payment that's already settled out can leave too little to refund
+      // from), surface that real reason via razorpayErrorMessage below
+      // instead of the generic 'optimum' failure.
+      try {
+        refund = await rzp.payments.refund(rr.payment_id, { amount: Math.round(amount * 100), speed: 'normal', notes: { request_id: rr.request_id, order_name: rr.order_name || '', reason: req.body?.notes || 'Return/exchange fee refund' } });
+      } catch (e2) {
+        throw new Error(razorpayErrorMessage(e2, 'Refund failed — check Razorpay account balance.'));
+      }
     }
 
     const now = new Date().toISOString();
@@ -32812,8 +32839,9 @@ app.post("/admin/return-requests/:id/refund-fee", requirePermission('returns'), 
 
     res.json({ success: true, fee_refund: feeRefund });
   } catch (err) {
-    console.error('❌ RR fee refund error:', err.message);
-    res.status(400).json({ error: err.message });
+    const message = razorpayErrorMessage(err, 'Refund failed.');
+    console.error('❌ RR fee refund error:', message, err?.error || err);
+    res.status(400).json({ error: message });
   }
 });
 
