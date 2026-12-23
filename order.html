@@ -1494,6 +1494,15 @@ function renderTrack(d) {
       rows += `<div class="summary-row"><span class="summary-label">New order total (after edit)</span><span class="summary-val">₹${fmt(pd.new_total)}</span></div>`;
       rows += `<div class="summary-row"><span class="summary-label" style="color:${isRefund?'var(--green,#16a34a)':'#b45309'};font-weight:600">${isRefund?'Refund due to you':'Extra amount due from you'}</span><span class="summary-val" style="color:${isRefund?'var(--green,#16a34a)':'#b45309'};font-weight:700">₹${fmt(pd.amount)}</span></div>`;
     }
+    if ((d.refunds||[]).length > 0) {
+      for (const rf of d.refunds) {
+        const label = rf.type === 'bank_transfer' ? 'Refund (bank transfer)' : 'Refund (store credit)';
+        const sub = rf.type === 'bank_transfer'
+          ? (rf.issued_at ? new Date(rf.issued_at).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}) : '')
+          : (rf.code ? `code ${rf.code}` : '');
+        rows += `<div class="summary-row"><span class="summary-label" style="color:var(--green,#16a34a);font-weight:600">${esc(label)}${sub?` <span style="font-weight:400;color:var(--muted)">(${esc(sub)})</span>`:''}</span><span class="summary-val" style="color:var(--green,#16a34a);font-weight:700">₹${fmt(rf.amount)}</span></div>`;
+      }
+    }
     card.innerHTML = rows;
   })();
 

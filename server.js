@@ -157,6 +157,8 @@ async function startServer() {
       mdb.collection("order_penalties").createIndex({ shopify_id: 1, vendor_name: 1 }),
       mdb.collection("vendor_cancellation_requests").createIndex({ shopify_id: 1, vendor_name: 1 }),
       mdb.collection("vendor_cancellation_requests").createIndex({ status: 1 }),
+      mdb.collection("refunds").createIndex({ shopify_id: 1 }),
+      mdb.collection("refunds").createIndex({ created_at: -1 }),
       mdb.collection("order_notes").createIndex({ shopify_id: 1 }),
       mdb.collection("delay_remarks").createIndex({ shopify_id: 1, vendor_name: 1 }),
       mdb.collection("croscrow_profile").createIndex({ id: 1 }, { unique: true }),
@@ -11448,6 +11450,18 @@ const CANCEL_REQUEST_REASONS = {
   other:               { label: 'Other',                           cod: null, prepaid: null },
 };
 
+// Reason vocabulary for the Refunds section (store credit + manual bank
+// refunds) — shown as a required dropdown wherever a refund is issued/logged,
+// and stored on every refunds doc so the Refunds page can filter/report by it.
+const REFUND_REASON_CODES = {
+  rto:              'RTO (returned to origin)',
+  cancelled:        'Order cancelled',
+  oos:              'Out of stock',
+  customer_request: 'Customer requested refund',
+  pricing_error:    'Pricing / listing error',
+  other:            'Other',
+};
+
 // ── POST /vendor/orders/:shopifyId/cancellation-request ───────────────────
 app.post("/vendor/orders/:shopifyId/cancellation-request", vendorAuth, async (req, res) => {
   try {
@@ -17496,14 +17510,75 @@ app.get("/admin/orders/:id/return-override", requirePermission('orders'), async 
 // whole order's line items when none are given, same as the WA path.
 app.post("/admin/orders/:id/issue-store-credit", requireAnyPermission(['orders','supportchats']), async (req, res) => {
   try {
-    const { amount, reason, lineItemIds } = req.body || {};
+    const { amount, reason, reason_code, lineItemIds } = req.body || {};
+    if (reason_code && !REFUND_REASON_CODES[reason_code]) return res.status(400).json({ error: 'Invalid reason_code.' });
     const { orders } = await shopifyREST(`/orders.json?ids=${req.params.id}&limit=1&status=any`);
     const order = orders?.[0];
     if (!order) return res.status(404).json({ error: 'Order not found.' });
-    const result = await adminIssueStoreCreditForOrder(order, reason || 'Store credit issued via support inbox', lineItemIds, amount);
-    auditLog(req.staffUsername || 'admin', 'store_credit_issued', req.params.id, { amount, reason });
+    const result = await adminIssueStoreCreditForOrder(order, reason || 'Store credit issued via support inbox', lineItemIds, amount, { reasonCode: reason_code, source: 'admin_panel', issuedBy: req.staffUsername || 'admin' });
+    auditLog(req.staffUsername || 'admin', 'store_credit_issued', req.params.id, { amount, reason, reason_code });
     res.json({ success: true, result });
   } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
+// Manually log a refund already processed outside Shopify (bank transfer /
+// UPI for a COD order, typically) — doesn't move any money itself, just
+// records it so it shows up in the Refunds section and on the customer's
+// own order-status page instead of living only in WhatsApp chat history.
+app.post("/admin/orders/:id/bank-refund", requireAnyPermission(['orders','supportchats']), async (req, res) => {
+  try {
+    const { amount, reason_code, reason_note, bank_reference, lineItemIds } = req.body || {};
+    if (!(parseFloat(amount) > 0)) return res.status(400).json({ error: 'A positive amount is required.' });
+    if (!reason_code || !REFUND_REASON_CODES[reason_code]) return res.status(400).json({ error: 'Valid reason_code required.' });
+    const { orders } = await shopifyREST(`/orders.json?ids=${req.params.id}&limit=1&status=any`);
+    const order = orders?.[0];
+    if (!order) return res.status(404).json({ error: 'Order not found.' });
+
+    const now = new Date().toISOString();
+    const refundId = newRefundId();
+    const scopedIds = (lineItemIds && lineItemIds.length) ? lineItemIds.map(String) : (order.line_items || []).map(li => String(li.id));
+    const doc = {
+      refund_id: refundId, shopify_id: String(order.id), order_name: order.name,
+      line_item_ids: scopedIds,
+      vendor_names: [...new Set((order.line_items || []).filter(li => scopedIds.includes(String(li.id))).map(li => li.vendor).filter(Boolean))],
+      type: 'bank_transfer', amount: parseFloat(amount), currency: order.currency || 'INR',
+      reason_code, reason_note: reason_note || '', bank_reference: bank_reference || '',
+      status: 'completed', source: 'admin_panel', request_id: null,
+      customer_email: order.email || '', customer_name: _adminCmdCustomerName(order),
+      issued_by: req.staffUsername || 'admin', issued_at: now, created_at: now,
+    };
+    await mdb.collection('refunds').insertOne(doc);
+    addShopifyOrderTag(order.id, 'Refunded').catch(() => {});
+    auditLog(req.staffUsername || 'admin', 'bank_refund_logged', refundId, { shopify_id: order.id, amount, reason_code, bank_reference });
+    res.json({ success: true, refund: doc });
+  } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
+// Admin Refunds section — every structured refund (store credit or manual
+// bank transfer) plus any order tagged "Refunded" on Shopify that has no
+// structured entry yet (e.g. a support agent toggled the tag directly) so
+// those don't go untracked; the admin can backfill a bank-refund entry for
+// one of those straight from this list.
+app.get("/admin/refunds", requirePermission('orders'), async (req, res) => {
+  try {
+    const refundDocs = await mdb.collection('refunds').find({}, { projection: { _id: 0 } }).sort({ created_at: -1 }).toArray();
+    const recordedIds = new Set(refundDocs.map(r => r.shopify_id));
+    const allOrders = await fetchAllOrders('any');
+    const taggedUnrecorded = allOrders
+      .filter(o => !recordedIds.has(String(o.id)) && (o.tags || '').toLowerCase().split(',').map(t => t.trim()).some(t => t.includes('refund')))
+      .map(o => ({
+        refund_id: null, shopify_id: String(o.id), order_name: o.name,
+        line_item_ids: (o.line_items || []).map(li => String(li.id)),
+        vendor_names: [...new Set((o.line_items || []).map(li => li.vendor).filter(Boolean))],
+        type: null, amount: null, currency: o.currency || 'INR',
+        reason_code: null, reason_note: '', code: null, bank_reference: null,
+        status: 'unrecorded', source: 'shopify_tag', request_id: null,
+        customer_email: o.email || '', customer_name: `${o.customer?.first_name || ''} ${o.customer?.last_name || ''}`.trim(),
+        issued_by: null, issued_at: null, created_at: o.updated_at || o.created_at,
+      }));
+    const all = [...refundDocs, ...taggedUnrecorded].sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+    res.json({ refunds: all, reasons: REFUND_REASON_CODES });
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 // Vendor: get + post notes
@@ -29859,6 +29934,14 @@ app.get("/order/lookup", async (req, res) => {
         direction: editPriceDiff.direction,
         amount: editPriceDiff.amount,
       } : null,
+      // Every refund issued on this order (store credit code or a manually
+      // logged bank-transfer refund) — shown on the customer tracking page
+      // so "where's my refund" doesn't need a support ping once admin has
+      // already recorded it here.
+      refunds: await mdb.collection('refunds').find(
+        { shopify_id: String(order.id) },
+        { projection: { _id: 0, type: 1, amount: 1, currency: 1, reason_code: 1, code: 1, status: 1, issued_at: 1 } }
+      ).sort({ issued_at: -1 }).toArray(),
     });
   } catch (e) {
     console.error('❌ /order/lookup:', e.message);
@@ -38991,7 +39074,70 @@ async function findOpenReturnRR(order) {
   );
 }
 
-async function adminIssueStoreCreditForOrder(order, reason, lineItemIds, amount) {
+// Unique id for a `refunds` ledger entry — distinct prefix from RR-/RF so it
+// never collides with or is mistaken for an actual return/exchange request.
+function newRefundId() {
+  return `RF-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(Math.random() * 9000 + 1000)}`;
+}
+
+// Issue store credit on an order that has NO existing return/exchange
+// request at all — used to spin up a throwaway admin-generated RR just to
+// hang the credit off of, which fired the full "request received" →
+// "approved" WA/email sequence on an order nobody actually returned
+// anything on (confusing — the customer got a return-request lifecycle
+// for something that was never a return). Computes the discount-aware
+// amount directly, issues the real Shopify discount code, logs it to both
+// the existing store_credits ledger (unchanged, for reporting continuity)
+// and the new `refunds` collection, and sends exactly one notification
+// (the credit-issued one) — no return-request noise.
+async function issueStoreCreditDirectNoRR(order, lineItemIds, amountOverride, { reasonCode, reasonNote, source, issuedBy } = {}) {
+  const customerId = order?.customer?.id;
+  if (!customerId) throw new Error('Could not find a Shopify customer on this order — store credit requires a registered customer account.');
+
+  const pseudoRR = { items: (order.line_items || []).filter(li => lineItemIds.includes(String(li.id))).map(li => ({ line_item_id: li.id, variant_id: li.variant_id, price: li.price, qty: li.quantity })) };
+  const { grossAmount, netAmount, discountDetected, defaultAmount } = computeRRCreditAmounts(pseudoRR, order);
+  const amount = parseFloat(amountOverride) > 0 ? parseFloat(amountOverride) : defaultAmount;
+  const currency = order.currency || 'INR';
+  const credit = await createShopifyDiscountCode(customerId, amount, currency, order.name);
+
+  const now = new Date().toISOString();
+  const refundId = newRefundId();
+  const customerName = _adminCmdCustomerName(order);
+  const customerPhone = normalizePhone(order.shipping_address?.phone || order.billing_address?.phone || order.phone || '');
+
+  await mdb.collection('store_credits').insertOne({
+    request_id: refundId,
+    shopify_order_id: String(order.id),
+    shopify_customer_id: String(customerId),
+    customer_email: order.email || '',
+    customer_name: customerName,
+    amount, currency, code: credit.code,
+    min_order_amount: credit.minOrderAmount, price_rule_id: credit.priceRuleId, discount_code_id: credit.discountCodeId,
+    gross_amount: grossAmount, net_amount: netAmount, discount_detected: discountDetected,
+    issued_by: issuedBy || 'admin', issued_at: now,
+  });
+
+  await mdb.collection('refunds').insertOne({
+    refund_id: refundId, shopify_id: String(order.id), order_name: order.name,
+    line_item_ids: lineItemIds,
+    vendor_names: [...new Set((order.line_items || []).filter(li => lineItemIds.includes(String(li.id))).map(li => li.vendor).filter(Boolean))],
+    type: 'store_credit', amount, currency,
+    reason_code: reasonCode || 'other', reason_note: reasonNote || '',
+    code: credit.code, status: 'completed', source: source || 'admin_panel', request_id: null,
+    customer_email: order.email || '', customer_name: customerName,
+    issued_by: issuedBy || 'admin', issued_at: now, created_at: now,
+  });
+
+  const pseudoDoc = { request_id: refundId, shopify_order_id: String(order.id), order_name: order.name, customer_email: order.email || '', customer_name: customerName, customer_phone: customerPhone, type: 'return' };
+  sendRREmail('store_credit', pseudoDoc, { amount, code: credit.code, minOrderAmount: credit.minOrderAmount, currency }).catch(e => console.error('direct store-credit email error:', e.message));
+  sendRRWANotif(pseudoDoc, 'store_credit_issued', { amount, code: credit.code }).catch(() => {});
+  auditLog(issuedBy || 'admin', 'store_credit_issued_direct', refundId, { shopify_id: order.id, amount, currency, code: credit.code });
+
+  return { amount, currency, code: credit.code, minOrderAmount: credit.minOrderAmount, grossAmount, netAmount, discountDetected, refund_id: refundId };
+}
+
+async function adminIssueStoreCreditForOrder(order, reason, lineItemIds, amount, opts = {}) {
+  const { reasonCode, source = 'admin_panel', issuedBy = 'admin' } = opts;
   let rr = await findOpenReturnRR(order);
   let additional = false;
   if (!rr) {
@@ -39010,10 +39156,32 @@ async function adminIssueStoreCreditForOrder(order, reason, lineItemIds, amount)
   // Store credit keeps its original "whole order" behavior regardless of
   // item/vendor count — unlike exchange/return, it was never asked to
   // require explicit item selection, so default to every item when the
-  // caller didn't pin any (avoids adminCreateRR's needs-selection guard).
+  // caller didn't pin any.
   const scLineItemIds = lineItemIds && lineItemIds.length ? lineItemIds : (order.line_items || []).map(li => String(li.id));
-  if (!rr) [rr] = await adminCreateRR({ order, type: 'return', lineItemIds: scLineItemIds, reason: reason || 'Admin-issued store credit via WhatsApp' });
-  return issueStoreCreditForRR(rr.request_id, amount, { additional });
+
+  if (rr) {
+    // A return/exchange request already exists on this order — reuse it
+    // instead of creating a second one. issueStoreCreditForRR already sends
+    // exactly one notification (store-credit-issued), never the
+    // submitted/approved sequence, since that belongs to the RR's own
+    // original creation, not to crediting it.
+    const result = await issueStoreCreditForRR(rr.request_id, amount, { additional });
+    await mdb.collection('refunds').insertOne({
+      refund_id: newRefundId(), shopify_id: String(order.id), order_name: order.name,
+      line_item_ids: scLineItemIds,
+      vendor_names: rr.vendor_name ? [rr.vendor_name] : [],
+      type: 'store_credit', amount: result.amount, currency: result.currency,
+      reason_code: reasonCode || 'other', reason_note: reason || '',
+      code: result.code, status: 'completed', source, request_id: rr.request_id,
+      customer_email: rr.customer_email || order.email || '', customer_name: rr.customer_name || '',
+      issued_by: issuedBy, issued_at: new Date().toISOString(), created_at: new Date().toISOString(),
+    });
+    return result;
+  }
+
+  // No return/exchange request exists on this order at all — issue credit
+  // directly, no throwaway RR.
+  return issueStoreCreditDirectNoRR(order, scLineItemIds, amount, { reasonCode, reasonNote: reason, source, issuedBy });
 }
 
 // ── Admin-triggered resends ─────────────────────────────────────────────
@@ -39291,7 +39459,7 @@ async function runOrderCommand(intent, order, reply) {
     await reply(`✅ Return generated for order ${order.name}${created.length > 1 ? ` — split across ${created.length} vendors` : ''}:\n${lines}\nCustomer notified on WhatsApp.`);
   } else if (intent.action === 'issue_store_credit') {
     const customAmt = parseFloat(intent.amount) > 0 ? parseFloat(intent.amount) : 0;
-    const result = await adminIssueStoreCreditForOrder(order, intent.reason, intent.lineItemIds, customAmt);
+    const result = await adminIssueStoreCreditForOrder(order, intent.reason, intent.lineItemIds, customAmt, { source: 'admin_whatsapp', issuedBy: 'admin_wa' });
     const paidNote = customAmt && customAmt > parseFloat(order.total_price || 0) + 0.01 ? `\n⚠️ That's more than the order total (₹${parseFloat(order.total_price || 0).toFixed(0)}).` : '';
     await reply(`✅ Store credit issued for order ${order.name}: ₹${result.amount.toFixed(0)}${customAmt ? ' (custom amount)' : ''} (code ${result.code}).${paidNote}\nCustomer notified on WhatsApp.`);
   } else if (intent.action === 'waive_fee') {

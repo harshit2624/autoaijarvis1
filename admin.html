@@ -1665,10 +1665,29 @@
     const [scPreview,      setScPreview]      = useState(null);
     const [scPreviewLoad,  setScPreviewLoad]  = useState(false);
     const [scAmountOverride, setScAmountOverride] = useState('');
+    const [scReasonCode,   setScReasonCode]   = useState('');
     const [scReason,       setScReason]       = useState('');
     const [scIssuing,      setScIssuing]      = useState(false);
     const [scResult,       setScResult]       = useState(null);
     const [scError,        setScError]        = useState('');
+    // Manual bank-transfer refund logging — same panel, separate action
+    const [brOpen,         setBrOpen]         = useState(false);
+    const [brAmount,       setBrAmount]       = useState('');
+    const [brReasonCode,   setBrReasonCode]   = useState('');
+    const [brNote,         setBrNote]         = useState('');
+    const [brReference,    setBrReference]    = useState('');
+    const [brBusy,         setBrBusy]         = useState(false);
+    const [brResult,       setBrResult]       = useState(null);
+    const [brError,        setBrError]        = useState('');
+
+    const REFUND_REASONS = [
+      ['rto', 'RTO (returned to origin)'],
+      ['cancelled', 'Order cancelled'],
+      ['oos', 'Out of stock'],
+      ['customer_request', 'Customer requested refund'],
+      ['pricing_error', 'Pricing / listing error'],
+      ['other', 'Other'],
+    ];
 
     const scLoadPreview = async (selected) => {
       setScPreviewLoad(true); setScError('');
@@ -1700,10 +1719,11 @@
     };
 
     const scIssue = async () => {
+      if (!scReasonCode) { setScError('Pick a reason first.'); return; }
       setScIssuing(true); setScError(''); setScResult(null);
       try {
         const ids = scSelected ? [...scSelected] : null;
-        const body = { reason: scReason || 'Admin-issued store credit' };
+        const body = { reason: scReason || 'Admin-issued store credit', reason_code: scReasonCode };
         if (ids) body.lineItemIds = ids;
         if (scAmountOverride && parseFloat(scAmountOverride) > 0) body.amount = parseFloat(scAmountOverride);
         const r = await fetch(`${API}/admin/orders/${order.shopifyId}/issue-store-credit`, {
@@ -1714,6 +1734,24 @@
         setScResult(d.result);
       } catch(e) { setScError(e.message); }
       setScIssuing(false);
+    };
+
+    const brSubmit = async () => {
+      if (!(parseFloat(brAmount) > 0)) { setBrError('Enter a valid amount.'); return; }
+      if (!brReasonCode) { setBrError('Pick a reason first.'); return; }
+      setBrBusy(true); setBrError(''); setBrResult(null);
+      try {
+        const ids = scSelected ? [...scSelected] : null;
+        const body = { amount: parseFloat(brAmount), reason_code: brReasonCode, reason_note: brNote, bank_reference: brReference };
+        if (ids) body.lineItemIds = ids;
+        const r = await fetch(`${API}/admin/orders/${order.shopifyId}/bank-refund`, {
+          method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`}, body: JSON.stringify(body),
+        });
+        const d = await r.json();
+        if (!r.ok || !d.success) throw new Error(d.error || 'Failed to log refund');
+        setBrResult(d.refund);
+      } catch(e) { setBrError(e.message); }
+      setBrBusy(false);
     };
 
     const checkShipRate = async () => {
@@ -2629,10 +2667,15 @@
                 <div style={{fontSize:10,fontWeight:700,letterSpacing:1.2,textTransform:'uppercase',color:'var(--text-muted)'}}>
                   🎁 Store Credit
                 </div>
-                {!scOpen && (
-                  <button onClick={scOpenPanel} style={{fontSize:11,fontWeight:600,padding:'6px 12px',borderRadius:6,cursor:'pointer',border:'1px solid var(--border)',background:'none',color:'var(--text)'}}>
-                    Issue Store Credit
-                  </button>
+                {!scOpen && !brOpen && (
+                  <div style={{display:'flex',gap:8}}>
+                    <button onClick={scOpenPanel} style={{fontSize:11,fontWeight:600,padding:'6px 12px',borderRadius:6,cursor:'pointer',border:'1px solid var(--border)',background:'none',color:'var(--text)'}}>
+                      Issue Store Credit
+                    </button>
+                    <button onClick={()=>{ setBrOpen(true); setBrResult(null); setBrError(''); }} style={{fontSize:11,fontWeight:600,padding:'6px 12px',borderRadius:6,cursor:'pointer',border:'1px solid var(--border)',background:'none',color:'var(--text)'}}>
+                      Log Bank Refund
+                    </button>
+                  </div>
                 )}
               </div>
               {scOpen && (
@@ -2681,8 +2724,15 @@
                       <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Amount to credit (₹)</div>
                       <input className="form-input" type="number" value={scAmountOverride} onChange={e=>setScAmountOverride(e.target.value)} placeholder="Auto" style={{fontSize:12}}/>
                     </div>
+                    <div style={{flex:'1 1 160px'}}>
+                      <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Reason *</div>
+                      <select className="form-select" value={scReasonCode} onChange={e=>setScReasonCode(e.target.value)} style={{fontSize:12}}>
+                        <option value="">— Select —</option>
+                        {REFUND_REASONS.map(([code,label])=><option key={code} value={code}>{label}</option>)}
+                      </select>
+                    </div>
                     <div style={{flex:'2 1 220px'}}>
-                      <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Reason (internal)</div>
+                      <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Note (internal)</div>
                       <input className="form-input" value={scReason} onChange={e=>setScReason(e.target.value)} placeholder="e.g. Goodwill gesture, item never shipped" style={{fontSize:12}}/>
                     </div>
                   </div>
@@ -2693,11 +2743,56 @@
                     </div>
                   ) : (
                     <div style={{display:'flex',gap:8}}>
-                      <button onClick={scIssue} disabled={scIssuing || scPreviewLoad}
-                        style={{fontSize:11,fontWeight:700,padding:'8px 14px',borderRadius:6,cursor:'pointer',border:'1px solid #10b981',background:'rgba(16,185,129,0.12)',color:'#10b981'}}>
+                      <button onClick={scIssue} disabled={scIssuing || scPreviewLoad || !scReasonCode}
+                        title={!scReasonCode ? 'Pick a reason first' : undefined}
+                        style={{fontSize:11,fontWeight:700,padding:'8px 14px',borderRadius:6,cursor: !scReasonCode ? 'not-allowed' : 'pointer',border:'1px solid #10b981',background:'rgba(16,185,129,0.12)',color:'#10b981',opacity: !scReasonCode ? 0.5 : 1}}>
                         {scIssuing ? 'Issuing…' : `🎁 Issue ${scAmountOverride ? fmtCur(parseFloat(scAmountOverride)||0, order.currency) : 'Credit'}`}
                       </button>
                       <button onClick={()=>setScOpen(false)} style={{fontSize:11,padding:'8px 14px',borderRadius:6,cursor:'pointer',border:'1px solid var(--border)',background:'none',color:'var(--text-muted)'}}>
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+              {brOpen && (
+                <div>
+                  <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:8}}>
+                    Record a refund you've already sent the customer outside Shopify (bank transfer / UPI, typically for a COD order) — this doesn't move any money, just logs it so it shows up in Refunds and on the customer's order page.
+                  </div>
+                  <div style={{display:'flex',gap:10,flexWrap:'wrap',marginBottom:10}}>
+                    <div style={{flex:'1 1 120px'}}>
+                      <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Amount (₹) *</div>
+                      <input className="form-input" type="number" value={brAmount} onChange={e=>setBrAmount(e.target.value)} placeholder="0" style={{fontSize:12}}/>
+                    </div>
+                    <div style={{flex:'1 1 160px'}}>
+                      <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Reason *</div>
+                      <select className="form-select" value={brReasonCode} onChange={e=>setBrReasonCode(e.target.value)} style={{fontSize:12}}>
+                        <option value="">— Select —</option>
+                        {REFUND_REASONS.map(([code,label])=><option key={code} value={code}>{label}</option>)}
+                      </select>
+                    </div>
+                    <div style={{flex:'1 1 160px'}}>
+                      <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Bank ref / UTR</div>
+                      <input className="form-input" value={brReference} onChange={e=>setBrReference(e.target.value)} placeholder="UTR / transaction id" style={{fontSize:12}}/>
+                    </div>
+                    <div style={{flex:'2 1 220px'}}>
+                      <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Note (internal)</div>
+                      <input className="form-input" value={brNote} onChange={e=>setBrNote(e.target.value)} placeholder="Any extra detail" style={{fontSize:12}}/>
+                    </div>
+                  </div>
+                  {brError && <div style={{fontSize:11,color:'#ef4444',marginBottom:8}}>⚠ {brError}</div>}
+                  {brResult ? (
+                    <div style={{background:'rgba(16,185,129,0.1)',border:'1px solid #10b981',borderRadius:6,padding:'10px 12px',fontSize:12}}>
+                      ✓ Bank refund logged — ₹{Number(brResult.amount).toFixed(0)}{brResult.bank_reference ? ` (ref ${brResult.bank_reference})` : ''}.
+                    </div>
+                  ) : (
+                    <div style={{display:'flex',gap:8}}>
+                      <button onClick={brSubmit} disabled={brBusy || !brReasonCode || !(parseFloat(brAmount)>0)}
+                        style={{fontSize:11,fontWeight:700,padding:'8px 14px',borderRadius:6,cursor:'pointer',border:'1px solid #10b981',background:'rgba(16,185,129,0.12)',color:'#10b981',opacity: (!brReasonCode || !(parseFloat(brAmount)>0)) ? 0.5 : 1}}>
+                        {brBusy ? 'Logging…' : '💰 Log Refund'}
+                      </button>
+                      <button onClick={()=>setBrOpen(false)} style={{fontSize:11,padding:'8px 14px',borderRadius:6,cursor:'pointer',border:'1px solid var(--border)',background:'none',color:'var(--text-muted)'}}>
                         Cancel
                       </button>
                     </div>
@@ -23236,6 +23331,139 @@
     );
   }
 
+  function AdminRefunds({ token }) {
+    const [refunds, setRefunds] = useState(null); // null = loading
+    const [typeFilter, setTypeFilter] = useState('all'); // all | store_credit | bank_transfer | unrecorded
+    const [logging, setLogging] = useState(null); // refund row being backfilled with a bank-refund entry
+    const [brAmount, setBrAmount] = useState('');
+    const [brReasonCode, setBrReasonCode] = useState('');
+    const [brNote, setBrNote] = useState('');
+    const [brReference, setBrReference] = useState('');
+    const [brBusy, setBrBusy] = useState(false);
+    const [msg, setMsg] = useState(null);
+
+    const REFUND_REASONS = [
+      ['rto', 'RTO (returned to origin)'],
+      ['cancelled', 'Order cancelled'],
+      ['oos', 'Out of stock'],
+      ['customer_request', 'Customer requested refund'],
+      ['pricing_error', 'Pricing / listing error'],
+      ['other', 'Other'],
+    ];
+
+    const load = () => {
+      setRefunds(null);
+      fetch(`${API}/admin/refunds`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>setRefunds(d.refunds||[])).catch(()=>setRefunds([]));
+    };
+    useEffect(load, [token]);
+
+    const openLog = (row) => {
+      setLogging(row); setBrAmount(''); setBrReasonCode(''); setBrNote(''); setBrReference(''); setMsg(null);
+    };
+
+    const submitLog = async () => {
+      if (!logging) return;
+      if (!(parseFloat(brAmount) > 0)) { setMsg({type:'error',text:'Enter a valid amount.'}); return; }
+      if (!brReasonCode) { setMsg({type:'error',text:'Pick a reason.'}); return; }
+      setBrBusy(true);
+      try {
+        const r = await fetch(`${API}/admin/orders/${logging.shopify_id}/bank-refund`, {
+          method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
+          body: JSON.stringify({ amount: parseFloat(brAmount), reason_code: brReasonCode, reason_note: brNote, bank_reference: brReference, lineItemIds: logging.line_item_ids }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setMsg({type:'success',text:`Logged ₹${parseFloat(brAmount).toFixed(0)} for ${logging.order_name}.`});
+        setLogging(null);
+        load();
+      } catch(e) { setMsg({type:'error',text:e.message}); }
+      setBrBusy(false);
+    };
+
+    const TYPE_LABEL = { store_credit:'Store Credit', bank_transfer:'Bank Refund', unrecorded:'Tagged — not yet logged' };
+    const TYPE_COLOR = { store_credit:'#6366f1', bank_transfer:'#10b981', unrecorded:'#f59e0b' };
+    const SOURCE_LABEL = { admin_panel:'Admin panel', admin_whatsapp:'Admin WhatsApp', shopify_tag:'Shopify tag only' };
+
+    const filtered = (refunds||[]).filter(r => {
+      if (typeFilter==='all') return true;
+      if (typeFilter==='unrecorded') return r.status==='unrecorded';
+      return r.type===typeFilter;
+    });
+    const totalAmount = (refunds||[]).reduce((s,r)=>s+(parseFloat(r.amount)||0),0);
+
+    return (
+      <div>
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:16,flexWrap:'wrap',gap:8}}>
+          <div style={{display:'flex',gap:6,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:9,padding:4,width:'fit-content'}}>
+            {[{id:'all',label:'All'},{id:'store_credit',label:'Store Credit'},{id:'bank_transfer',label:'Bank Refund'},{id:'unrecorded',label:'Tagged / Unlogged'}].map(t=>(
+              <button key={t.id} onClick={()=>setTypeFilter(t.id)} style={{padding:'7px 14px',borderRadius:6,border:'none',cursor:'pointer',fontSize:12,fontWeight:700,background:typeFilter===t.id?'var(--indigo)':'transparent',color:typeFilter===t.id?'#fff':'var(--text-muted)'}}>{t.label}</button>
+            ))}
+          </div>
+          <div style={{display:'flex',alignItems:'center',gap:10}}>
+            {refunds && <span style={{fontSize:11,color:'var(--text-muted)'}}>{refunds.length} total · {fmtCur(totalAmount)} refunded</span>}
+            <button className="btn btn-ghost btn-sm" onClick={load}>↻ Refresh</button>
+          </div>
+        </div>
+        {msg && <div style={{marginBottom:12,fontSize:12,padding:'8px 12px',borderRadius:6,background:msg.type==='success'?'var(--green-dim)':'var(--red-bg)',color:msg.type==='success'?'var(--green)':'var(--red)'}}>{msg.text}</div>}
+
+        {refunds===null ? <div style={{color:'var(--text-muted)',fontSize:12,padding:30,textAlign:'center'}}>Loading…</div> :
+         filtered.length===0 ? <div style={{background:'var(--bg-card)',borderRadius:10,padding:40,textAlign:'center',color:'var(--text-muted)',fontSize:12}}>No refunds here.</div> :
+         <div style={{display:'flex',flexDirection:'column',gap:8}}>
+           {filtered.map((r,i) => (
+             <div key={r.refund_id || `${r.shopify_id}-${i}`} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:'12px 16px'}}>
+               <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap',marginBottom:6}}>
+                 <span style={{fontWeight:700,fontSize:13}}>{r.order_name || r.shopify_id}</span>
+                 {r.vendor_names && r.vendor_names.length > 0 && <span style={{fontSize:11,color:'var(--text-muted)'}}>· {r.vendor_names.join(', ')}</span>}
+                 <span style={{fontSize:9,fontWeight:700,padding:'2px 8px',borderRadius:99,textTransform:'uppercase',background:(TYPE_COLOR[r.status==='unrecorded'?'unrecorded':r.type]||'#6b7280')+'22',color:TYPE_COLOR[r.status==='unrecorded'?'unrecorded':r.type]||'#6b7280'}}>{TYPE_LABEL[r.status==='unrecorded'?'unrecorded':r.type] || r.type}</span>
+                 <span style={{fontSize:11,color:'var(--text-muted)',marginLeft:'auto'}}>{r.created_at ? fmtDate(r.created_at) : '—'}</span>
+               </div>
+               <div style={{fontSize:12,marginBottom:4}}>
+                 {r.amount!=null ? <b>{fmtCur(r.amount, r.currency)}</b> : <span style={{color:'var(--text-muted)'}}>No amount logged</span>}
+                 {r.reason_code && <> · {REFUND_REASONS.find(x=>x[0]===r.reason_code)?.[1] || r.reason_code}</>}
+                 {r.reason_note && <> — "{r.reason_note}"</>}
+               </div>
+               <div style={{fontSize:11,color:'var(--text-muted)'}}>
+                 {r.code && <>Code: <span style={{fontFamily:'monospace'}}>{r.code}</span> · </>}
+                 {r.bank_reference && <>Ref: {r.bank_reference} · </>}
+                 Source: {SOURCE_LABEL[r.source] || r.source || '—'}
+               </div>
+               {r.status==='unrecorded' && (
+                 <div style={{marginTop:8}}>
+                   <button className="btn btn-sm" style={{background:'var(--indigo)',color:'#fff',border:'none'}} onClick={()=>openLog(r)}>+ Log Bank Refund Details</button>
+                 </div>
+               )}
+             </div>
+           ))}
+         </div>}
+
+        {logging && (
+          <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:1000,display:'flex',alignItems:'center',justifyContent:'center',padding:16}} onClick={()=>setLogging(null)}>
+            <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:12,padding:22,width:420,maxWidth:'100%'}} onClick={e=>e.stopPropagation()}>
+              <h3 style={{margin:'0 0 4px',fontSize:15,fontWeight:800}}>Log bank refund — {logging.order_name}</h3>
+              <p style={{margin:'0 0 14px',fontSize:12,color:'var(--text-muted)'}}>This order is tagged "Refunded" on Shopify but has no structured refund record yet.</p>
+              <label className="form-label">Amount (₹)</label>
+              <input className="form-input" type="number" min="0" value={brAmount} onChange={e=>setBrAmount(e.target.value)} style={{marginBottom:10}}/>
+              <label className="form-label">Reason</label>
+              <select className="form-select" value={brReasonCode} onChange={e=>setBrReasonCode(e.target.value)} style={{marginBottom:10}}>
+                <option value="">— Select —</option>
+                {REFUND_REASONS.map(([code,label])=><option key={code} value={code}>{label}</option>)}
+              </select>
+              <label className="form-label">Bank ref / UTR</label>
+              <input className="form-input" value={brReference} onChange={e=>setBrReference(e.target.value)} style={{marginBottom:10}}/>
+              <label className="form-label">Note (optional)</label>
+              <textarea className="form-input" rows={2} value={brNote} onChange={e=>setBrNote(e.target.value)} style={{width:'100%',resize:'vertical',marginBottom:14}}/>
+              <div style={{display:'flex',gap:8,justifyContent:'flex-end'}}>
+                <button className="btn btn-ghost btn-sm" onClick={()=>setLogging(null)} disabled={brBusy}>Cancel</button>
+                <button className="btn btn-primary btn-sm" onClick={submitLog} disabled={brBusy}>{brBusy?'Saving…':'Log Refund'}</button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   function App() {
     // First visit to an impersonation link: seed this tab's sessionStorage
     // from the URL token once, then strip it from the address bar so a
@@ -23426,6 +23654,7 @@
       { id:'ccinventory', icon:'🏬', label:'CC Inventory',  section:'main' },
       { id:'bulkship',    icon:'📦', label:'Bulk Shipping', section:'main' },
       { id:'cancellationrequests', icon:'🚫', label:'Cancellation Req', section:'main' },
+      { id:'refunds',     icon:'💰', label:'Refunds',       section:'main' },
       { id:'settlements', icon:'₹', label:'Settlements',  section:'finance' },
       { id:'settings',    icon:'⚙', label:'Settings',     section:'finance' },
       { id:'tagmappings', icon:'🏷', label:'Tag Mappings', section:'finance' },
@@ -23496,7 +23725,7 @@
       return () => clearInterval(t);
     }, [token, isAdmin]);
 
-    const titles = { dashboard:'Dashboard', orders:'Orders', vendors:'Vendors', jarvis:'JARVIS AI', settlements:'Settlements', settings:'Settings', audit:'Audit Log', theme:'Theme', supportchats:'Support Chats', returns:'Returns', pixeltracker:'Pixel Tracker', siteanalytics:'Site Analytics', vendorscores:'Vendor Scores', abandonedcarts:'Abandoned Carts', cancellationrequests:'Cancellation Requests' };
+    const titles = { dashboard:'Dashboard', orders:'Orders', vendors:'Vendors', jarvis:'JARVIS AI', settlements:'Settlements', settings:'Settings', audit:'Audit Log', theme:'Theme', supportchats:'Support Chats', returns:'Returns', pixeltracker:'Pixel Tracker', siteanalytics:'Site Analytics', vendorscores:'Vendor Scores', abandonedcarts:'Abandoned Carts', cancellationrequests:'Cancellation Requests', refunds:'Refunds' };
 
     // All hooks have run by this point — safe to branch on a conditional
     // return now without ever changing the hook count between renders (that
@@ -23577,6 +23806,7 @@
           {view==='ccinventory' && <CCInventory token={token}/>}
           {view==='bulkship'    && <AdminBulkShipping token={token}/>}
           {view==='cancellationrequests' && <AdminCancellationRequests token={token} onApproved={()=>setCancelReqPending(c=>Math.max(0,c-1))}/>}
+          {view==='refunds' && <AdminRefunds token={token}/>}
           {view==='jarvis'      && <JarvisChat  token={token}/>}
           {view==='settlements' && <Settlements token={token}/>}
           {view==='settings'    && <Settings    token={token}/>}
