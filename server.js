@@ -32527,6 +32527,35 @@ app.get("/admin/return-requests/:id/credit-preview", requirePermission('returns'
   }
 });
 
+// Order-level credit preview for the admin Order modal's "Issue Store
+// Credit" button — used BEFORE any return/exchange request exists, so it
+// can't read amounts off an RR doc the way the one above does. Builds the
+// same shape computeRRCreditAmounts expects (an rr-like {items:[...]}) out
+// of whichever line items the admin selected (or the whole order if none),
+// so a multi-product/multi-vendor order gets the same discount-aware,
+// paid-goods-capped math as every other store-credit path, scoped to just
+// the item(s) actually being credited.
+app.get("/admin/orders/:id/credit-preview", requirePermission('orders'), async (req, res) => {
+  try {
+    const { order } = await shopifyREST(`/orders/${req.params.id}.json?fields=id,total_price,subtotal_price,total_outstanding,currency,line_items`);
+    if (!order) return res.status(404).json({ error: 'Order not found.' });
+    const lineItemIds = (req.query.line_item_ids || '').split(',').map(s => s.trim()).filter(Boolean);
+    const scopedIds = lineItemIds.length ? lineItemIds : (order.line_items || []).map(li => String(li.id));
+    const pseudoRR = { items: (order.line_items || []).filter(li => scopedIds.includes(String(li.id))).map(li => ({ line_item_id: li.id, variant_id: li.variant_id, price: li.price, qty: li.quantity })) };
+    const { grossAmount, netAmount, discountDetected, defaultAmount } = computeRRCreditAmounts(pseudoRR, order);
+    const credited = await mdb.collection('return_requests').findOne(
+      { shopify_order_id: String(order.id), resolution: 'store_credit' },
+      { projection: { _id: 0, request_id: 1, store_credit: 1 }, sort: { created_at: -1 } }
+    );
+    res.json({
+      grossAmount, netAmount, discountDetected, defaultAmount, currency: order.currency || 'INR',
+      alreadyCredited: credited ? { amount: credited.store_credit?.amount || 0, code: credited.store_credit?.code || '', requestId: credited.request_id } : null,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Shared by the admin-panel store-credit button AND the WA admin-command
 // bot ("issue store credit to 2453 for whatever he paid") — single source
 // of truth so both paths compute the same discount-aware amount and hit the

@@ -1657,6 +1657,65 @@
       setNudging(p=>({...p,[vendorName]:false}));
     };
 
+    // Store credit panel — scoped to whichever line item(s) the admin picks
+    // (defaults to the whole order), discount-aware preview via the shared
+    // computeRRCreditAmounts math on the server.
+    const [scOpen,         setScOpen]         = useState(false);
+    const [scSelected,     setScSelected]     = useState(null); // null = whole order; Set of line item ids otherwise
+    const [scPreview,      setScPreview]      = useState(null);
+    const [scPreviewLoad,  setScPreviewLoad]  = useState(false);
+    const [scAmountOverride, setScAmountOverride] = useState('');
+    const [scReason,       setScReason]       = useState('');
+    const [scIssuing,      setScIssuing]      = useState(false);
+    const [scResult,       setScResult]       = useState(null);
+    const [scError,        setScError]        = useState('');
+
+    const scLoadPreview = async (selected) => {
+      setScPreviewLoad(true); setScError('');
+      try {
+        const ids = selected ? [...selected] : [];
+        const qs = ids.length ? `?line_item_ids=${ids.join(',')}` : '';
+        const r = await fetch(`${API}/admin/orders/${order.shopifyId}/credit-preview${qs}`, { headers:{ Authorization:`Bearer ${token}` } });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Failed to load preview');
+        setScPreview(d);
+        setScAmountOverride(d.defaultAmount ? String(Math.round(d.defaultAmount)) : '');
+      } catch(e) { setScError(e.message); }
+      setScPreviewLoad(false);
+    };
+
+    const scOpenPanel = () => {
+      setScOpen(true); setScResult(null); setScError(''); setScSelected(null);
+      scLoadPreview(null);
+    };
+
+    const scToggleItem = (liId) => {
+      setScSelected(prev => {
+        const base = prev ? new Set(prev) : new Set((order.lineItems||[]).map(i=>String(i.id)));
+        const key = String(liId);
+        if (base.has(key)) base.delete(key); else base.add(key);
+        scLoadPreview(base.size === (order.lineItems||[]).length ? null : base);
+        return base;
+      });
+    };
+
+    const scIssue = async () => {
+      setScIssuing(true); setScError(''); setScResult(null);
+      try {
+        const ids = scSelected ? [...scSelected] : null;
+        const body = { reason: scReason || 'Admin-issued store credit' };
+        if (ids) body.lineItemIds = ids;
+        if (scAmountOverride && parseFloat(scAmountOverride) > 0) body.amount = parseFloat(scAmountOverride);
+        const r = await fetch(`${API}/admin/orders/${order.shopifyId}/issue-store-credit`, {
+          method:'POST', headers:{'Content-Type':'application/json', Authorization:`Bearer ${token}`}, body: JSON.stringify(body),
+        });
+        const d = await r.json();
+        if (!r.ok || !d.success) throw new Error(d.error || 'Failed to issue store credit');
+        setScResult(d.result);
+      } catch(e) { setScError(e.message); }
+      setScIssuing(false);
+    };
+
     const checkShipRate = async () => {
       if (!shipPartner) return;
       const credsSource = shipPartner.startsWith('vendor:') ? 'vendor' : 'admin';
@@ -2562,6 +2621,89 @@
                 </div>
               )}
               <div style={{fontSize:10,color:'var(--text-muted)',marginTop:6}}>Bypasses the vendor's return window/eligibility and/or the ₹{returnOverride?.fee_waived ? 0 : 199} RR fee for this order only — applies automatically on the customer's return page.</div>
+            </div>
+
+            {/* ── Store Credit ── */}
+            <div style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:8,padding:'12px 14px',marginBottom:16}}>
+              <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom: scOpen ? 10 : 0}}>
+                <div style={{fontSize:10,fontWeight:700,letterSpacing:1.2,textTransform:'uppercase',color:'var(--text-muted)'}}>
+                  🎁 Store Credit
+                </div>
+                {!scOpen && (
+                  <button onClick={scOpenPanel} style={{fontSize:11,fontWeight:600,padding:'6px 12px',borderRadius:6,cursor:'pointer',border:'1px solid var(--border)',background:'none',color:'var(--text)'}}>
+                    Issue Store Credit
+                  </button>
+                )}
+              </div>
+              {scOpen && (
+                <div>
+                  {(order.lineItems||[]).length > 1 && (
+                    <div style={{marginBottom:10}}>
+                      <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:6}}>
+                        Credit the whole order, or pick specific product(s) — useful on a multi-product/multi-vendor order where only one item needs crediting.
+                      </div>
+                      <div style={{display:'flex',flexDirection:'column',gap:4}}>
+                        {(order.lineItems||[]).map(li => {
+                          const checked = !scSelected || scSelected.has(String(li.id));
+                          return (
+                            <label key={li.id} style={{display:'flex',alignItems:'center',gap:8,fontSize:11,cursor:'pointer'}}>
+                              <input type="checkbox" checked={checked} onChange={()=>scToggleItem(li.id)} />
+                              <span style={{flex:1}}>{li.title}{li.variant?` (${li.variant})`:''} ×{li.qty}</span>
+                              <span style={{color:'var(--text-muted)'}}>{li.vendor}</span>
+                              <span style={{color:'var(--teal)',fontWeight:600}}>{fmtCur(li.price * li.qty, order.currency)}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                  {scPreviewLoad && <div style={{fontSize:11,color:'var(--text-muted)'}}>Loading preview…</div>}
+                  {scPreview && !scPreviewLoad && (
+                    <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:6,padding:'8px 10px',marginBottom:10,fontSize:11}}>
+                      <div style={{display:'flex',justifyContent:'space-between'}}>
+                        <span style={{color:'var(--text-muted)'}}>List value of selected item(s)</span>
+                        <span>{fmtCur(scPreview.grossAmount, scPreview.currency)}</span>
+                      </div>
+                      <div style={{display:'flex',justifyContent:'space-between',marginTop:2}}>
+                        <span style={{color:'var(--text-muted)'}}>Net of discounts actually paid</span>
+                        <span style={{fontWeight:700,color:'#10b981'}}>{fmtCur(scPreview.netAmount, scPreview.currency)}</span>
+                      </div>
+                      {scPreview.discountDetected && (
+                        <div style={{fontSize:10,color:'#f59e0b',marginTop:4}}>⚠ A discount/coupon was applied on this order — the amount above is already net of it.</div>
+                      )}
+                      {scPreview.alreadyCredited && (
+                        <div style={{fontSize:10,color:'#f59e0b',marginTop:4}}>⚠ This order was already credited ₹{Number(scPreview.alreadyCredited.amount).toFixed(0)} (code {scPreview.alreadyCredited.code}). Issuing again adds a second, separate code.</div>
+                      )}
+                    </div>
+                  )}
+                  <div style={{display:'flex',gap:10,flexWrap:'wrap',marginBottom:10}}>
+                    <div style={{flex:'1 1 140px'}}>
+                      <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Amount to credit (₹)</div>
+                      <input className="form-input" type="number" value={scAmountOverride} onChange={e=>setScAmountOverride(e.target.value)} placeholder="Auto" style={{fontSize:12}}/>
+                    </div>
+                    <div style={{flex:'2 1 220px'}}>
+                      <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Reason (internal)</div>
+                      <input className="form-input" value={scReason} onChange={e=>setScReason(e.target.value)} placeholder="e.g. Goodwill gesture, item never shipped" style={{fontSize:12}}/>
+                    </div>
+                  </div>
+                  {scError && <div style={{fontSize:11,color:'#ef4444',marginBottom:8}}>⚠ {scError}</div>}
+                  {scResult ? (
+                    <div style={{background:'rgba(16,185,129,0.1)',border:'1px solid #10b981',borderRadius:6,padding:'10px 12px',fontSize:12}}>
+                      ✓ Store credit issued — code <strong style={{fontFamily:'monospace'}}>{scResult.code}</strong> for {fmtCur(scResult.amount, scResult.currency)}. Customer notified by email/WhatsApp.
+                    </div>
+                  ) : (
+                    <div style={{display:'flex',gap:8}}>
+                      <button onClick={scIssue} disabled={scIssuing || scPreviewLoad}
+                        style={{fontSize:11,fontWeight:700,padding:'8px 14px',borderRadius:6,cursor:'pointer',border:'1px solid #10b981',background:'rgba(16,185,129,0.12)',color:'#10b981'}}>
+                        {scIssuing ? 'Issuing…' : `🎁 Issue ${scAmountOverride ? fmtCur(parseFloat(scAmountOverride)||0, order.currency) : 'Credit'}`}
+                      </button>
+                      <button onClick={()=>setScOpen(false)} style={{fontSize:11,padding:'8px 14px',borderRadius:6,cursor:'pointer',border:'1px solid var(--border)',background:'none',color:'var(--text-muted)'}}>
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* ── Customer Order History ── */}
