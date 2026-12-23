@@ -3742,8 +3742,14 @@
                         </td>
                         <td style={{color:'#e67e22'}}>{isPrepaid?`−₹${disc.toFixed(2)}`:'—'}</td>
                         <td style={{fontWeight:600}}>₹{base.toFixed(2)}</td>
-                        <td style={{color: o.has_product_rule?'#6366f1':'#666', fontWeight: o.has_product_rule?700:400, fontSize: o.has_product_rule?7.5:undefined}}>
-                          {o.has_product_rule ? (o.rule_label||'Custom') : `${o.commission_pct}%`}
+                        <td style={{color: o.manually_edited?'#f59e0b':o.has_product_rule?'#6366f1':'#666', fontWeight: (o.manually_edited||o.has_product_rule)?700:400, fontSize: (o.manually_edited||o.has_product_rule)?7.5:undefined}}>
+                          {/* A manually-edited row's commission no longer reflects
+                              commission_pct/has_product_rule at all (those were
+                              never updated by the row-edit PUT) — label it
+                              "Edited" instead of silently re-showing the stale
+                              original rate, which misleadingly implied the
+                              commission was still computed at that %. */}
+                          {o.manually_edited ? 'Edited' : o.has_product_rule ? (o.rule_label||'Custom') : `${o.commission_pct}%`}
                         </td>
                         <td>
                           ₹{(o.commission||0).toFixed(2)}
@@ -3781,10 +3787,19 @@
                   {/* Per-rule commission breakdown */}
                   {(()=>{
                     const flatOrders    = (orders||[]).filter(o=>o.has_product_rule);
-                    const defaultOrders = (orders||[]).filter(o=>!o.has_product_rule);
+                    // Manually-edited rows no longer reflect commission_pct/
+                    // has_product_rule at all (that PUT endpoint only ever
+                    // updates commission/gst/net), so folding them into
+                    // "Standard X%" misrepresented what they actually settled
+                    // at — split them into their own group instead.
+                    const editedOrders  = (orders||[]).filter(o=>!o.has_product_rule && o.manually_edited);
+                    const defaultOrders = (orders||[]).filter(o=>!o.has_product_rule && !o.manually_edited);
                     const flatComm    = flatOrders.reduce((s,o)=>s+(o.commission||0),0);
                     const flatGst     = flatOrders.reduce((s,o)=>s+(o.gst||0),0);
                     const flatRev     = flatOrders.reduce((s,o)=>s+(o.my_revenue||0),0);
+                    const editedComm  = editedOrders.reduce((s,o)=>s+(o.commission||0),0);
+                    const editedGst   = editedOrders.reduce((s,o)=>s+(o.gst||0),0);
+                    const editedRev   = editedOrders.reduce((s,o)=>s+(o.my_revenue||0),0);
                     const defComm     = defaultOrders.reduce((s,o)=>s+(o.commission||0),0);
                     const defGst      = defaultOrders.reduce((s,o)=>s+(o.gst||0),0);
                     const defRev      = defaultOrders.reduce((s,o)=>s+(o.my_revenue||0),0);
@@ -3830,6 +3845,22 @@
                           </div>
                           <div className="inv-row" style={{fontSize:9,fontWeight:700}}>
                             <span>Subtotal (standard)</span><span>₹{(defComm+defGst).toFixed(2)}</span>
+                          </div>
+                        </div>
+                      )}
+
+                      {editedOrders.length > 0 && (
+                        <div style={{background:'rgba(245,158,11,0.05)',border:'1px solid rgba(245,158,11,0.2)',borderRadius:4,padding:'6px 8px',margin:'6px 0'}}>
+                          <div style={{fontSize:8,fontWeight:700,color:'#f59e0b',letterSpacing:0.5,marginBottom:4,textTransform:'uppercase'}}>
+                            Manually Edited Orders ({editedOrders.length} order{editedOrders.length!==1?'s':''})
+                          </div>
+                          <div className="inv-row" style={{fontSize:9}}><span style={{color:'#555'}}>Revenue</span><span>₹{editedRev.toFixed(2)}</span></div>
+                          <div className="inv-row" style={{fontSize:9}}><span style={{color:'#555'}}>Commission (manually set per order)</span><span>₹{editedComm.toFixed(2)}</span></div>
+                          <div className="inv-row" style={{fontSize:9,borderTop:'1px dashed #ddd',paddingTop:3,marginTop:2}}>
+                            <span style={{color:'#555'}}>GST on above</span><span>₹{editedGst.toFixed(2)}</span>
+                          </div>
+                          <div className="inv-row" style={{fontSize:9,fontWeight:700}}>
+                            <span>Subtotal (edited)</span><span>₹{(editedComm+editedGst).toFixed(2)}</span>
                           </div>
                         </div>
                       )}
@@ -9964,6 +9995,27 @@
       setRowMsg(null);
     };
 
+    // Typing a Net figure directly auto-derives Commission + GST from it
+    // (admin can still edit either afterward — this is a convenience
+    // starting point, not a lock), using the same relationship the original
+    // settlement generation used (calcCommission in server.js): GST is
+    // always 18% of commission, and
+    //   prepaid: net = commission*1.18 - base          (base = revenue net of the vendor's own prepaid discount)
+    //   COD/partial: net = commission*1.18 - advance_paid
+    // so commission = (net + offset) / 1.18 either way, just with a
+    // different offset depending on payment type.
+    const onRowNetChange = (row, val) => {
+      const netNum = parseFloat(val);
+      if (isNaN(netNum)) { setRowEdit(e => ({ ...e, net: val })); return; }
+      const isPrepaid = row.payment_type === 'prepaid';
+      const offset = isPrepaid
+        ? (row.my_revenue || 0) * (1 - (parseFloat(ppDisc) || 10) / 100)
+        : (parseFloat(rowEdit.advance_paid) || 0);
+      const commission = (netNum + offset) / 1.18;
+      const gst = commission * 0.18;
+      setRowEdit(e => ({ ...e, net: val, commission: commission.toFixed(2), gst: gst.toFixed(2) }));
+    };
+
     const saveRow = async (rowId) => {
       setRowBusy(rowId); setRowMsg(null);
       try {
@@ -10146,7 +10198,7 @@
                             <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Advance paid (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.advance_paid} onChange={e=>setRowEdit({...rowEdit, advance_paid:e.target.value})}/></div>
                             <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Commission (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.commission} onChange={e=>setRowEdit({...rowEdit, commission:e.target.value})}/></div>
                             <div><label style={{fontSize:9,color:'var(--text-muted)'}}>GST (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.gst} onChange={e=>setRowEdit({...rowEdit, gst:e.target.value})}/></div>
-                            <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Net (₹)</label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.net} onChange={e=>setRowEdit({...rowEdit, net:e.target.value})}/></div>
+                            <div><label style={{fontSize:9,color:'var(--text-muted)'}}>Net (₹) <span style={{textTransform:'none',fontWeight:400,fontStyle:'italic'}}>— auto-fills comm/GST</span></label><input className="form-input" style={{fontSize:11}} type="number" value={rowEdit.net} onChange={e=>onRowNetChange(row, e.target.value)}/></div>
                           </div>
                           <div style={{display:'flex',gap:8,justifyContent:'flex-end'}}>
                             <button className="btn btn-ghost" style={{fontSize:10,padding:'4px 10px'}} onClick={()=>setEditingRowId(null)} disabled={rowBusy===row.id}>Cancel</button>
