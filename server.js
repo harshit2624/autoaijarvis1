@@ -29835,7 +29835,14 @@ app.get("/track", (req, res) => {
 });
 
 // ── Serve new combined order page (test) ──────────────────────────────────
+// no-store — this file changes often, and WhatsApp's in-app browser in
+// particular is known to aggressively cache a page the customer tapped a
+// link to before, silently showing a stale snapshot (confirmed live: admin
+// opened an old WA link to order #4405 and saw a page from before the
+// courier-unserviceable/fee-refund UI, and even before a CSS fix, even
+// though the live /order/lookup API and this file both already had it).
 app.get("/order", (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.sendFile(require('path').join(__dirname, 'order.html'));
 });
 
