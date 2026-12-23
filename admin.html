@@ -23677,8 +23677,8 @@
       setBrBusy(false);
     };
 
-    const TYPE_LABEL = { store_credit:'Store Credit', bank_transfer:'Bank Refund', unrecorded:'Tagged — not yet logged' };
-    const TYPE_COLOR = { store_credit:'#6366f1', bank_transfer:'#10b981', unrecorded:'#f59e0b' };
+    const TYPE_LABEL = { store_credit:'Store Credit', bank_transfer:'Bank Refund', rr_fee_refund:'RR Fee Refund', unrecorded:'Tagged — not yet logged' };
+    const TYPE_COLOR = { store_credit:'#6366f1', bank_transfer:'#10b981', rr_fee_refund:'#06b6d4', unrecorded:'#f59e0b' };
     const SOURCE_LABEL = { admin_panel:'Admin panel', admin_whatsapp:'Admin WhatsApp', shopify_tag:'Shopify tag only' };
 
     const filtered = (refunds||[]).filter(r => {
@@ -23687,6 +23687,22 @@
       return r.type===typeFilter;
     });
     const totalAmount = (refunds||[]).reduce((s,r)=>s+(parseFloat(r.amount)||0),0);
+
+    // Whether a store-credit code has been redeemed — checked on demand per
+    // row (Shopify doesn't tell us proactively when a code is used, we have
+    // to ask), keyed by the code itself so a refetch of the list doesn't
+    // lose what's already been checked this session.
+    const [codeUsage, setCodeUsage] = useState({}); // { code: {checking, used, usageCount} }
+    const checkCodeUsage = async (code) => {
+      setCodeUsage(p => ({ ...p, [code]: { checking: true } }));
+      try {
+        const r = await fetch(`${API}/admin/refunds/check-code-usage?code=${encodeURIComponent(code)}`, { headers:{ Authorization:`Bearer ${token}` } });
+        const d = await r.json();
+        setCodeUsage(p => ({ ...p, [code]: { checking:false, found: d.found, used: d.used, usageCount: d.usageCount } }));
+      } catch(e) {
+        setCodeUsage(p => ({ ...p, [code]: { checking:false, error: true } }));
+      }
+    };
 
     return (
       <div>
@@ -23719,10 +23735,20 @@
                  {r.reason_code && <> · {REFUND_REASONS.find(x=>x[0]===r.reason_code)?.[1] || r.reason_code}</>}
                  {r.reason_note && <> — "{r.reason_note}"</>}
                </div>
-               <div style={{fontSize:11,color:'var(--text-muted)'}}>
+               <div style={{fontSize:11,color:'var(--text-muted)',display:'flex',alignItems:'center',gap:6,flexWrap:'wrap'}}>
                  {r.code && <>Code: <span style={{fontFamily:'monospace'}}>{r.code}</span> · </>}
                  {r.bank_reference && <>Ref: {r.bank_reference} · </>}
-                 Source: {SOURCE_LABEL[r.source] || r.source || '—'}
+                 <span>Source: {SOURCE_LABEL[r.source] || r.source || '—'}</span>
+                 {r.code && (() => {
+                   const u = codeUsage[r.code];
+                   if (!u) return <button onClick={()=>checkCodeUsage(r.code)} style={{fontSize:10,padding:'2px 8px',borderRadius:99,border:'1px solid var(--border)',background:'none',color:'var(--text-muted)',cursor:'pointer'}}>Check if used</button>;
+                   if (u.checking) return <span style={{fontSize:10,color:'var(--text-muted)'}}>checking…</span>;
+                   if (u.error) return <span style={{fontSize:10,color:'var(--red)'}}>check failed</span>;
+                   if (!u.found) return <span style={{fontSize:10,color:'var(--text-muted)'}}>code not found on Shopify</span>;
+                   return u.used
+                     ? <span style={{fontSize:10,fontWeight:700,color:'var(--red)'}}>● Used{u.usageCount>1?` (${u.usageCount}×)`:''}</span>
+                     : <span style={{fontSize:10,fontWeight:700,color:'var(--green)'}}>○ Not used yet</span>;
+                 })()}
                </div>
                {r.status==='unrecorded' && (
                  <div style={{marginTop:8}}>

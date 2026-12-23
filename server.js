@@ -17607,6 +17607,31 @@ app.get("/admin/refunds", requirePermission('orders'), async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// Whether a store-credit discount code has actually been redeemed yet —
+// checked on-demand per code (not eagerly for the whole list, to avoid a
+// GraphQL call per row) via Shopify's own usage counter, since our local
+// `refunds`/`store_credits` docs have no way of knowing this themselves —
+// the customer redeems it directly at Shopify checkout, nothing calls back
+// to us when that happens.
+app.get("/admin/refunds/check-code-usage", requirePermission('orders'), async (req, res) => {
+  try {
+    const code = (req.query.code || '').trim();
+    if (!code) return res.status(400).json({ error: 'code required' });
+    const data = await shopifyGraphQL(`
+      query($code: String!) {
+        codeDiscountNodeByCode(code: $code) {
+          codeDiscount {
+            ... on DiscountCodeBasic { asyncUsageCount status }
+          }
+        }
+      }
+    `, { code });
+    const d = data?.codeDiscountNodeByCode?.codeDiscount;
+    if (!d) return res.json({ found: false, used: null, usageCount: 0 });
+    res.json({ found: true, used: (d.asyncUsageCount || 0) > 0, usageCount: d.asyncUsageCount || 0, status: d.status || null });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 // Vendor: get + post notes
 app.get("/vendor/orders/:id/notes", vendorAuth, async (req, res) => {
   const notes = await ON.allFor(req.params.id);
@@ -32735,6 +32760,25 @@ async function issueStoreCreditForRR(request_id, amountOverride, { additional = 
   };
   await mdb.collection('store_credits').insertOne(ledgerEntry);
 
+  // Mirrors into the `refunds` collection too — this is the single place
+  // store credit actually gets ISSUED (both the Returns page's own "Issue
+  // Credit Code" button and the order page's store-credit flow funnel
+  // through here when an RR already exists), so logging it here instead of
+  // at each caller is the only way every store credit reliably shows up in
+  // the Refunds section. Previously only the order-page's "no existing RR"
+  // path logged to `refunds` at all — a code issued straight from the
+  // Returns page never did.
+  await mdb.collection('refunds').insertOne({
+    refund_id: newRefundId(), shopify_id: rr.shopify_order_id, order_name: rr.order_name,
+    line_item_ids: (rr.items || []).map(it => String(it.line_item_id)).filter(Boolean),
+    vendor_names: rr.vendor_name ? [rr.vendor_name] : [],
+    type: 'store_credit', amount, currency,
+    reason_code: null, reason_note: rr.reason || '',
+    code: credit.code, status: 'completed', source: 'admin_panel', request_id: rr.request_id,
+    customer_email: rr.customer_email || '', customer_name: rr.customer_name || '',
+    issued_by: 'admin', issued_at: now, created_at: now,
+  });
+
   if (additional) {
     // A further code on an RR that was already credited — keep the original
     // resolution/store_credit intact, log the extra one alongside it, and
@@ -32828,6 +32872,16 @@ app.post("/admin/return-requests/:id/refund-fee", requirePermission('returns'), 
     await mdb.collection('return_requests').updateOne({ request_id: rr.request_id }, { $set: { fee_refund: feeRefund, updated_at: now } });
     await rrPushHistory(rr.request_id, { event: 'fee_refunded', status: rr.status, note: `₹${amount.toFixed(0)} return/exchange fee refunded to original payment method (Razorpay refund ${refund.id})`, source: 'admin' });
     auditLog(req.staffUsername || 'admin', 'rr_fee_refunded', rr.request_id, { amount, razorpay_refund_id: refund.id });
+    await mdb.collection('refunds').insertOne({
+      refund_id: newRefundId(), shopify_id: rr.shopify_order_id, order_name: rr.order_name,
+      line_item_ids: (rr.items || []).map(it => String(it.line_item_id)).filter(Boolean),
+      vendor_names: rr.vendor_name ? [rr.vendor_name] : [],
+      type: 'rr_fee_refund', amount, currency: 'INR',
+      reason_code: null, reason_note: 'Return/exchange fee refund',
+      code: null, bank_reference: refund.id, status: 'completed', source: 'admin_panel', request_id: rr.request_id,
+      customer_email: rr.customer_email || '', customer_name: rr.customer_name || '',
+      issued_by: req.staffUsername || 'admin', issued_at: now, created_at: now,
+    });
 
     if (rr.customer_email) {
       sendEmail({ to: rr.customer_email, subject: `Your ₹${amount.toFixed(0)} Fee Refund — ${rr.request_id}`, html: `<p>Hi ${rr.customer_name || ''},</p><p>We've refunded the ₹${amount.toFixed(0)} return/exchange fee for request ${rr.request_id} (order ${rr.order_name || ''}) back to your original payment method. It should reflect in your account within a few days, depending on your bank.</p><p>— CROSCROW Team</p>`, trigger: 'return_request' }).catch(() => {});
@@ -39395,20 +39449,10 @@ async function adminIssueStoreCreditForOrder(order, reason, lineItemIds, amount,
     // A return/exchange request already exists on this order — reuse it
     // instead of creating a second one. issueStoreCreditForRR already sends
     // exactly one notification (store-credit-issued), never the
-    // submitted/approved sequence, since that belongs to the RR's own
-    // original creation, not to crediting it.
-    const result = await issueStoreCreditForRR(rr.request_id, amount, { additional });
-    await mdb.collection('refunds').insertOne({
-      refund_id: newRefundId(), shopify_id: String(order.id), order_name: order.name,
-      line_item_ids: scLineItemIds,
-      vendor_names: rr.vendor_name ? [rr.vendor_name] : [],
-      type: 'store_credit', amount: result.amount, currency: result.currency,
-      reason_code: reasonCode || 'other', reason_note: reason || '',
-      code: result.code, status: 'completed', source, request_id: rr.request_id,
-      customer_email: rr.customer_email || order.email || '', customer_name: rr.customer_name || '',
-      issued_by: issuedBy, issued_at: new Date().toISOString(), created_at: new Date().toISOString(),
-    });
-    return result;
+    // submitted/approved sequence (that belongs to the RR's own original
+    // creation, not to crediting it), AND already logs to the `refunds`
+    // collection itself — no separate insert needed here.
+    return issueStoreCreditForRR(rr.request_id, amount, { additional });
   }
 
   // No return/exchange request exists on this order at all — issue credit
