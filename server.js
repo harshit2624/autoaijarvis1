@@ -29862,6 +29862,7 @@ app.get("/o", (req, res) => {
 });
 
 app.get("/returns", (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.sendFile(require('path').join(__dirname, 'returns.html'));
 });
 
