@@ -6214,12 +6214,15 @@
             {msg && <div className={`alert alert-${msg.type}`} style={{marginBottom:8,fontSize:11}}>{msg.type==='success'?'✓':'⚠'} {msg.text}</div>}
             <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:8,lineHeight:1.6}}>
               {partner==='delhivery'
-                ? <>Enter the <strong style={{color:'var(--text)'}}>exact warehouse name</strong> as registered in your Delhivery account. Delhivery looks up your warehouse by name — no address needed.</>
+                ? <>Enter the <strong style={{color:'var(--text)'}}>exact warehouse name</strong> as registered in your Delhivery account — Delhivery looks up the full address by name, no address needed for booking. Also add the warehouse's <strong style={{color:'var(--text)'}}>pincode</strong> below so admin can preview shipping rates for returns to this warehouse (without it, rate-check/preview will fail with "No pincode saved").</>
                 : 'These appear as dropdown options when creating return/exchange shipments.'}
             </div>
             {locs.map((l,i)=>(
-              <div key={i} style={{display:'grid',gridTemplateColumns: partner==='delhivery' ? '1fr auto' : '1fr 1fr 1fr 1fr auto',gap:6,marginBottom:6,alignItems:'center'}}>
+              <div key={i} style={{display:'grid',gridTemplateColumns: partner==='delhivery' ? '1fr 120px auto' : '1fr 1fr 1fr 1fr auto',gap:6,marginBottom:6,alignItems:'center'}}>
                 <input className="field-input" style={{fontSize:11}} placeholder="Warehouse name (must match exactly)" value={l.name} onChange={e=>upd(i,'name',e.target.value)} />
+                {partner==='delhivery' && <>
+                  <input className="field-input" style={{fontSize:11}} placeholder="Pincode" value={l.pincode||''} onChange={e=>upd(i,'pincode',e.target.value)} />
+                </>}
                 {partner!=='delhivery' && <>
                   <input className="field-input" style={{fontSize:11}} placeholder="Address" value={l.address||''} onChange={e=>upd(i,'address',e.target.value)} />
                   <input className="field-input" style={{fontSize:11}} placeholder="City" value={l.city||''} onChange={e=>upd(i,'city',e.target.value)} />
