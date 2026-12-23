@@ -2824,6 +2824,36 @@
                   })()}
                   {awb && (() => { const u=trackUrl||trackingUrlFromCourier(courier,awb); return u?<a href={u} target="_blank" rel="noreferrer" style={{display:'block',marginTop:6,fontSize:11,color:'var(--indigo)',fontWeight:600}}>🔗 Track Shipment →</a>:null; })()}
                 </div>
+                {(order.fulfillments||[]).length > 0 && (
+                  <div className="form-full">
+                    <label className="form-label">Fulfillment History</label>
+                    <div style={{display:'flex',flexDirection:'column',gap:8}}>
+                      {[...order.fulfillments].reverse().map((f,i) => {
+                        const isCancelled = f.status === 'cancelled';
+                        const u = f.url || trackingUrlFromCourier(f.courier, f.awb);
+                        return (
+                          <div key={f.id||i} style={{display:'flex',alignItems:'flex-start',gap:10,padding:'8px 12px',borderRadius:6,background:'var(--bg-card)',border:'1px solid var(--border)'}}>
+                            <div style={{width:8,height:8,borderRadius:'50%',background:isCancelled?'var(--text-muted)':'#10b981',flexShrink:0,marginTop:5}}/>
+                            <div style={{flex:1,minWidth:0}}>
+                              <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+                                <span style={{fontSize:12,fontWeight:700,color:'var(--text)'}}>{f.courier || 'Unknown courier'}</span>
+                                {(order.vendors||[]).length > 1 && f.vendors && f.vendors.length > 0 && (
+                                  <span style={{fontSize:9,color:'var(--indigo)',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:99,padding:'1px 8px'}}>{f.vendors.join(', ')}</span>
+                                )}
+                                {isCancelled && <span style={{fontSize:9,color:'var(--text-muted)',fontStyle:'italic'}}>Cancelled</span>}
+                              </div>
+                              <div style={{fontSize:11,color:'var(--text-muted)',fontFamily:'monospace',marginTop:2}}>AWB: {f.awb || '—'}</div>
+                              {u && <a href={u} target="_blank" rel="noreferrer" style={{fontSize:11,color:'var(--indigo)',fontWeight:600}}>🔗 Track shipment →</a>}
+                            </div>
+                            <div style={{fontSize:10,color:'var(--text-muted)',whiteSpace:'nowrap',flexShrink:0}}>
+                              {f.createdAt ? new Date(f.createdAt).toLocaleString('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '—'}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <div className="form-full">
                   <label className="form-label">Internal Notes (saved with order)</label>
                   <input className="form-input" placeholder="Any internal notes…" value={notes} onChange={e=>setNotes(e.target.value)}/>

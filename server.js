@@ -7571,7 +7571,7 @@ app.get("/vendor/orders", vendorAuth, async (req, res) => {
               courier:  f.tracking_company || "",
               awb:      f.tracking_number  || "",
               url:      f.tracking_url     || "",
-              date:     (f.created_at || "").split("T")[0],
+              date:     f.created_at || "",
             })),
           shippingAddress: (() => {
             // Some orders (e.g. digital/custom) come in with null shipping_address — fall back to billing
@@ -11084,6 +11084,27 @@ app.get("/admin/orders", requirePermission('orders'), async (req, res) => {
         trackingUrl:    meta.tracking_url || (vendors.length === 1 ? (o.fulfillments||[]).find(f=>f.tracking_url)?.tracking_url || "" : ""),
         deliveryStatus: meta.delivery_status || (o.fulfillments||[]).find(f=>f.shipment_status)?.shipment_status || "",
         shopifyFulfilled: (o.fulfillments||[]).length > 0,
+        // Full fulfillment history (every shipment ever created on this order,
+        // cancelled or active) — lets the admin order modal show the same
+        // "Fulfillment History" list vendor.html already has, but across every
+        // vendor on a multi-vendor order instead of just one. Keeps the real
+        // created_at timestamp (not date-only) so the frontend can show the
+        // time, not just the date — vendor.html's own copy of this truncates
+        // to date-only (`.split("T")[0]`), which is why it never showed a time either.
+        fulfillments: (o.fulfillments || []).map(f => {
+          const vendorsOnThis = [...new Set((f.line_items || [])
+            .map(fli => (o.line_items || []).find(li => li.id === fli.id)?.vendor)
+            .filter(Boolean))];
+          return {
+            id: f.id,
+            status: f.status || '',
+            courier: f.tracking_company || '',
+            awb: f.tracking_number || '',
+            url: f.tracking_url || '',
+            createdAt: f.created_at || '',
+            vendors: vendorsOnThis,
+          };
+        }),
         hiddenFromVendors: meta.hidden_from_vendors || [],
         highRiskAdvanceRequested: !!meta.high_risk_advance_requested,
         tags:           o.tags || "",
