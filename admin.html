@@ -23845,6 +23845,108 @@
     );
   }
 
+  function AdminSelfShipRequests({ token, onResolved }) {
+    const [requests, setRequests] = useState(null); // null = loading
+    const [tab, setTab] = useState('pending'); // pending | all
+    const [busy, setBusy] = useState(null);
+    const [rejecting, setRejecting] = useState(null); // request being rejected (needs a note prompt)
+    const [noteDraft, setNoteDraft] = useState('');
+    const [msg, setMsg] = useState(null);
+
+    const load = () => {
+      setRequests(null);
+      fetch(`${API}/admin/courier-unserviceable-requests?status=${tab==='pending'?'pending':'all'}`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>setRequests(d.requests||[])).catch(()=>setRequests([]));
+    };
+    useEffect(load, [tab, token]);
+
+    const approve = async (c) => {
+      setBusy(c.id); setMsg(null);
+      try {
+        const r = await fetch(`${API}/admin/courier-unserviceable-requests/${c.id}/approve`, { method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify({}) });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setMsg({type:'success',text:`✓ Customer notified for ${c.order_name}.`});
+        if (onResolved) onResolved();
+        load();
+      } catch(e) { setMsg({type:'error',text:e.message}); }
+      setBusy(null);
+    };
+
+    const openReject = (c) => { setRejecting(c); setNoteDraft(''); setMsg(null); };
+    const submitReject = async () => {
+      if (!rejecting) return;
+      setBusy(rejecting.id);
+      try {
+        const r = await fetch(`${API}/admin/courier-unserviceable-requests/${rejecting.id}/reject`, { method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify({ admin_note: noteDraft.trim() }) });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setMsg({type:'success',text:'Rejected.'});
+        setRejecting(null);
+        if (onResolved) onResolved();
+        load();
+      } catch(e) { setMsg({type:'error',text:e.message}); }
+      setBusy(null);
+    };
+
+    const STATUS_COLOR = { pending:'#f59e0b', approved:'#10b981', rejected:'#6b7280' };
+
+    return (
+      <div>
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:16,flexWrap:'wrap',gap:8}}>
+          <div style={{display:'flex',gap:6,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:9,padding:4,width:'fit-content'}}>
+            {[{id:'pending',label:'Pending'},{id:'all',label:'All'}].map(t=>(
+              <button key={t.id} onClick={()=>setTab(t.id)} style={{padding:'7px 14px',borderRadius:6,border:'none',cursor:'pointer',fontSize:12,fontWeight:700,background:tab===t.id?'var(--indigo)':'transparent',color:tab===t.id?'#fff':'var(--text-muted)'}}>{t.label}</button>
+            ))}
+          </div>
+          <button className="btn btn-ghost btn-sm" onClick={load}>↻ Refresh</button>
+        </div>
+        {msg && <div style={{marginBottom:12,fontSize:12,padding:'8px 12px',borderRadius:6,background:msg.type==='success'?'var(--green-dim)':'var(--red-bg)',color:msg.type==='success'?'var(--green)':'var(--red)'}}>{msg.text}</div>}
+
+        {requests===null ? <div style={{color:'var(--text-muted)',fontSize:12,padding:30,textAlign:'center'}}>Loading…</div> :
+         requests.length===0 ? <div style={{background:'var(--bg-card)',borderRadius:10,padding:40,textAlign:'center',color:'var(--text-muted)',fontSize:12}}>
+           {tab==='pending' ? 'No pending self-ship requests. 🎉' : 'No self-ship requests yet.'}
+         </div> :
+         <div style={{display:'flex',flexDirection:'column',gap:8}}>
+           {requests.map(c => (
+             <div key={c.id} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:'12px 16px'}}>
+               <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap',marginBottom:6}}>
+                 <span style={{fontWeight:700,fontSize:13}}>{c.order_name || c.shopify_id}</span>
+                 <span style={{fontSize:11,color:'var(--text-muted)'}}>· {c.vendor_name}</span>
+                 <span style={{fontSize:9,fontWeight:700,padding:'2px 8px',borderRadius:99,textTransform:'uppercase',background:STATUS_COLOR[c.status]+'22',color:STATUS_COLOR[c.status]}}>{c.status}</span>
+                 <span style={{fontSize:11,color:'var(--text-muted)',marginLeft:'auto'}}>{fmtDate(c.requested_at)}</span>
+               </div>
+               {c.custom_address && <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:4}}>Custom address: {c.custom_address}</div>}
+               {c.message && <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:4,whiteSpace:'pre-wrap'}}>Vendor's message: "{c.message}"</div>}
+               {c.status!=='pending' && c.admin_note && <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:4}}>Note: "{c.admin_note}"</div>}
+               {c.status==='pending' && (
+                 <div style={{display:'flex',gap:8,marginTop:6}}>
+                   <button className="btn btn-sm" style={{background:'var(--green)',color:'#fff',border:'none'}} disabled={busy===c.id} onClick={()=>approve(c)}>{busy===c.id?'…':'✓ Approve & Notify'}</button>
+                   <button className="btn btn-ghost btn-sm" style={{borderColor:'var(--red)',color:'var(--red)'}} disabled={busy===c.id} onClick={()=>openReject(c)}>✕ Reject</button>
+                 </div>
+               )}
+             </div>
+           ))}
+         </div>}
+
+        {rejecting && (
+          <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:1000,display:'flex',alignItems:'center',justifyContent:'center',padding:16}} onClick={()=>setRejecting(null)}>
+            <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:12,padding:22,width:400,maxWidth:'100%'}} onClick={e=>e.stopPropagation()}>
+              <h3 style={{margin:'0 0 4px',fontSize:15,fontWeight:800}}>Reject self-ship request</h3>
+              <p style={{margin:'0 0 14px',fontSize:12,color:'var(--text-muted)'}}>{rejecting.order_name} · {rejecting.vendor_name}</p>
+              <label className="form-label">Reason (optional, internal only)</label>
+              <textarea className="form-input" rows={3} value={noteDraft} onChange={e=>setNoteDraft(e.target.value)} style={{width:'100%',resize:'vertical',marginBottom:14}}/>
+              <div style={{display:'flex',gap:8,justifyContent:'flex-end'}}>
+                <button className="btn btn-ghost btn-sm" onClick={()=>setRejecting(null)} disabled={busy===rejecting.id}>Cancel</button>
+                <button className="btn btn-primary btn-sm" onClick={submitReject} disabled={busy===rejecting.id}>{busy===rejecting.id?'Saving…':'Confirm Rejection'}</button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   function App() {
     // First visit to an impersonation link: seed this tab's sessionStorage
     // from the URL token once, then strip it from the address bar so a
@@ -23884,6 +23986,19 @@
       };
       loadCancelReqCount();
       const t = setInterval(loadCancelReqCount, 60000);
+      return () => clearInterval(t);
+    },[token]);
+    // Sidebar badge for vendor-submitted "courier unserviceable" self-ship
+    // requests awaiting admin approval before the customer is told anything.
+    const [selfShipPending, setSelfShipPending] = useState(0);
+    useEffect(()=>{
+      if (!token) return;
+      const loadSelfShipCount = () => {
+        fetch(`${API}/admin/courier-unserviceable-requests?status=pending`,{headers:{Authorization:`Bearer ${token}`}})
+          .then(r=>r.json()).then(d=>{ if (!d.error) setSelfShipPending(d.pending_count||0); }).catch(()=>{});
+      };
+      loadSelfShipCount();
+      const t = setInterval(loadSelfShipCount, 60000);
       return () => clearInterval(t);
     },[token]);
     // Lazily picks the right starting page from whatever's already in
@@ -24035,6 +24150,7 @@
       { id:'ccinventory', icon:'🏬', label:'CC Inventory',  section:'main' },
       { id:'bulkship',    icon:'📦', label:'Bulk Shipping', section:'main' },
       { id:'cancellationrequests', icon:'🚫', label:'Cancellation Req', section:'main' },
+      { id:'selfshiprequests', icon:'📪', label:'Self-Ship Req', section:'main' },
       { id:'refunds',     icon:'💰', label:'Refunds',       section:'main' },
       { id:'settlements', icon:'₹', label:'Settlements',  section:'finance' },
       { id:'settings',    icon:'⚙', label:'Settings',     section:'finance' },
@@ -24106,7 +24222,7 @@
       return () => clearInterval(t);
     }, [token, isAdmin]);
 
-    const titles = { dashboard:'Dashboard', orders:'Orders', vendors:'Vendors', jarvis:'JARVIS AI', settlements:'Settlements', settings:'Settings', audit:'Audit Log', theme:'Theme', supportchats:'Support Chats', returns:'Returns', pixeltracker:'Pixel Tracker', siteanalytics:'Site Analytics', vendorscores:'Vendor Scores', abandonedcarts:'Abandoned Carts', cancellationrequests:'Cancellation Requests', refunds:'Refunds' };
+    const titles = { dashboard:'Dashboard', orders:'Orders', vendors:'Vendors', jarvis:'JARVIS AI', settlements:'Settlements', settings:'Settings', audit:'Audit Log', theme:'Theme', supportchats:'Support Chats', returns:'Returns', pixeltracker:'Pixel Tracker', siteanalytics:'Site Analytics', vendorscores:'Vendor Scores', abandonedcarts:'Abandoned Carts', cancellationrequests:'Cancellation Requests', selfshiprequests:'Self-Ship Requests', refunds:'Refunds' };
 
     // All hooks have run by this point — safe to branch on a conditional
     // return now without ever changing the hook count between renders (that
@@ -24140,15 +24256,19 @@
                 {visibleNavItems.filter(n=>n.section===sec).map(n=>(
                   <button key={n.id} className={`nav-item ${view===n.id?'active':''}`} onClick={()=>{ if (n.external) { window.open(n.external, '_blank'); closeSidebar(); return; } setView(n.id); closeSidebar(); }}>
                     <span className="nav-icon"><Icon name={n.id} mode={iconStyle} fallback={n.icon}/></span>{n.label}
-                    {n.id==='returns' && (rrCounts.pending>0 || rrCounts.overdue>0 || rrCounts.in_progress>0) && (
+                    {n.id==='returns' && (rrCounts.pending>0 || rrCounts.overdue>0 || rrCounts.in_progress>0 || selfShipPending>0) && (
                       <span style={{marginLeft:'auto',display:'flex',gap:4}}>
                         {rrCounts.pending>0 && <span title={`${rrCounts.pending} new — awaiting review`} style={{background:'var(--indigo)',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{rrCounts.pending}</span>}
                         {rrCounts.in_progress>0 && <span title={`${rrCounts.in_progress} picked up / in transit`} style={{background:'#3b82f6',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{rrCounts.in_progress}</span>}
                         {rrCounts.overdue>0 && <span title={`${rrCounts.overdue} approved 48h+ ago — pickup overdue`} style={{background:'var(--red)',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{rrCounts.overdue}</span>}
+                        {selfShipPending>0 && <span title={`${selfShipPending} self-ship request${selfShipPending!==1?'s':''} awaiting approval`} style={{background:'#f59e0b',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{selfShipPending}</span>}
                       </span>
                     )}
                     {n.id==='cancellationrequests' && cancelReqPending>0 && (
                       <span title={`${cancelReqPending} pending cancellation request${cancelReqPending!==1?'s':''}`} style={{marginLeft:'auto',background:'var(--red)',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{cancelReqPending}</span>
+                    )}
+                    {n.id==='selfshiprequests' && selfShipPending>0 && (
+                      <span title={`${selfShipPending} self-ship request${selfShipPending!==1?'s':''} awaiting approval`} style={{marginLeft:'auto',background:'#f59e0b',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{selfShipPending}</span>
                     )}
                   </button>
                 ))}
@@ -24187,6 +24307,7 @@
           {view==='ccinventory' && <CCInventory token={token}/>}
           {view==='bulkship'    && <AdminBulkShipping token={token}/>}
           {view==='cancellationrequests' && <AdminCancellationRequests token={token} onApproved={()=>setCancelReqPending(c=>Math.max(0,c-1))}/>}
+          {view==='selfshiprequests' && <AdminSelfShipRequests token={token} onResolved={()=>setSelfShipPending(c=>Math.max(0,c-1))}/>}
           {view==='refunds' && <AdminRefunds token={token}/>}
           {view==='jarvis'      && <JarvisChat  token={token}/>}
           {view==='settlements' && <Settlements token={token}/>}
