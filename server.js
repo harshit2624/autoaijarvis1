@@ -159,6 +159,7 @@ async function startServer() {
       mdb.collection("vendor_cancellation_requests").createIndex({ status: 1 }),
       mdb.collection("refunds").createIndex({ shopify_id: 1 }),
       mdb.collection("refunds").createIndex({ created_at: -1 }),
+      mdb.collection("return_ship_addresses").createIndex({ id: 1 }, { unique: true }),
       mdb.collection("order_notes").createIndex({ shopify_id: 1 }),
       mdb.collection("delay_remarks").createIndex({ shopify_id: 1, vendor_name: 1 }),
       mdb.collection("croscrow_profile").createIndex({ id: 1 }, { unique: true }),
@@ -32763,6 +32764,175 @@ app.post("/admin/return-requests/:id/store-credit", requirePermission('returns')
     console.error('❌ RR store-credit error:', err.message);
     res.status(400).json({ error: err.message });
   }
+});
+
+// ── Refund the RR fee (₹199, collected via Razorpay) back to the customer's
+// original payment method ─────────────────────────────────────────────────
+// Razorpay's refund API (POST /v1/payments/{id}/refund) doesn't need to wait
+// for Razorpay's own settlement/remittance cycle to CROSCROW's bank account —
+// Razorpay fronts the refund from their own float immediately and nets it
+// against the next settlement, so this can run the moment admin decides to
+// refund, with no "wait 24h for remittance first" step. `speed: 'optimum'`
+// asks for an instant refund (typically seconds, on UPI/cards where
+// Razorpay's instant-refund network supports it) and automatically falls
+// back to Razorpay's own normal processing (standard few-day bank cycle) for
+// payment methods/amounts it doesn't support instant refunds for — never an
+// error, just a different speed, so no special-casing needed here.
+app.post("/admin/return-requests/:id/refund-fee", requirePermission('returns'), async (req, res) => {
+  try {
+    const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { _id: 0 } });
+    if (!rr) return res.status(404).json({ error: 'Request not found' });
+    if (!rr.payment_id) return res.status(400).json({ error: 'No Razorpay payment on this request — the fee was waived or never actually paid online.' });
+    if (rr.fee_refund) return res.status(400).json({ error: `Already refunded ₹${rr.fee_refund.amount} on ${rr.fee_refund.refunded_at?.split('T')[0]} (refund ${rr.fee_refund.razorpay_refund_id}).` });
+
+    const amount = parseFloat(req.body?.amount) > 0 ? parseFloat(req.body.amount) : parseFloat(rr.fee_amount || 199);
+    const rzp = getRzp();
+    let refund;
+    try {
+      refund = await rzp.payments.refund(rr.payment_id, { amount: Math.round(amount * 100), speed: 'optimum', notes: { request_id: rr.request_id, order_name: rr.order_name || '', reason: req.body?.notes || 'Return/exchange fee refund' } });
+    } catch (e) {
+      // 'optimum' can be rejected outright for some payment methods — retry
+      // on Razorpay's normal (non-instant) processing instead of failing.
+      refund = await rzp.payments.refund(rr.payment_id, { amount: Math.round(amount * 100), speed: 'normal', notes: { request_id: rr.request_id, order_name: rr.order_name || '', reason: req.body?.notes || 'Return/exchange fee refund' } });
+    }
+
+    const now = new Date().toISOString();
+    const feeRefund = { amount, currency: 'INR', razorpay_refund_id: refund.id, status: refund.status || 'processed', speed_requested: refund.speed_requested, speed_processed: refund.speed_processed, refunded_by: req.staffUsername || 'admin', refunded_at: now };
+    await mdb.collection('return_requests').updateOne({ request_id: rr.request_id }, { $set: { fee_refund: feeRefund, updated_at: now } });
+    await rrPushHistory(rr.request_id, { event: 'fee_refunded', status: rr.status, note: `₹${amount.toFixed(0)} return/exchange fee refunded to original payment method (Razorpay refund ${refund.id})`, source: 'admin' });
+    auditLog(req.staffUsername || 'admin', 'rr_fee_refunded', rr.request_id, { amount, razorpay_refund_id: refund.id });
+
+    if (rr.customer_email) {
+      sendEmail({ to: rr.customer_email, subject: `Your ₹${amount.toFixed(0)} Fee Refund — ${rr.request_id}`, html: `<p>Hi ${rr.customer_name || ''},</p><p>We've refunded the ₹${amount.toFixed(0)} return/exchange fee for request ${rr.request_id} (order ${rr.order_name || ''}) back to your original payment method. It should reflect in your account within a few days, depending on your bank.</p><p>— CROSCROW Team</p>`, trigger: 'return_request' }).catch(() => {});
+    }
+    const digits = normalizePhone(rr.customer_phone || '');
+    if (digits.length === 10) {
+      waCloudSendSession(`91${digits}@s.whatsapp.net`, { text: `Hi ${rr.customer_name || 'there'}! We've refunded your ₹${amount.toFixed(0)} return/exchange fee for order ${rr.order_name || ''} back to your original payment method — it should reflect within a few days.` }).catch(() => {});
+    }
+
+    res.json({ success: true, fee_refund: feeRefund });
+  } catch (err) {
+    console.error('❌ RR fee refund error:', err.message);
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ── Saved pickup addresses customers can ship a return to themselves when
+// courier pickup can't be arranged at their location ───────────────────────
+app.get("/admin/return-addresses", requirePermission('returns'), async (req, res) => {
+  const addresses = await mdb.collection('return_ship_addresses').find({}, { projection: { _id: 0 } }).sort({ created_at: 1 }).toArray();
+  res.json({ addresses });
+});
+
+app.post("/admin/return-addresses", requirePermission('returns'), async (req, res) => {
+  try {
+    const { label, address, city, state, pincode, phone } = req.body || {};
+    if (!label?.trim() || !address?.trim()) return res.status(400).json({ error: 'label and address required' });
+    const doc = {
+      id: `addr_${Date.now()}_${Math.floor(Math.random() * 9000 + 1000)}`,
+      label: label.trim(), address: address.trim(), city: city || '', state: state || '', pincode: pincode || '', phone: phone || '',
+      created_at: new Date().toISOString(),
+    };
+    await mdb.collection('return_ship_addresses').insertOne(doc);
+    res.json({ success: true, address: doc });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.put("/admin/return-addresses/:id", requirePermission('returns'), async (req, res) => {
+  try {
+    const { label, address, city, state, pincode, phone } = req.body || {};
+    await mdb.collection('return_ship_addresses').updateOne(
+      { id: req.params.id },
+      { $set: { label, address, city: city || '', state: state || '', pincode: pincode || '', phone: phone || '', updated_at: new Date().toISOString() } }
+    );
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.delete("/admin/return-addresses/:id", requirePermission('returns'), async (req, res) => {
+  await mdb.collection('return_ship_addresses').deleteOne({ id: req.params.id });
+  res.json({ success: true });
+});
+
+// Vendors can only READ the admin-managed address book (to pick one when
+// notifying a customer) — not create/edit/delete entries.
+app.get("/vendor/return-addresses", vendorAuth, async (req, res) => {
+  const addresses = await mdb.collection('return_ship_addresses').find({}, { projection: { _id: 0 } }).sort({ created_at: 1 }).toArray();
+  res.json({ addresses });
+});
+
+// Minimal inline HTML-escape for the email body below — this content is
+// admin/vendor-authored free text, not raw user input, but escape anyway
+// since it's rendered as HTML.
+function escHtml(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function defaultCourierUnserviceableMessage(rr, addressText) {
+  const t = rr.type === 'exchange' ? 'exchange' : 'return';
+  return `Hi ${rr.customer_name || 'there'},\n\nSo sorry — we were unable to arrange a pickup at your location for your ${t} (order ${rr.order_name || rr.shopify_order_id}).\n\nCould you please send the item back to us via any local courier of your choice? Here's the address:\n\n${addressText}\n\nOnce you've shipped it, please share the tracking/AWB number with us so we can follow up.\n\nThanks for your patience!\n— CROSCROW Team`;
+}
+
+// Shared by both the admin and vendor "courier unserviceable" endpoints —
+// sends the exact same notice (email always, WhatsApp best-effort within
+// the 24h session window) regardless of who triggered it, and logs it on
+// the RR doc either way.
+async function sendCourierUnserviceableNotice(rr, { addressId, customAddress, message, source, sentBy }) {
+  let addressText = (customAddress || '').trim();
+  if (!addressText && addressId) {
+    const a = await mdb.collection('return_ship_addresses').findOne({ id: addressId });
+    if (!a) throw new Error('Saved address not found.');
+    addressText = [a.label, a.address, [a.city, a.state, a.pincode].filter(Boolean).join(', ')].filter(Boolean).join('\n') + (a.phone ? `\nPhone: ${a.phone}` : '');
+  }
+  if (!addressText) throw new Error('Pick a saved address or enter a custom one.');
+
+  const finalMessage = (message || '').trim() || defaultCourierUnserviceableMessage(rr, addressText);
+
+  if (rr.customer_email) {
+    await sendEmail({
+      to: rr.customer_email,
+      subject: `Return Shipping — Please Use Your Own Courier — ${rr.request_id}`,
+      html: `<pre style="font-family:inherit;white-space:pre-wrap;font-size:14px">${escHtml(finalMessage)}</pre>`,
+      trigger: 'return_request',
+    }).catch(e => console.error('courier-unserviceable email error:', e.message));
+  }
+  const digits = normalizePhone(rr.customer_phone || '');
+  let waSent = false;
+  if (digits.length === 10) {
+    const r = await waCloudSendSession(`91${digits}@s.whatsapp.net`, { text: finalMessage }).catch(() => ({ sent: false }));
+    waSent = !!r?.sent;
+  }
+
+  const now = new Date().toISOString();
+  const entry = { address: addressText, message: finalMessage, sent_by: sentBy, source, sent_at: now, wa_sent: waSent, email_sent: !!rr.customer_email };
+  await mdb.collection('return_requests').updateOne(
+    { request_id: rr.request_id },
+    { $set: { courier_unserviceable: entry, updated_at: now }, $push: { courier_unserviceable_log: entry } }
+  );
+  await rrPushHistory(rr.request_id, { event: 'courier_unserviceable_notified', status: rr.status, note: `Customer asked to ship via their own courier (notified by ${source}${waSent ? ', WA+email' : ', email only'})`, source });
+
+  return entry;
+}
+
+app.post("/admin/return-requests/:id/courier-unserviceable", requirePermission('returns'), async (req, res) => {
+  try {
+    const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { _id: 0 } });
+    if (!rr) return res.status(404).json({ error: 'Request not found' });
+    const { address_id, custom_address, message } = req.body || {};
+    const entry = await sendCourierUnserviceableNotice(rr, { addressId: address_id, customAddress: custom_address, message, source: 'admin', sentBy: req.staffUsername || 'admin' });
+    auditLog(req.staffUsername || 'admin', 'rr_courier_unserviceable', rr.request_id, { address: entry.address });
+    res.json({ success: true, ...entry });
+  } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
+app.post("/vendor/return-requests/:id/courier-unserviceable", vendorAuth, async (req, res) => {
+  try {
+    const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id, vendor_name: req.vendor }, { projection: { _id: 0 } });
+    if (!rr) return res.status(404).json({ error: 'Request not found' });
+    const { address_id, custom_address, message } = req.body || {};
+    const entry = await sendCourierUnserviceableNotice(rr, { addressId: address_id, customAddress: custom_address, message, source: 'vendor', sentBy: req.vendor });
+    res.json({ success: true, ...entry });
+  } catch (err) { res.status(400).json({ error: err.message }); }
 });
 
 // ── Shared: create reverse/forward shipment for a return/exchange request ─

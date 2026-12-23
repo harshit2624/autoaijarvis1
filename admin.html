@@ -8003,6 +8003,204 @@
     );
   }
 
+  function RefundFeeModal({ token, rr, onClose, onDone }) {
+    const [amount, setAmount] = useState(String(rr.fee_amount || 199));
+    const [loading, setLoading] = useState(false);
+    const [err, setErr] = useState(null);
+
+    const submit = async () => {
+      if (!amount || parseFloat(amount) <= 0) { setErr('Enter a valid amount.'); return; }
+      setLoading(true); setErr(null);
+      try {
+        const r = await fetch(`${API}/admin/return-requests/${rr.request_id}/refund-fee`, {
+          method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
+          body: JSON.stringify({ amount: parseFloat(amount) }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        onDone && onDone(d);
+        onClose();
+      } catch(e) { setErr(e.message); }
+      setLoading(false);
+    };
+
+    return (
+      <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.6)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:999}} onClick={onClose}>
+        <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:20,width:360}} onClick={e=>e.stopPropagation()}>
+          <div style={{fontSize:14,fontWeight:700,marginBottom:4,color:'var(--text)'}}>💳 Refund Return/Exchange Fee</div>
+          <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:14,lineHeight:1.5}}>Refunds via Razorpay straight back to the customer's original payment method (card/UPI/netbanking) — no need to wait for Razorpay's own settlement to our account first, Razorpay fronts it. Usually reflects within a few days depending on the bank.</div>
+          <label style={{fontSize:10,color:'var(--text-muted)',letterSpacing:1,textTransform:'uppercase'}}>Amount (₹)</label>
+          <input type="number" value={amount} onChange={e=>setAmount(e.target.value)} autoFocus
+            style={{width:'100%',marginTop:4,marginBottom:10,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'8px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:13,outline:'none'}}/>
+          {err && <div className="alert alert-error" style={{marginBottom:10,fontSize:11}}>⚠ {err}</div>}
+          <div style={{display:'flex',gap:8,justifyContent:'flex-end'}}>
+            <button onClick={onClose} style={{padding:'7px 14px',borderRadius:7,border:'1px solid var(--border)',background:'transparent',color:'var(--text-muted)',cursor:'pointer',fontFamily:'var(--font-family)',fontSize:12}}>Cancel</button>
+            <button onClick={submit} disabled={loading} style={{padding:'7px 16px',borderRadius:7,border:'none',background:'var(--indigo)',color:'#fff',fontWeight:700,cursor:'pointer',fontFamily:'var(--font-family)',fontSize:12}}>{loading?'Refunding…':'Refund Fee'}</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Shared by the admin + vendor "Courier Unserviceable" flows — picks a
+  // saved address from the shared book or a one-off custom address, with
+  // an editable prefilled message. `addressFetchUrl` differs (admin can
+  // manage its book; vendor only reads it) but the modal itself is identical.
+  function CourierUnserviceableModal({ token, rr, role, onClose, onDone }) {
+    const [addresses, setAddresses] = useState([]);
+    const [addressId, setAddressId] = useState('');
+    const [useCustom, setUseCustom] = useState(false);
+    const [customAddress, setCustomAddress] = useState('');
+    const [message, setMessage] = useState('');
+    const [loading, setLoading] = useState(false);
+    const [err, setErr] = useState(null);
+
+    useEffect(() => {
+      const url = role === 'vendor' ? `${API}/vendor/return-addresses` : `${API}/admin/return-addresses`;
+      fetch(url, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>{
+          const list = d.addresses||[];
+          setAddresses(list);
+          if (list.length) setAddressId(list[0].id); else setUseCustom(true);
+        }).catch(()=>setUseCustom(true));
+    }, []);
+
+    const previewAddressText = () => {
+      if (useCustom) return customAddress.trim();
+      const a = addresses.find(x=>x.id===addressId);
+      if (!a) return '';
+      return [a.label, a.address, [a.city,a.state,a.pincode].filter(Boolean).join(', ')].filter(Boolean).join('\n') + (a.phone?`\nPhone: ${a.phone}`:'');
+    };
+
+    const submit = async () => {
+      if (useCustom && !customAddress.trim()) { setErr('Enter a custom address.'); return; }
+      if (!useCustom && !addressId) { setErr('Pick a saved address.'); return; }
+      setLoading(true); setErr(null);
+      try {
+        const url = role === 'vendor' ? `${API}/vendor/return-requests/${rr.request_id}/courier-unserviceable` : `${API}/admin/return-requests/${rr.request_id}/courier-unserviceable`;
+        const body = useCustom ? { custom_address: customAddress.trim(), message } : { address_id: addressId, message };
+        const r = await fetch(url, { method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify(body) });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        onDone && onDone(d);
+        onClose();
+      } catch(e) { setErr(e.message); }
+      setLoading(false);
+    };
+
+    return (
+      <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.6)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:999}} onClick={onClose}>
+        <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:20,width:460,maxWidth:'95vw'}} onClick={e=>e.stopPropagation()}>
+          <div style={{fontSize:14,fontWeight:700,marginBottom:4,color:'var(--text)'}}>📪 Courier Unserviceable — Notify Customer</div>
+          <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:12,lineHeight:1.5}}>Tells the customer we couldn't arrange pickup and asks them to ship it back themselves via any local courier, with our address. Sent by email always, and WhatsApp when within the 24h session window.</div>
+
+          {addresses.length > 0 && (
+            <div style={{display:'flex',gap:6,marginBottom:10}}>
+              <button onClick={()=>setUseCustom(false)} style={{flex:1,padding:'6px 10px',borderRadius:6,border: !useCustom ? '1px solid var(--indigo)' : '1px solid var(--border)',background: !useCustom ? 'rgba(99,102,241,.12)' : 'transparent',color: !useCustom ? 'var(--indigo)' : 'var(--text-muted)',cursor:'pointer',fontSize:11,fontWeight:600}}>Saved address</button>
+              <button onClick={()=>setUseCustom(true)} style={{flex:1,padding:'6px 10px',borderRadius:6,border: useCustom ? '1px solid var(--indigo)' : '1px solid var(--border)',background: useCustom ? 'rgba(99,102,241,.12)' : 'transparent',color: useCustom ? 'var(--indigo)' : 'var(--text-muted)',cursor:'pointer',fontSize:11,fontWeight:600}}>Custom address</button>
+            </div>
+          )}
+
+          {!useCustom ? (
+            <select value={addressId} onChange={e=>setAddressId(e.target.value)} style={{width:'100%',marginBottom:10,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'8px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:12.5}}>
+              {addresses.length===0 && <option value="">No saved addresses{role==='admin'?' — add one from "Manage Addresses"':''}</option>}
+              {addresses.map(a=><option key={a.id} value={a.id}>{a.label}</option>)}
+            </select>
+          ) : (
+            <textarea value={customAddress} onChange={e=>setCustomAddress(e.target.value)} placeholder="Full return address…" rows={3}
+              style={{width:'100%',marginBottom:10,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'8px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:12.5,resize:'vertical'}}/>
+          )}
+
+          <label style={{fontSize:10,color:'var(--text-muted)',letterSpacing:1,textTransform:'uppercase'}}>Message (editable — leave blank for the default)</label>
+          <textarea value={message} onChange={e=>setMessage(e.target.value)} rows={6} placeholder={`Default:\n\nHi ${rr.customer_name||'there'},\n\nSo sorry — we were unable to arrange a pickup at your location...\n\n(address inserted automatically)`}
+            style={{width:'100%',marginTop:4,marginBottom:4,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'8px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:12,resize:'vertical'}}/>
+          {!message.trim() && (
+            <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:10,fontStyle:'italic'}}>The default message will include the address above automatically.</div>
+          )}
+
+          {err && <div className="alert alert-error" style={{marginBottom:10,fontSize:11}}>⚠ {err}</div>}
+          <div style={{display:'flex',gap:8,justifyContent:'flex-end'}}>
+            <button onClick={onClose} style={{padding:'7px 14px',borderRadius:7,border:'1px solid var(--border)',background:'transparent',color:'var(--text-muted)',cursor:'pointer',fontFamily:'var(--font-family)',fontSize:12}}>Cancel</button>
+            <button onClick={submit} disabled={loading} style={{padding:'7px 16px',borderRadius:7,border:'none',background:'var(--indigo)',color:'#fff',fontWeight:700,cursor:'pointer',fontFamily:'var(--font-family)',fontSize:12}}>{loading?'Sending…':'Send to Customer'}</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Admin-only address book management (vendors can read, not edit).
+  function ReturnAddressBookModal({ token, onClose }) {
+    const [addresses, setAddresses] = useState(null);
+    const [form, setForm] = useState({ label:'', address:'', city:'', state:'', pincode:'', phone:'' });
+    const [saving, setSaving] = useState(false);
+    const [err, setErr] = useState(null);
+
+    const load = () => {
+      fetch(`${API}/admin/return-addresses`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>setAddresses(d.addresses||[])).catch(()=>setAddresses([]));
+    };
+    useEffect(load, []);
+
+    const add = async () => {
+      if (!form.label.trim() || !form.address.trim()) { setErr('Label and address are required.'); return; }
+      setSaving(true); setErr(null);
+      try {
+        const r = await fetch(`${API}/admin/return-addresses`, { method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify(form) });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setForm({ label:'', address:'', city:'', state:'', pincode:'', phone:'' });
+        load();
+      } catch(e) { setErr(e.message); }
+      setSaving(false);
+    };
+
+    const del = async (id) => {
+      if (!window.confirm('Delete this saved address?')) return;
+      await fetch(`${API}/admin/return-addresses/${id}`, { method:'DELETE', headers:{ Authorization:`Bearer ${token}` } });
+      load();
+    };
+
+    return (
+      <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.6)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:999}} onClick={onClose}>
+        <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:20,width:480,maxWidth:'95vw',maxHeight:'85vh',overflowY:'auto'}} onClick={e=>e.stopPropagation()}>
+          <div style={{fontSize:14,fontWeight:700,marginBottom:4,color:'var(--text)'}}>📍 Saved Return Addresses</div>
+          <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:14,lineHeight:1.5}}>Addresses admin and vendors can pick from when asking a customer to ship a return back via their own courier.</div>
+
+          {addresses===null ? <div style={{fontSize:12,color:'var(--text-muted)'}}>Loading…</div> : addresses.length===0 ? (
+            <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:14}}>No saved addresses yet.</div>
+          ) : (
+            <div style={{display:'flex',flexDirection:'column',gap:8,marginBottom:16}}>
+              {addresses.map(a=>(
+                <div key={a.id} style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:8,padding:'8px 10px',display:'flex',justifyContent:'space-between',gap:8}}>
+                  <div style={{fontSize:12}}>
+                    <div style={{fontWeight:700}}>{a.label}</div>
+                    <div style={{color:'var(--text-muted)',fontSize:11,marginTop:2}}>{a.address}{a.city?`, ${a.city}`:''}{a.state?`, ${a.state}`:''}{a.pincode?` - ${a.pincode}`:''}{a.phone?` · ${a.phone}`:''}</div>
+                  </div>
+                  <button onClick={()=>del(a.id)} style={{background:'none',border:'none',color:'var(--red)',cursor:'pointer',fontSize:14,flexShrink:0}}>✕</button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="rr-section-label">Add New Address</div>
+          <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,marginBottom:8}}>
+            <input placeholder="Label (e.g. Mumbai HQ)" value={form.label} onChange={e=>setForm(f=>({...f,label:e.target.value}))} style={{gridColumn:'1/-1',boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'7px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:12}}/>
+            <input placeholder="Address line" value={form.address} onChange={e=>setForm(f=>({...f,address:e.target.value}))} style={{gridColumn:'1/-1',boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'7px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:12}}/>
+            <input placeholder="City" value={form.city} onChange={e=>setForm(f=>({...f,city:e.target.value}))} style={{boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'7px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:12}}/>
+            <input placeholder="State" value={form.state} onChange={e=>setForm(f=>({...f,state:e.target.value}))} style={{boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'7px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:12}}/>
+            <input placeholder="Pincode" value={form.pincode} onChange={e=>setForm(f=>({...f,pincode:e.target.value}))} style={{boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'7px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:12}}/>
+            <input placeholder="Phone (optional)" value={form.phone} onChange={e=>setForm(f=>({...f,phone:e.target.value}))} style={{boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'7px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:12}}/>
+          </div>
+          {err && <div className="alert alert-error" style={{marginBottom:10,fontSize:11}}>⚠ {err}</div>}
+          <div style={{display:'flex',gap:8,justifyContent:'flex-end'}}>
+            <button onClick={onClose} style={{padding:'7px 14px',borderRadius:7,border:'1px solid var(--border)',background:'transparent',color:'var(--text-muted)',cursor:'pointer',fontFamily:'var(--font-family)',fontSize:12}}>Close</button>
+            <button onClick={add} disabled={saving} style={{padding:'7px 16px',borderRadius:7,border:'none',background:'var(--indigo)',color:'#fff',fontWeight:700,cursor:'pointer',fontFamily:'var(--font-family)',fontSize:12}}>{saving?'Saving…':'+ Add Address'}</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // Shared by admin + vendor detail panels: whether an RR is unresolved,
   // for the "needs review" style stats/flags (not store-credited, not
   // completed/rejected/cancelled).
@@ -8756,6 +8954,9 @@
     const [typeFilter, setTypeFilter] = useState('all');
     const [search,   setSearch]   = useState('');
     const [creditModalFor, setCreditModalFor] = useState(null);
+    const [refundFeeModalFor, setRefundFeeModalFor] = useState(null);
+    const [courierUnservModalFor, setCourierUnservModalFor] = useState(null);
+    const [addressBookOpen, setAddressBookOpen] = useState(false);
     const [checkedIds, setCheckedIds] = useState(() => new Set());
     const [bulkBusy, setBulkBusy] = useState(false);
 
@@ -8997,6 +9198,7 @@
           <button className="rr-chip" style={retCfgVendor?{background:'var(--yellow-bg)',color:'var(--yellow)',borderColor:'var(--yellow)'}:{}} onClick={()=>setRetCfgVendor(retCfgVendor?null:'__open')}>
             ⚙ Vendor Return Config
           </button>
+          <button className="rr-chip" onClick={()=>setAddressBookOpen(true)}>📍 Manage Addresses</button>
         </div>
 
         {retCfgVendor && <VendorReturnConfigPanel token={token} vendors={vendors} onClose={()=>setRetCfgVendor(null)}/>}
@@ -9309,6 +9511,25 @@
                     </div>
                   )}
 
+                  {/* Courier couldn't be arranged at the customer's location — ask them
+                      to self-ship, and (separately) refund the RR fee they paid online. */}
+                  {!['completed','rejected','cancelled'].includes(rq.status) && (
+                    <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:20}}>
+                      <button className="btn btn-ghost btn-sm" style={{borderColor:'#f59e0b',color:'#f59e0b'}} onClick={()=>setCourierUnservModalFor(rq)}>📪 Courier Unserviceable — Notify Customer</button>
+                      {rq.payment_id && !rq.fee_refund && (
+                        <button className="btn btn-ghost btn-sm" style={{borderColor:'var(--indigo)',color:'var(--indigo)'}} onClick={()=>setRefundFeeModalFor(rq)}>💳 Refund RR Fee</button>
+                      )}
+                      {rq.fee_refund && (
+                        <span style={{fontSize:11,color:'var(--text-muted)',alignSelf:'center'}}>💳 Fee refunded: ₹{Number(rq.fee_refund.amount).toFixed(0)} ({rq.fee_refund.razorpay_refund_id})</span>
+                      )}
+                    </div>
+                  )}
+                  {rq.courier_unserviceable && (
+                    <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:16,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:8,padding:'8px 10px'}}>
+                      📪 Customer asked to self-ship on {fmtDate(rq.courier_unserviceable.sent_at)} (by {rq.courier_unserviceable.sent_by}, via {rq.courier_unserviceable.source}) — {rq.courier_unserviceable.wa_sent ? 'WA + email sent' : 'email only (WA outside session window)'}.
+                    </div>
+                  )}
+
                   <div className="rr-section-label">Shipping</div>
                   <RRShipmentPanel token={token} rr={rq} onUpdated={load} />
 
@@ -9337,6 +9558,15 @@
           <StoreCreditModal token={token} rr={creditModalFor} onClose={()=>setCreditModalFor(null)}
             onDone={(d)=>{ setMsg({type:'success',text:`✓ Code ${d.code} issued for ₹${Number(d.amount).toFixed(0)}${d.discountDetected?` (order had a discount — used net amount ₹${Number(d.netAmount).toFixed(0)} instead of listed ₹${Number(d.grossAmount).toFixed(0)})`:''} — email & WhatsApp sent to customer.`}); load(); }}/>
         )}
+        {refundFeeModalFor && (
+          <RefundFeeModal token={token} rr={refundFeeModalFor} onClose={()=>setRefundFeeModalFor(null)}
+            onDone={(d)=>{ setMsg({type:'success',text:`✓ ₹${Number(d.fee_refund.amount).toFixed(0)} refunded to the customer's original payment method.`}); load(); }}/>
+        )}
+        {courierUnservModalFor && (
+          <CourierUnserviceableModal token={token} rr={courierUnservModalFor} role="admin" onClose={()=>setCourierUnservModalFor(null)}
+            onDone={()=>{ setMsg({type:'success',text:'✓ Customer notified to self-ship via their own courier.'}); load(); }}/>
+        )}
+        {addressBookOpen && <ReturnAddressBookModal token={token} onClose={()=>setAddressBookOpen(false)}/>}
       </div>
     );
   }

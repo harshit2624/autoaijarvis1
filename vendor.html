@@ -4884,6 +4884,83 @@
     );
   }
 
+  // Vendor's own copy of the "ask the customer to self-ship via their own
+  // courier" flow — reads from the admin-managed address book (read-only
+  // here; admin.html is where addresses get added/removed) or a one-off
+  // custom address, same as the admin-side modal.
+  function CourierUnserviceableModal({ token, rr, onClose, onDone }) {
+    const [addresses, setAddresses] = useState([]);
+    const [addressId, setAddressId] = useState('');
+    const [useCustom, setUseCustom] = useState(false);
+    const [customAddress, setCustomAddress] = useState('');
+    const [message, setMessage] = useState('');
+    const [loading, setLoading] = useState(false);
+    const [err, setErr] = useState(null);
+
+    useEffect(() => {
+      fetch(`${API}/vendor/return-addresses`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>{
+          const list = d.addresses||[];
+          setAddresses(list);
+          if (list.length) setAddressId(list[0].id); else setUseCustom(true);
+        }).catch(()=>setUseCustom(true));
+    }, []);
+
+    const submit = async () => {
+      if (useCustom && !customAddress.trim()) { setErr('Enter a custom address.'); return; }
+      if (!useCustom && !addressId) { setErr('Pick a saved address.'); return; }
+      setLoading(true); setErr(null);
+      try {
+        const body = useCustom ? { custom_address: customAddress.trim(), message } : { address_id: addressId, message };
+        const r = await fetch(`${API}/vendor/return-requests/${rr.request_id}/courier-unserviceable`, { method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify(body) });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        onDone && onDone(d);
+        onClose();
+      } catch(e) { setErr(e.message); }
+      setLoading(false);
+    };
+
+    return (
+      <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.6)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:999}} onClick={onClose}>
+        <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:20,width:460,maxWidth:'95vw'}} onClick={e=>e.stopPropagation()}>
+          <div style={{fontSize:14,fontWeight:700,marginBottom:4,color:'var(--text)'}}>📪 Courier Unserviceable — Notify Customer</div>
+          <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:12,lineHeight:1.5}}>Tells the customer we couldn't arrange pickup and asks them to ship it back themselves via any local courier, with our address. Sent by email always, and WhatsApp when within the 24h session window.</div>
+
+          {addresses.length > 0 && (
+            <div style={{display:'flex',gap:6,marginBottom:10}}>
+              <button onClick={()=>setUseCustom(false)} style={{flex:1,padding:'6px 10px',borderRadius:6,border: !useCustom ? '1px solid var(--indigo,#6366f1)' : '1px solid var(--border)',background: !useCustom ? 'rgba(99,102,241,.12)' : 'transparent',color: !useCustom ? 'var(--indigo,#6366f1)' : 'var(--text-muted)',cursor:'pointer',fontSize:11,fontWeight:600}}>Saved address</button>
+              <button onClick={()=>setUseCustom(true)} style={{flex:1,padding:'6px 10px',borderRadius:6,border: useCustom ? '1px solid var(--indigo,#6366f1)' : '1px solid var(--border)',background: useCustom ? 'rgba(99,102,241,.12)' : 'transparent',color: useCustom ? 'var(--indigo,#6366f1)' : 'var(--text-muted)',cursor:'pointer',fontSize:11,fontWeight:600}}>Custom address</button>
+            </div>
+          )}
+
+          {!useCustom ? (
+            <select value={addressId} onChange={e=>setAddressId(e.target.value)} style={{width:'100%',marginBottom:10,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'8px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:12.5}}>
+              {addresses.length===0 && <option value="">No saved addresses — ask admin to add one</option>}
+              {addresses.map(a=><option key={a.id} value={a.id}>{a.label}</option>)}
+            </select>
+          ) : (
+            <textarea value={customAddress} onChange={e=>setCustomAddress(e.target.value)} placeholder="Full return address…" rows={3}
+              style={{width:'100%',marginBottom:10,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'8px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:12.5,resize:'vertical'}}/>
+          )}
+
+          <label style={{fontSize:10,color:'var(--text-muted)',letterSpacing:1,textTransform:'uppercase'}}>Message (editable — leave blank for the default)</label>
+          <textarea value={message} onChange={e=>setMessage(e.target.value)} rows={6} placeholder={`Default:\n\nHi ${rr.customer_name||'there'},\n\nSo sorry — we were unable to arrange a pickup at your location...\n\n(address inserted automatically)`}
+            style={{width:'100%',marginTop:4,marginBottom:4,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'8px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:12,resize:'vertical'}}/>
+          {!message.trim() && (
+            <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:10,fontStyle:'italic'}}>The default message will include the address above automatically.</div>
+          )}
+
+          {err && <div className="alert alert-error" style={{marginBottom:10,fontSize:11}}>⚠ {err}</div>}
+          <div style={{display:'flex',gap:8,justifyContent:'flex-end'}}>
+            <button onClick={onClose} style={{padding:'7px 14px',borderRadius:7,border:'1px solid var(--border)',background:'transparent',color:'var(--text-muted)',cursor:'pointer',fontFamily:'var(--font-family)',fontSize:12}}>Cancel</button>
+            <button onClick={submit} disabled={loading} style={{padding:'7px 16px',borderRadius:7,border:'none',background:'var(--indigo,#6366f1)',color:'#fff',fontWeight:700,cursor:'pointer',fontFamily:'var(--font-family)',fontSize:12}}>{loading?'Sending…':'Send to Customer'}</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   function VendorReturns({ token }) {
     const [requests, setRequests] = useState([]);
     const [loading,  setLoading]  = useState(true);
@@ -4892,6 +4969,7 @@
     const [noteVal,  setNoteVal]  = useState('');
     const [saving,   setSaving]   = useState(false);
     const [msg,      setMsg]      = useState(null);
+    const [courierUnservModalFor, setCourierUnservModalFor] = useState(null);
     const [search,   setSearch]   = useState('');
     const [typeFilter, setTypeFilter] = useState('all');
 
@@ -5245,6 +5323,17 @@
                     </div>
                   )}
 
+                  {!['completed','rejected','cancelled'].includes(rq.status) && (
+                    <div style={{marginBottom:20}}>
+                      <button className="btn btn-ghost btn-sm" style={{borderColor:'#f59e0b',color:'#f59e0b'}} onClick={()=>setCourierUnservModalFor(rq)}>📪 Courier Unserviceable — Notify Customer</button>
+                    </div>
+                  )}
+                  {rq.courier_unserviceable && (
+                    <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:16,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:8,padding:'8px 10px'}}>
+                      📪 Customer asked to self-ship on {fmtDate(rq.courier_unserviceable.sent_at)} (by {rq.courier_unserviceable.sent_by}) — {rq.courier_unserviceable.wa_sent ? 'WA + email sent' : 'email only (WA outside session window)'}.
+                    </div>
+                  )}
+
                   <div className="rr-section-label">Shipping</div>
                   <RRShipmentPanel token={token} rr={rq} onUpdated={load} />
 
@@ -5267,6 +5356,10 @@
               ); })()}
             </div>}
           </div>
+        )}
+        {courierUnservModalFor && (
+          <CourierUnserviceableModal token={token} rr={courierUnservModalFor} onClose={()=>setCourierUnservModalFor(null)}
+            onDone={()=>{ setMsg({type:'success',text:'✓ Customer notified to self-ship via their own courier.'}); load(); }}/>
         )}
       </div>
     );
