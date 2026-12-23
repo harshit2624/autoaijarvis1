@@ -9292,6 +9292,8 @@
                             <td>
                               <div style={{display:'flex',flexDirection:'column',gap:3,alignItems:'flex-start'}}>
                                 <span className="badge-pill sm" style={pillStyle(STATUS_COLOR[rq.status]||'var(--text-muted)')}>{rq.status.replace(/_/g,' ')}</span>
+                                {rq.fee_refund && <span className="badge-pill sm" style={pillStyle('#06b6d4')}>💳 fee refunded</span>}
+                                {rq.courier_unserviceable && <span className="badge-pill sm" style={pillStyle('#f59e0b')}>📪 self-ship asked</span>}
                                 {rrIsPickupOverdue(rq) && <span style={{fontSize:9.5,color:'var(--red)',fontWeight:700}}>⏰ pickup overdue</span>}
                                 {overdueReview && <span style={{fontSize:9.5,color:'var(--red)',fontWeight:700}}>⚠ review overdue</span>}
                                 {(() => { const log = rrTrackingLogLine(rq); return log && <span style={{fontSize:9.5,color:'var(--indigo)',fontFamily:'var(--font-mono,monospace)'}}>📡 {log}</span>; })()}
@@ -9319,7 +9321,10 @@
                         <div className="rr-ticket-id">{rq.request_id}</div>
                         <div className="rr-ticket-order">{rq.order_name} · {rq.customer_name||rq.customer_email}</div>
                       </div>
-                      <span className="badge-pill" style={pillStyle(STATUS_COLOR[rq.status]||'var(--text-muted)')}>{rq.status.replace(/_/g,' ')}</span>
+                      <div style={{display:'flex',flexDirection:'column',gap:3,alignItems:'flex-end'}}>
+                        <span className="badge-pill" style={pillStyle(STATUS_COLOR[rq.status]||'var(--text-muted)')}>{rq.status.replace(/_/g,' ')}</span>
+                        {rq.fee_refund && <span className="badge-pill sm" style={pillStyle('#06b6d4')}>💳 fee refunded</span>}
+                      </div>
                     </div>
                     <div className="rr-ticket-meta">
                       <span style={{color:TYPE_COLOR[rq.type]}}>{rq.type==='exchange'?'⇄':'↩'} {rq.type}</span>
@@ -9352,6 +9357,8 @@
                         {rq.order_stage && <span className="badge-pill" title="Original order's fulfillment stage" style={pillStyle(ORDER_STAGE_COLOR[rq.order_stage]||'var(--text-muted)')}>📦 Order: {ORDER_STAGE_LABEL[rq.order_stage]||rq.order_stage}</span>}
                         {rq.payment_method==='prepaid' && <span className="badge-pill" title="Paid online — refund goes back to original payment method" style={pillStyle('#10b981')}>💳 Prepaid</span>}
                         {rq.payment_method==='partial' && <span className="badge-pill" title="Only the ₹99 advance was paid online — rest was COD" style={pillStyle('#f59e0b')}>🔸 Partial</span>}
+                        {rq.fee_refund && <span className="badge-pill" title={`₹${rq.fee_refund.amount} refunded ${fmtDate(rq.fee_refund.refunded_at)} (Razorpay ${rq.fee_refund.razorpay_refund_id})`} style={pillStyle('#06b6d4')}>💳 Fee Refunded ₹{Number(rq.fee_refund.amount).toFixed(0)}</span>}
+                        {rq.courier_unserviceable && <span className="badge-pill" title={`Sent ${fmtDate(rq.courier_unserviceable.sent_at)} by ${rq.courier_unserviceable.sent_by}`} style={pillStyle('#f59e0b')}>📪 Self-Ship Requested</span>}
                         {(!rq.payment_method || rq.payment_method==='cod') && <span className="badge-pill" title="Cash on delivery — no online payment to refund, needs bank details or store credit" style={pillStyle('var(--text-muted)')}>💵 COD</span>}
                         {rq.fee_paid==='waived' && <span className="badge-pill" style={pillStyle('#f59e0b')}>🔑 Admin Code</span>}
                         {rq.fee_paid===true && <span className="badge-pill" style={pillStyle('#10b981')}>💳 Fee Paid</span>}

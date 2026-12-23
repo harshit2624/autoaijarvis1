@@ -30491,7 +30491,8 @@ async function buildOrderPayload(order) {
   const returnRequests = await mdb.collection('return_requests').find(
     { shopify_order_id: String(order.id) },
     { projection: { _id: 0, request_id: 1, type: 1, status: 1, reason: 1, created_at: 1, vendor_name: 1, items: 1, admin_note: 1, reverse_shipment: 1, forward_shipment: 1,
-      fee_amount: 1, fee_paid: 1, fee_waived_by_admin: 1, image_urls: 1, price_diff_total: 1, price_diff_resolution: 1, resolution: 1, store_credit: 1 } }
+      fee_amount: 1, fee_paid: 1, fee_waived_by_admin: 1, image_urls: 1, price_diff_total: 1, price_diff_resolution: 1, resolution: 1, store_credit: 1,
+      courier_unserviceable: 1, fee_refund: 1 } }
   ).sort({ created_at: -1 }).toArray();
 
   // Check CC inventory for any line item variants
