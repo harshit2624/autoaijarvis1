@@ -7505,11 +7505,16 @@ app.get("/vendor/orders", vendorAuth, async (req, res) => {
           ? parseFloat((orderShipping / vendorCount).toFixed(2)) : 0;
         const advancePaid = parseFloat(((meta.advance_paid || 0) / vendorCount).toFixed(2));
 
-        // Find this vendor's Shopify fulfillment by matching line item IDs
+        // Find this vendor's Shopify fulfillment by matching line item IDs —
+        // the latest NON-cancelled one, not the first chronologically (a
+        // re-shipment after a cancelled/failed first attempt kept surfacing
+        // the dead original fulfillment's status otherwise).
         const myLineItemIds = new Set(myItems.map(li => li.id));
-        const myFulfillment = (o.fulfillments || []).find(f =>
+        const myFulfillmentCandidates = (o.fulfillments || []).filter(f =>
           (f.line_items || []).some(fli => myLineItemIds.has(fli.id))
         );
+        const myActiveFulfillments = myFulfillmentCandidates.filter(f => f.status !== 'cancelled');
+        const myFulfillment = (myActiveFulfillments.length ? myActiveFulfillments : myFulfillmentCandidates).slice(-1)[0];
 
         return {
           id:           o.name,
@@ -10989,6 +10994,24 @@ app.get("/admin/orders", requirePermission('orders'), async (req, res) => {
         }
       }
 
+      // The single-vendor AWB/courier/tracking shown on the Orders list used
+      // to come from (o.fulfillments||[]).find(...) — Array.find always
+      // returns the FIRST match, i.e. the OLDEST shipment ever created on
+      // this order. An order re-shipped after a cancelled/failed first
+      // attempt (confirmed live on #4644/#4439: THEFITCHECK's first ShipMozo
+      // booking sat at "Pickup Pending" and was cancelled without ever being
+      // picked up, then a working Delhivery shipment was booked afterward)
+      // kept showing that dead first AWB forever instead of the real,
+      // currently-active one. Prefer the latest NON-cancelled fulfillment;
+      // fall back to the latest overall only if every one of them is
+      // cancelled.
+      const latestFulfillment = (() => {
+        const withAwb = (o.fulfillments || []).filter(f => f.tracking_number);
+        if (!withAwb.length) return null;
+        const active = withAwb.filter(f => f.status !== 'cancelled');
+        return (active.length ? active : withAwb).slice(-1)[0];
+      })();
+
       return {
         id:             o.name,
         shopifyId:      String(o.id),
@@ -11083,10 +11106,10 @@ app.get("/admin/orders", requirePermission('orders'), async (req, res) => {
         adSource:       meta.ad_source || '',
         adMedium:       meta.ad_medium || '',
         notes:          meta.notes || "",
-        awb:            meta.awb || (vendors.length === 1 ? (o.fulfillments||[]).find(f=>f.tracking_number)?.tracking_number || "" : ""),
-        courier:        meta.courier || (vendors.length === 1 ? (o.fulfillments||[]).find(f=>f.tracking_company)?.tracking_company || "" : ""),
-        trackingUrl:    meta.tracking_url || (vendors.length === 1 ? (o.fulfillments||[]).find(f=>f.tracking_url)?.tracking_url || "" : ""),
-        deliveryStatus: meta.delivery_status || (o.fulfillments||[]).find(f=>f.shipment_status)?.shipment_status || "",
+        awb:            meta.awb || (vendors.length === 1 ? latestFulfillment?.tracking_number || "" : ""),
+        courier:        meta.courier || (vendors.length === 1 ? latestFulfillment?.tracking_company || "" : ""),
+        trackingUrl:    meta.tracking_url || (vendors.length === 1 ? latestFulfillment?.tracking_url || "" : ""),
+        deliveryStatus: meta.delivery_status || latestFulfillment?.shipment_status || "",
         shopifyFulfilled: (o.fulfillments||[]).length > 0,
         // Full fulfillment history (every shipment ever created on this order,
         // cancelled or active) — lets the admin order modal show the same
@@ -17069,7 +17092,9 @@ app.get("/admin/orders/:shopifyId/delivery-status", requirePermission('orders'),
       if (!awb) {
         try {
           const { data } = await shopifyRESTRaw(`/orders/${shopifyId}.json?fields=fulfillments`);
-          const f = (data.order?.fulfillments || []).find(f => f.tracking_number);
+          const withAwb = (data.order?.fulfillments || []).filter(f => f.tracking_number);
+          const active = withAwb.filter(f => f.status !== 'cancelled');
+          const f = (active.length ? active : withAwb).slice(-1)[0];
           if (f) { awb = f.tracking_number; courier = f.tracking_company || ''; }
         } catch {}
       }
@@ -30383,8 +30408,17 @@ async function buildOrderPayload(order) {
     }
     stage = STAGE_ORD[bestIdx] || metaStage;
   }
-  let awb = null, trackingUrl = null;
-  for (const f of (order.fulfillments || [])) { if (f.tracking_number) { awb = f.tracking_number; trackingUrl = f.tracking_url || null; break; } }
+  // Pick the latest NON-cancelled fulfillment (falling back to the latest
+  // overall only if every one is cancelled) — a plain "first with an AWB"
+  // scan here used to surface a dead first shipment attempt forever on the
+  // customer's own tracking page after a real re-shipment went out
+  // (confirmed live: THEFITCHECK orders #4644/#4439 — first ShipMozo
+  // booking sat cancelled at "Pickup Pending", a working Delhivery shipment
+  // went out afterward, but this kept returning the cancelled one).
+  const fulfillmentsWithAwb = (order.fulfillments || []).filter(f => f.tracking_number);
+  const activeFulfillments = fulfillmentsWithAwb.filter(f => f.status !== 'cancelled');
+  const latestOrderFulfillment = (activeFulfillments.length ? activeFulfillments : fulfillmentsWithAwb).slice(-1)[0] || null;
+  let awb = latestOrderFulfillment?.tracking_number || null, trackingUrl = latestOrderFulfillment?.tracking_url || null;
   const customerName = order.shipping_address
     ? `${order.shipping_address.first_name||''} ${order.shipping_address.last_name||''}`.trim()
     : order.customer ? `${order.customer.first_name||''} ${order.customer.last_name||''}`.trim() : '';
@@ -30445,7 +30479,7 @@ async function buildOrderPayload(order) {
   }
 
   // Courier from fulfillment or vendor stage (whichever is available)
-  const courierName = order.fulfillments?.[0]?.tracking_company
+  const courierName = latestOrderFulfillment?.tracking_company
     || vendorStages.find(vs => vs.courier)?.courier
     || meta.courier || '';
 
