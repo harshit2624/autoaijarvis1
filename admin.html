@@ -5586,11 +5586,16 @@
           // card — these used to be commission-only, which meant Realized +
           // Still In Motion + Lost never actually added up to the grand total
           // shown above them.
-          const realizedNow = (at.deliveredCommission||0) + (at.deliveredCommissionGst||0);
-          const stillMoving = (at.transitCommission||0)+(at.pendingCommission||0) + (at.transitCommissionGst||0)+(at.pendingCommissionGst||0);
-          const lostRto = (at.missedCommission||0) + (at.missedCommissionGst||0);
-          const lostOther = (at.otherCommission||0) + (at.otherCommissionGst||0);
+          const realizedNowComm = at.deliveredCommission||0, realizedNowGst = at.deliveredCommissionGst||0;
+          const realizedNow = realizedNowComm + realizedNowGst;
+          const stillMovingComm = (at.transitCommission||0)+(at.pendingCommission||0), stillMovingGst = (at.transitCommissionGst||0)+(at.pendingCommissionGst||0);
+          const stillMoving = stillMovingComm + stillMovingGst;
+          const lostRtoComm = at.missedCommission||0, lostRtoGst = at.missedCommissionGst||0;
+          const lostRto = lostRtoComm + lostRtoGst;
+          const lostOtherComm = at.otherCommission||0, lostOtherGst = at.otherCommissionGst||0;
+          const lostOther = lostOtherComm + lostOtherGst;
           const lostTotal = lostRto + lostOther;
+          const lostTotalComm = lostRtoComm + lostOtherComm, lostTotalGst = lostRtoGst + lostOtherGst;
           return (
             <div className="dash-section">
               <div className="dash-section-hdr">
@@ -5627,28 +5632,33 @@
                 <div style={{flex:'1 1 180px',background:'rgba(16,185,129,.08)',border:'1px solid rgba(16,185,129,.25)',borderRadius:8,padding:'10px 12px'}}>
                   <div style={{fontSize:9,fontWeight:700,color:'#10b981',letterSpacing:0.5,textTransform:'uppercase'}}>✓ Realized Now</div>
                   <div style={{fontSize:16,fontWeight:900,color:'#10b981',marginTop:3}}>{fmtCur(realizedNow)}</div>
-                  <div style={{fontSize:9,color:'var(--text-muted)',marginTop:2}}>delivered — yours to collect (incl. GST)</div>
+                  <div style={{fontSize:9,color:'var(--text-muted)',marginTop:2}}>delivered — yours to collect</div>
+                  <div style={{fontSize:9,color:'var(--text-muted)',marginTop:3}}>{fmtCur(realizedNowComm)} commission + {fmtCur(realizedNowGst)} GST</div>
                 </div>
                 <div style={{flex:'1 1 180px',background:'rgba(96,165,250,.08)',border:'1px solid rgba(96,165,250,.25)',borderRadius:8,padding:'10px 12px'}}>
                   <div style={{fontSize:9,fontWeight:700,color:'#60a5fa',letterSpacing:0.5,textTransform:'uppercase'}}>🚚 Still In Motion</div>
                   <div style={{fontSize:16,fontWeight:900,color:'#60a5fa',marginTop:3}}>{fmtCur(stillMoving)}</div>
-                  <div style={{fontSize:9,color:'var(--text-muted)',marginTop:2}}>in pipeline + pending — not lost yet (incl. GST)</div>
+                  <div style={{fontSize:9,color:'var(--text-muted)',marginTop:2}}>in pipeline + pending — not lost yet</div>
+                  <div style={{fontSize:9,color:'var(--text-muted)',marginTop:3}}>{fmtCur(stillMovingComm)} commission + {fmtCur(stillMovingGst)} GST</div>
                 </div>
                 <div style={{flex:'2 1 320px',background:'rgba(239,68,68,.08)',border:'1px solid rgba(239,68,68,.25)',borderRadius:8,padding:'10px 12px'}}>
                   <div style={{fontSize:9,fontWeight:700,color:'#ef4444',letterSpacing:0.5,textTransform:'uppercase',marginBottom:3}}>✕ Lost</div>
-                  <div style={{display:'flex',alignItems:'center',gap:14,flexWrap:'wrap'}}>
+                  <div style={{display:'flex',alignItems:'flex-start',gap:14,flexWrap:'wrap'}}>
                     <div>
                       <div style={{fontSize:16,fontWeight:900,color:'#ef4444'}}>{fmtCur(lostTotal)}</div>
-                      <div style={{fontSize:9,color:'var(--text-muted)',marginTop:1}}>total lost this period (incl. GST)</div>
+                      <div style={{fontSize:9,color:'var(--text-muted)',marginTop:1}}>total lost this period</div>
+                      <div style={{fontSize:9,color:'var(--text-muted)',marginTop:3}}>{fmtCur(lostTotalComm)} commission + {fmtCur(lostTotalGst)} GST</div>
                     </div>
                     <div style={{width:1,alignSelf:'stretch',background:'rgba(239,68,68,.25)'}}/>
                     <div>
                       <div style={{fontSize:13,fontWeight:800,color:'#f87171'}}>{fmtCur(lostRto)}</div>
                       <div style={{fontSize:9,color:'var(--text-muted)',marginTop:1}}>↩ RTO</div>
+                      <div style={{fontSize:9,color:'var(--text-muted)',marginTop:3}}>{fmtCur(lostRtoComm)} commission + {fmtCur(lostRtoGst)} GST</div>
                     </div>
                     <div>
                       <div style={{fontSize:13,fontWeight:800,color:'#fca5a5'}}>{fmtCur(lostOther)}</div>
                       <div style={{fontSize:9,color:'var(--text-muted)',marginTop:1}}>✕ Cancelled/Hold</div>
+                      <div style={{fontSize:9,color:'var(--text-muted)',marginTop:3}}>{fmtCur(lostOtherComm)} commission + {fmtCur(lostOtherGst)} GST</div>
                     </div>
                   </div>
                 </div>
