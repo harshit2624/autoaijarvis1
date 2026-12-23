@@ -160,6 +160,8 @@ async function startServer() {
       mdb.collection("refunds").createIndex({ shopify_id: 1 }),
       mdb.collection("refunds").createIndex({ created_at: -1 }),
       mdb.collection("return_ship_addresses").createIndex({ id: 1 }, { unique: true }),
+      mdb.collection("courier_unserviceable_requests").createIndex({ id: 1 }, { unique: true }),
+      mdb.collection("courier_unserviceable_requests").createIndex({ status: 1 }),
       mdb.collection("order_notes").createIndex({ shopify_id: 1 }),
       mdb.collection("delay_remarks").createIndex({ shopify_id: 1, vendor_name: 1 }),
       mdb.collection("croscrow_profile").createIndex({ id: 1 }, { unique: true }),
@@ -33016,13 +33018,75 @@ app.post("/admin/return-requests/:id/courier-unserviceable", requirePermission('
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
 
+// A vendor can't message the customer directly here — it goes to admin for
+// approval first (vendor gets it wrong often enough, and this is the kind
+// of customer-facing message that shouldn't go out unreviewed). Admin's own
+// use of this same notice (above) still sends immediately — only the
+// vendor-initiated path is gated.
 app.post("/vendor/return-requests/:id/courier-unserviceable", vendorAuth, async (req, res) => {
   try {
     const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id, vendor_name: req.vendor }, { projection: { _id: 0 } });
     if (!rr) return res.status(404).json({ error: 'Request not found' });
+    const existing = await mdb.collection('courier_unserviceable_requests').findOne({ request_id: rr.request_id, status: 'pending' });
+    if (existing) return res.status(400).json({ error: 'A self-ship request for this RR is already pending admin approval.' });
+
     const { address_id, custom_address, message } = req.body || {};
-    const entry = await sendCourierUnserviceableNotice(rr, { addressId: address_id, customAddress: custom_address, message, source: 'vendor', sentBy: req.vendor });
+    if (!address_id && !custom_address?.trim()) return res.status(400).json({ error: 'Pick a saved address or enter a custom one.' });
+
+    const now = new Date().toISOString();
+    const doc = {
+      id: await nextId('courier_unserviceable_requests'),
+      request_id: rr.request_id, shopify_id: rr.shopify_order_id, order_name: rr.order_name,
+      vendor_name: req.vendor, address_id: address_id || null, custom_address: custom_address || null, message: message || null,
+      status: 'pending', requested_at: now,
+    };
+    await mdb.collection('courier_unserviceable_requests').insertOne(doc);
+    waAdminAlert(`📪 *Self-Ship Request* — ${req.vendor} wants to tell the customer on order ${rr.order_name} that pickup couldn't be arranged. Review in admin → Returns → ${rr.request_id}.`, 'cancellation_requests').catch(() => {});
+    auditLog(req.vendor, 'courier_unserviceable_requested', rr.request_id, { address_id, custom_address: !!custom_address });
+    res.json({ success: true, pending: true });
+  } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
+app.get("/admin/courier-unserviceable-requests", requirePermission('returns'), async (req, res) => {
+  try {
+    const q = req.query.status && req.query.status !== 'all' ? { status: req.query.status } : {};
+    const requests = await mdb.collection('courier_unserviceable_requests').find(q, { projection: { _id: 0 } }).sort({ requested_at: -1 }).toArray();
+    const pending_count = await mdb.collection('courier_unserviceable_requests').countDocuments({ status: 'pending' });
+    res.json({ requests, pending_count });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post("/admin/courier-unserviceable-requests/:id/approve", requirePermission('returns'), async (req, res) => {
+  try {
+    const cur = await mdb.collection('courier_unserviceable_requests').findOne({ id: parseInt(req.params.id) });
+    if (!cur) return res.status(404).json({ error: 'Request not found' });
+    if (cur.status !== 'pending') return res.status(400).json({ error: `Already ${cur.status}.` });
+    const rr = await mdb.collection('return_requests').findOne({ request_id: cur.request_id }, { projection: { _id: 0 } });
+    if (!rr) return res.status(404).json({ error: 'Return request not found' });
+
+    // Admin can override the address/message at approval time (body is
+    // optional — defaults to exactly what the vendor originally submitted).
+    const { address_id, custom_address, message } = req.body || {};
+    const entry = await sendCourierUnserviceableNotice(rr, {
+      addressId: address_id || cur.address_id, customAddress: custom_address || cur.custom_address, message: message || cur.message,
+      source: 'vendor', sentBy: cur.vendor_name,
+    });
+    const now = new Date().toISOString();
+    await mdb.collection('courier_unserviceable_requests').updateOne({ id: cur.id }, { $set: { status: 'approved', resolved_at: now, resolved_by: req.staffUsername || 'admin' } });
+    auditLog(req.staffUsername || 'admin', 'courier_unserviceable_approved', cur.request_id, { address: entry.address });
     res.json({ success: true, ...entry });
+  } catch (err) { res.status(400).json({ error: err.message }); }
+});
+
+app.post("/admin/courier-unserviceable-requests/:id/reject", requirePermission('returns'), async (req, res) => {
+  try {
+    const cur = await mdb.collection('courier_unserviceable_requests').findOne({ id: parseInt(req.params.id) });
+    if (!cur) return res.status(404).json({ error: 'Request not found' });
+    if (cur.status !== 'pending') return res.status(400).json({ error: `Already ${cur.status}.` });
+    const now = new Date().toISOString();
+    await mdb.collection('courier_unserviceable_requests').updateOne({ id: cur.id }, { $set: { status: 'rejected', resolved_at: now, resolved_by: req.staffUsername || 'admin', admin_note: req.body?.admin_note || '' } });
+    auditLog(req.staffUsername || 'admin', 'courier_unserviceable_rejected', cur.request_id, { admin_note: req.body?.admin_note || '' });
+    res.json({ success: true });
   } catch (err) { res.status(400).json({ error: err.message }); }
 });
 

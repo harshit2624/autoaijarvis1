@@ -8990,6 +8990,10 @@
     const [addressBookOpen, setAddressBookOpen] = useState(false);
     const [checkedIds, setCheckedIds] = useState(() => new Set());
     const [bulkBusy, setBulkBusy] = useState(false);
+    // Vendor-initiated "courier unserviceable" requests awaiting admin
+    // approval before anything reaches the customer.
+    const [csrPending, setCsrPending] = useState([]);
+    const [csrBusy, setCsrBusy] = useState(null);
 
     // Fetch everything once — tab/vendor/type/search all filter client-side
     // now, so tab counts can reflect every status at once and switching
@@ -9000,6 +9004,36 @@
         .then(r=>r.json()).then(d=>setRequests(d.requests||[])).catch(()=>{}).finally(()=>setLoading(false));
     };
     useEffect(load, []);
+
+    const loadCsrPending = () => {
+      fetch(`${API}/admin/courier-unserviceable-requests?status=pending`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>setCsrPending(d.requests||[])).catch(()=>{});
+    };
+    useEffect(loadCsrPending, []);
+
+    const csrApprove = async (id) => {
+      setCsrBusy(id);
+      try {
+        const r = await fetch(`${API}/admin/courier-unserviceable-requests/${id}/approve`, { method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify({}) });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setMsg({type:'success',text:'✓ Approved — customer notified.'});
+        loadCsrPending(); load();
+      } catch(e) { setMsg({type:'error',text:e.message}); }
+      setCsrBusy(null);
+    };
+    const csrReject = async (id) => {
+      const admin_note = window.prompt('Reason for rejecting (optional):') || '';
+      setCsrBusy(id);
+      try {
+        const r = await fetch(`${API}/admin/courier-unserviceable-requests/${id}/reject`, { method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify({ admin_note }) });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setMsg({type:'success',text:'Rejected.'});
+        loadCsrPending();
+      } catch(e) { setMsg({type:'error',text:e.message}); }
+      setCsrBusy(null);
+    };
     // Deep-link from an Orders-page row (see onGoToReturn in the App shell)
     // — request data loads async above, so this just seeds the id and
     // clears any tab/filter that could otherwise hide it once it resolves.
@@ -9214,6 +9248,24 @@
             );
           })}
         </div>
+
+        {csrPending.length > 0 && (
+          <div style={{background:'rgba(245,158,11,0.08)',border:'1px solid rgba(245,158,11,0.3)',borderRadius:8,padding:'10px 14px',marginBottom:12}}>
+            <div style={{fontSize:11,fontWeight:700,color:'#f59e0b',marginBottom:8}}>📪 {csrPending.length} self-ship request{csrPending.length!==1?'s':''} awaiting your approval</div>
+            <div style={{display:'flex',flexDirection:'column',gap:6}}>
+              {csrPending.map(c=>(
+                <div key={c.id} style={{display:'flex',alignItems:'center',gap:10,flexWrap:'wrap',fontSize:12,background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 10px'}}>
+                  <span style={{fontWeight:700}}>{c.order_name}</span>
+                  <span style={{color:'var(--text-muted)'}}>· {c.vendor_name} · {fmtDate(c.requested_at)}</span>
+                  <div style={{marginLeft:'auto',display:'flex',gap:6}}>
+                    <button className="btn btn-sm" style={{background:'var(--green)',color:'#fff',border:'none'}} disabled={csrBusy===c.id} onClick={()=>csrApprove(c.id)}>{csrBusy===c.id?'…':'✓ Approve & Notify'}</button>
+                    <button className="btn btn-ghost btn-sm" style={{borderColor:'var(--red)',color:'var(--red)'}} disabled={csrBusy===c.id} onClick={()=>csrReject(c.id)}>✕ Reject</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="rr-toolbar">
           {['all','return','exchange'].map(t=>(
