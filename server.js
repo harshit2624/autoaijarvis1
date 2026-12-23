@@ -539,6 +539,7 @@ function orderStubFromMeta(meta) {
       tracking_url: f.tracking_url,
       tracking_company: f.tracking_company,
       shipment_status: f.shipment_status || '',
+      created_at: f.created_at || null,
       // translate stored line_item_ids back to line_items shape vendorStagesFromFulfillments expects
       line_items: (f.line_item_ids || []).map(id => ({ id })),
     })),
@@ -3890,6 +3891,7 @@ app.post("/webhooks/fulfillments", (req, res) => {
               id: payload.id, status: payload.status || '',
               tracking_number: awb, tracking_url: trackUrl, tracking_company: courier,
               line_item_ids: (payload.line_items || []).map(li => li.id),
+              created_at: payload.created_at || new Date().toISOString(),
             }],
           });
         }
