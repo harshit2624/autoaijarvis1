@@ -18,7 +18,13 @@
 }
 html,body{min-height:100%;background:var(--bg);color:var(--text);
   font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',system-ui,sans-serif;
-  -webkit-font-smoothing:antialiased;overscroll-behavior:none}
+  -webkit-font-smoothing:antialiased;overscroll-behavior:none;
+  /* Belt-and-suspenders against any one element (a long unbroken string,
+     an oversized image, a non-wrapping flex row) quietly pushing the page
+     wider than the viewport — the symptom reported as the page looking
+     "misaligned"/zoomed with content cut off at the edge. */
+  overflow-x:hidden;width:100%}
+img,svg{max-width:100%}
 
 /* ── HEADER ── */
 .site-header{
@@ -1436,10 +1442,16 @@ function renderRRCard(rr) {
     ${itemsBox}
     ${photosRow}
     ${payBox}
-    ${rr.courier_unserviceable ? `<div style="margin:0 16px 14px"><div class="notice-box warn">
+    ${(() => {
+      if (!rr.courier_unserviceable) return '';
+      window.__copyAddresses[rr.request_id] = rr.courier_unserviceable.address || '';
+      return `<div style="margin:0 16px 14px"><div class="notice-box warn">
       <div class="notice-icon" style="color:var(--amber)">${IC_INFO}</div>
-      <div class="notice-text">We couldn't arrange a courier pickup at your location — please ship the item back to us via any local courier of your choice. Here's the address:<br><br>${esc(rr.courier_unserviceable.address || '').replace(/\n/g,'<br>')}<br><br>Once shipped, please share the tracking/AWB number with us so we can follow up.</div>
-    </div></div>` : ''}
+      <div class="notice-text">We couldn't arrange a courier pickup at your location — please ship the item back to us via any local courier of your choice. Here's the address:<br><br>${esc(rr.courier_unserviceable.address || '').replace(/\n/g,'<br>')}<br><br>
+        <button onclick="copyAddress('${rr.request_id}', this)" style="font-size:12px;font-weight:700;padding:6px 12px;border-radius:8px;border:1px solid var(--amber-border);background:#fff;color:var(--amber);cursor:pointer">Copy Address</button><br><br>
+        Once shipped, please share the tracking/AWB number with us so we can follow up.</div>
+    </div></div>`;
+    })()}
     ${trackRows}
     ${revScanLog}
     ${fwdScanLog}
@@ -2363,6 +2375,31 @@ function renderProgress(elId, current, total) {
 
 function fmt(n) { return Number(n).toLocaleString('en-IN', {maximumFractionDigits:0}); }
 function esc(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+// Addresses are stored raw (not embedded in an inline onclick attribute,
+// which would mangle a multi-line string full of quotes/newlines) and
+// looked up by key when the button is clicked.
+window.__copyAddresses = window.__copyAddresses || {};
+function copyAddress(key, btn) {
+  const text = window.__copyAddresses[key];
+  if (!text) return;
+  const done = () => { const orig = btn.textContent; btn.textContent = 'Copied!'; setTimeout(()=>{ btn.textContent = orig; }, 1500); };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
+function fallbackCopy(text, done) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    done();
+  } catch (e) {}
+}
 </script>
 </body>
 </html>

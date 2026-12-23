@@ -1773,9 +1773,11 @@ function renderRR(d) {
     // via the courier-unserviceable notice admin/vendor sent. Shown as a
     // standalone callout since it needs the actual address/instructions,
     // not just a one-word badge like the other statuses here.
+    if (r.courier_unserviceable) window.__copyAddresses[r.request_id] = r.courier_unserviceable.address || '';
     const courierNotice = r.courier_unserviceable ? `<div class="rr-notice-box">
       <div class="rr-notice-title">${IC.truck||''}&nbsp;Courier unavailable at your location</div>
       <div class="rr-notice-body">${esc(r.courier_unserviceable.message || '').replace(/\n/g,'<br>')}</div>
+      <button onclick="copyAddress('${r.request_id}', this)" style="margin-top:8px;font-size:11px;font-weight:700;padding:5px 10px;border-radius:7px;border:1px solid var(--amber-border,#fde68a);background:#fff;color:#b45309;cursor:pointer">Copy Address</button>
     </div>` : '';
 
     // The RR fee refund is its own event, separate from the request's
@@ -1865,6 +1867,31 @@ function sbReturnClick(e) {
 
 function fmt(n){return Number(n).toLocaleString('en-IN',{maximumFractionDigits:0});}
 function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+
+// Addresses are stored raw (not embedded in an inline onclick attribute,
+// which would mangle a multi-line string full of quotes/newlines) and
+// looked up by key when the button is clicked.
+window.__copyAddresses = window.__copyAddresses || {};
+function copyAddress(key, btn) {
+  const text = window.__copyAddresses[key];
+  if (!text) return;
+  const done = () => { const orig = btn.textContent; btn.textContent = 'Copied!'; setTimeout(()=>{ btn.textContent = orig; }, 1500); };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
+function fallbackCopy(text, done) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    done();
+  } catch (e) {}
+}
 
 // ── HEADER ────────────────────────────────────────────────────
 let _headerMode = 'hidden';
