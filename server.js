@@ -2860,7 +2860,7 @@ async function applyItemEditsOverlay(allOrders) {
   return allOrders;
 }
 async function getOrderEditContext(shopifyId) {
-  const od = await shopifyREST(`/orders/${shopifyId}.json?fields=id,name,line_items,customer,email,shipping_address,total_price,total_discounts,shipping_lines,financial_status`).catch(() => null);
+  const od = await shopifyREST(`/orders/${shopifyId}.json?fields=id,name,line_items,customer,email,shipping_address,total_price,total_discounts,discount_codes,shipping_lines,financial_status`).catch(() => null);
   return od?.order || null;
 }
 
@@ -2878,43 +2878,86 @@ async function refreshOrderMetaAfterEdit(shopifyId) {
   } catch (e) { console.error('refreshOrderMetaAfterEdit failed:', e.message); }
 }
 
-// Recomputes the order's REAL discount rule instead of just re-scaling the
-// original ₹ amount — the old proportional-ratio method didn't know FLAT200
-// is conditional on cart having 2+ items, so it silently kept crediting it
-// even on a post-edit single-item order. The actual stacked rule (confirmed
-// against #4638's live numbers, 2026-12-08): the cart-progress coupon
-// (currently FLAT200, min 2 items — matches live cc_cart_progress_min_items/
-// cc_cart_progress_discount in the theme's settings_data.json) comes off the
-// PRODUCT subtotal first, then GoKwik's separate 5% prepaid-only discount
-// applies to what's left. Shipping is never discounted either way.
+// Recomputes the order's REAL discount rule instead of assuming one. This
+// used to unconditionally assume EVERY 2+-item order got the flat ₹200
+// cart-progress discount, even orders that never had any discount code at
+// all — firing a bogus "collect more from customer" prompt on a totally
+// untouched order just because it had 2+ items (confirmed live on #4002,
+// 2026-12-24: no discount code on the order whatsoever, flagged to collect
+// ₹95 anyway). It also only knew about one flat tier, when the storefront
+// actually runs several (₹200 off 2+ items, ₹800 off ₹4999+, ₹2500 off
+// ₹9999+ — confirmed from the live discount setup, 2026-12-24).
+//
+// Fixed to: (1) do nothing at all — zero discount, no prompt — on an order
+// whose Shopify total_discounts is actually 0, instead of assuming a flat
+// tier always applies; (2) when a real discount WAS applied, read whether
+// it was a %-off code (scales naturally with the edited subtotal, no tier
+// table needed) or a flat-amount code (re-derive which tier applies to the
+// EDITED cart's new subtotal/item count, not just replay the original ₹
+// amount — an edit can push the order below or above a tier's threshold);
+// either way the flat/%-tier piece comes off the product subtotal first,
+// then GoKwik's separate 5% prepaid-only discount applies to what's left,
+// same stacking order already confirmed against #4638's live numbers.
+// Shipping is never discounted either way.
 const CART_DISCOUNT_MIN_ITEMS = 2;
-const CART_DISCOUNT_FLAT = 200;
 const GOKWIK_PREPAID_DISCOUNT_PCT = 0.05;
+// Highest threshold first — first matching tier wins. Keep in sync with
+// the storefront's actual active discount codes (cc_cart_progress_* in the
+// theme's settings_data.json) if they ever change; this only needs to be
+// right for FLAT-amount codes — a %-off code never touches this table at
+// all, so adding/changing a %-off promo needs no code change here.
+const CART_DISCOUNT_TIERS = [
+  { minSubtotal: 9999, flat: 2500 },
+  { minSubtotal: 4999, flat: 800 },
+  { minItems: CART_DISCOUNT_MIN_ITEMS, flat: 200 },
+];
+function cartDiscountTierFor(subtotal, itemCount) {
+  for (const t of CART_DISCOUNT_TIERS) {
+    if (t.minSubtotal != null && subtotal >= t.minSubtotal) return t.flat;
+    if (t.minItems != null && itemCount >= t.minItems) return t.flat;
+  }
+  return 0;
+}
 function calcOrderEditPriceDiff(order, edit, payType) {
   if (!order) return null;
   const effectiveItems = mergeEditsIntoShopifyLineItems(order.line_items || [], edit);
   const effectiveItemCount = effectiveItems.reduce((s, li) => s + (li.quantity || 1), 0);
   const effectiveSubtotal = effectiveItems.reduce((s, li) => s + parseFloat(li.price || 0) * (li.quantity || 1), 0);
-
-  const qualifiesForCartDiscount = effectiveItemCount >= CART_DISCOUNT_MIN_ITEMS;
-  const flatDiscount = qualifiesForCartDiscount ? CART_DISCOUNT_FLAT : 0;
-  const afterFlat = Math.max(0, effectiveSubtotal - flatDiscount);
-  const isPrepaid = payType === 'prepaid';
-  const prepaidDiscount = isPrepaid ? parseFloat((afterFlat * GOKWIK_PREPAID_DISCOUNT_PCT).toFixed(2)) : 0;
-  const totalDiscount = parseFloat((flatDiscount + prepaidDiscount).toFixed(2));
-
   const shipping = (order.shipping_lines || []).reduce((s, l) => s + parseFloat(l.price || 0), 0);
-  const newTotal = parseFloat(Math.max(0, effectiveSubtotal - totalDiscount + shipping).toFixed(2));
   const originalTotal = parseFloat(order.total_price || 0);
+  const isPrepaid = payType === 'prepaid';
+
+  // Ground everything in what Shopify actually recorded for this order —
+  // never assume a discount exists just because the cart would qualify.
+  const originalDiscountCodes = order.discount_codes || [];
+  const hadRealDiscount = parseFloat(order.total_discounts || 0) > 0.01;
+
+  let cartDiscount = 0, discountKind = 'none';
+  if (hadRealDiscount) {
+    const pctCode = originalDiscountCodes.find(dc => (dc.type || '').toLowerCase() === 'percentage');
+    if (pctCode) {
+      cartDiscount = parseFloat((effectiveSubtotal * (parseFloat(pctCode.amount) / 100)).toFixed(2));
+      discountKind = 'percentage';
+    } else {
+      cartDiscount = cartDiscountTierFor(effectiveSubtotal, effectiveItemCount);
+      discountKind = 'flat_tier';
+    }
+  }
+  const afterCart = Math.max(0, effectiveSubtotal - cartDiscount);
+  const prepaidDiscount = (hadRealDiscount && isPrepaid) ? parseFloat((afterCart * GOKWIK_PREPAID_DISCOUNT_PCT).toFixed(2)) : 0;
+  const totalDiscount = parseFloat((cartDiscount + prepaidDiscount).toFixed(2));
+
+  const newTotal = parseFloat(Math.max(0, effectiveSubtotal - totalDiscount + shipping).toFixed(2));
   const diff = parseFloat((newTotal - originalTotal).toFixed(2));
   return {
     original_total: originalTotal, new_total: newTotal, diff,
     direction: diff > 0.01 ? 'collect' : diff < -0.01 ? 'refund' : 'none',
     amount: Math.abs(diff),
     discount_breakdown: {
-      qualifies_cart_discount: qualifiesForCartDiscount,
-      cart_discount: flatDiscount,
-      prepaid_discount_applied: isPrepaid,
+      had_discount: hadRealDiscount,
+      discount_kind: discountKind,
+      cart_discount: cartDiscount,
+      prepaid_discount_applied: hadRealDiscount && isPrepaid,
       prepaid_discount: prepaidDiscount,
       total_discount: totalDiscount,
     },
