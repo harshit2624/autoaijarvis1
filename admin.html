@@ -2113,6 +2113,21 @@
       setCreatingShip(false);
     };
 
+    const [cancellingShip, setCancellingShip] = useState(null); // awb currently cancelling
+    const cancelShipment = async (awb) => {
+      if (!window.confirm(`Cancel this shipment (AWB: ${awb})? Items become fulfillable again so you can create a fresh shipment with a new AWB — use this when the courier lost/voided the pickup.`)) return;
+      setCancellingShip(awb); setMsg(null);
+      try {
+        const r = await fetch(`${API}/admin/orders/${order.shopifyId}/shipments/${encodeURIComponent(awb)}/cancel`, { method:'POST', headers:{ Authorization:`Bearer ${token}` } });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Cancel failed');
+        setMsg({ type:'success', text:'Shipment cancelled — items are fulfillable again.' });
+        loadShipmentData();
+        if (onUpdated) onUpdated();
+      } catch(e) { setMsg({ type:'error', text: e.message }); }
+      setCancellingShip(null);
+    };
+
     const [labelDownloading, setLabelDownloading] = useState(null); // awb currently downloading
     const downloadLabel = async (awb, courier) => {
       setLabelDownloading(awb);
@@ -3388,6 +3403,9 @@
                               {labelDownloading===s.awb ? 'Downloading…' : '⬇ Label'}
                             </button>
                           )}
+                          <button onClick={()=>cancelShipment(s.awb)} disabled={cancellingShip===s.awb} style={{fontSize:9.5,fontWeight:700,padding:'3px 8px',borderRadius:5,border:'1px solid var(--red)',background:'var(--red-bg)',color:'var(--red)',cursor:cancellingShip===s.awb?'default':'pointer'}}>
+                            {cancellingShip===s.awb ? 'Cancelling…' : '✕ Cancel'}
+                          </button>
                           <span style={{color:'var(--text-muted)'}}>{new Date(s.created_at).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</span>
                         </div>
                       </div>

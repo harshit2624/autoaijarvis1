@@ -17004,6 +17004,76 @@ app.post("/admin/orders/:shopifyId/create-shipment", requirePermission('orders')
   }
 });
 
+// POST /admin/orders/:shopifyId/shipments/:awb/cancel — courier cancelled/lost the
+// shipment (or it was created by mistake); cancel the Shopify fulfillment so the
+// items become fulfillable again, restock CC inventory that was deducted for it,
+// roll the touched vendors' stage back, and drop the order_shipments record so
+// admin can create a fresh shipment with a new AWB right away.
+app.post("/admin/orders/:shopifyId/shipments/:awb/cancel", requirePermission('orders'), async (req, res) => {
+  try {
+    const sid = String(req.params.shopifyId);
+    const awb = req.params.awb;
+    const shipDoc = await mdb.collection('order_shipments').findOne({ shopify_id: sid, awb });
+    if (!shipDoc) return res.status(404).json({ error: 'Shipment not found' });
+
+    if (shipDoc.fulfillment_id) {
+      try {
+        const shopifyToken = await getAccessToken();
+        const headers = { 'X-Shopify-Access-Token': shopifyToken, 'Content-Type': 'application/json' };
+        const fRes = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/fulfillments/${shipDoc.fulfillment_id}.json`, { headers });
+        const fData = await fRes.json();
+        if (fData.fulfillment && fData.fulfillment.status !== 'cancelled') {
+          const cancelRes = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/fulfillments/${shipDoc.fulfillment_id}/cancel.json`, { method: 'POST', headers, body: '{}' });
+          if (!cancelRes.ok) {
+            const txt = await cancelRes.text();
+            console.error('⚠️  Shopify fulfillment cancel failed:', txt);
+          }
+        }
+      } catch (e) { console.error('⚠️  Shopify fulfillment cancel failed:', e.message); }
+    }
+
+    // Restock CC Inventory that was deducted when this shipment was created
+    try {
+      for (const it of (shipDoc.items || [])) {
+        const { order: shopifyOrder } = await shopifyREST(`/orders/${sid}.json?fields=id,line_items`);
+        const li = (shopifyOrder?.line_items || []).find(l => String(l.id) === String(it.line_item_id));
+        const variantId = li?.variant_id ? String(li.variant_id) : null;
+        if (!variantId) continue;
+        const ccItem = await mdb.collection('cc_inventory').findOne({ variant_id: variantId });
+        if (!ccItem) continue;
+        await mdb.collection('cc_inventory').updateOne(
+          { variant_id: variantId },
+          {
+            $set: { quantity: (ccItem.quantity || 0) + it.quantity, updated_at: new Date().toISOString() },
+            $push: { history: { $each: [{ type: 'shipment_cancelled', qty: it.quantity, order_name: shipDoc.order_name, note: `Shipment cancelled — courier lost/voided AWB ${awb}`, date: new Date().toISOString() }], $slice: -50 } },
+          }
+        );
+      }
+    } catch (e) { console.error('⚠️  CC inventory restock on shipment cancel failed:', e.message); }
+
+    // Roll back vendor stage — same simplification the vendor-side
+    // cancel-fulfillment endpoint already uses: items are fulfillable again,
+    // so this vendor goes back to 'confirmed' regardless of what else was
+    // pending, ready for a fresh shipment/AWB.
+    const vendorsTouched = [...new Set((shipDoc.items || []).map(it => it.vendor).filter(Boolean))];
+    for (const vendor of vendorsTouched) {
+      await OVS.upsert(sid, vendor, { awb: '', courier: '', stage: 'confirmed', stage_started_at: Date.now() });
+    }
+    if (vendorsTouched.length === 1) {
+      const meta = await mdb.collection('order_meta').findOne({ shopify_id: sid }, { projection: { stage: 1 } });
+      if (meta?.stage === 'ready') await OM.upsert(sid, { stage: 'confirmed' });
+    }
+    fetchAllOrdersCache.clear();
+
+    await mdb.collection('order_shipments').deleteOne({ shopify_id: sid, awb });
+    auditLog('admin', 'shipment_cancelled', sid, { awb, vendorsTouched, staff: req.staffUsername || 'admin' });
+    res.json({ success: true });
+  } catch (err) {
+    console.error('❌ cancel order shipment:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // GET /vendor/orders/:shopifyId/shipments — shipments (admin-created) containing this vendor's items
 app.get("/vendor/orders/:shopifyId/shipments", vendorAuth, async (req, res) => {
   try {
