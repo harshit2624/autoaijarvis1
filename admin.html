@@ -4603,6 +4603,18 @@
         .then(r=>r.json()).then(d=>{ setScorecard(d); if(dashCache?.current) dashCache.current.scorecard=d; }).catch(()=>{});
     },[token]);
     const [stuckModalOpen, setStuckModalOpen] = useState(false);
+    const [viewOrder,        setViewOrder]        = useState(null);
+    const [viewOrderLoading, setViewOrderLoading] = useState(null); // shopifyId currently loading, or null
+    const openOrderView = async (shopifyId) => {
+      setViewOrderLoading(shopifyId);
+      try {
+        const r = await fetch(`${API}/admin/orders?shopify_id=${encodeURIComponent(shopifyId)}`, { headers:{ Authorization:`Bearer ${token}` } });
+        const d = await r.json();
+        const o = (d.orders || [])[0];
+        if (o) setViewOrder(o);
+      } catch(e) {}
+      setViewOrderLoading(null);
+    };
     const [geoMode, setGeoMode] = useState('city'); // 'city' | 'state'
 
     // Meta Campaign Performance — real order outcomes joined to Meta
@@ -6215,6 +6227,9 @@
                           <div style={{fontSize:8,fontWeight:600,color:sevC,opacity:0.8}}>waiting</div>
                         </div>
                         {wa && <a href={wa} target="_blank" rel="noreferrer" style={{fontSize:10,fontWeight:600,color:'#25D366',border:'1px solid #25D36655',borderRadius:6,padding:'3px 8px',textDecoration:'none'}}>💬 WhatsApp</a>}
+                        <button onClick={()=>openOrderView(o.shopify_id)} disabled={viewOrderLoading===o.shopify_id} style={{fontSize:10,fontWeight:600,color:'var(--indigo)',border:'1px solid var(--indigo)',borderRadius:6,padding:'3px 8px',background:'none',cursor:'pointer'}}>
+                          {viewOrderLoading===o.shopify_id ? '…' : '👁 View'}
+                        </button>
                       </div>
                     </div>
                   );
@@ -6224,6 +6239,7 @@
             </div>
           </div>
         )}
+        {viewOrder && <OrderModal order={viewOrder} token={token} onClose={()=>setViewOrder(null)} onUpdated={()=>openOrderView(viewOrder.shopifyId)}/>}
 
         {/* ── Vendor Performance Arena — composite Health Score from
             dispatch rate, delivery rate, RTO rate and avg dispatch time,
