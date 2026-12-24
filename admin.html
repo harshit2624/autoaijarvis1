@@ -15051,6 +15051,17 @@
       load();
     };
 
+    // Pause/resume instead of deleting — an inactive mapping never matches
+    // in applyTagMappings, but stays around to re-enable later if the
+    // manual-tagging workflow it covers ever comes back into use.
+    const toggleActive = async (m) => {
+      await fetch(`${API}/admin/tag-mappings/${m.id}/active`,{
+        method:'PUT', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
+        body: JSON.stringify({ active: m.active === false }),
+      });
+      load();
+    };
+
     const savePriority = async (id, val) => {
       const num = parseInt(val);
       if (isNaN(num)) return;
@@ -15153,15 +15164,16 @@
                 <th>→</th>
                 <th>Stage</th>
                 <th>Added</th>
+                <th>Active</th>
                 <th>Action</th>
               </tr></thead>
               <tbody>
-                {loading ? Array.from({length:3}).map((_,i)=><SkelRow key={i} cols={6}/>) :
+                {loading ? Array.from({length:3}).map((_,i)=><SkelRow key={i} cols={7}/>) :
                  mappings.length===0 ? (
-                   <tr><td colSpan={6}><div className="empty"><div className="empty-icon">🏷</div><div className="empty-title">No mappings yet</div><div className="empty-sub">Add your first tag mapping above.</div></div></td></tr>
+                   <tr><td colSpan={7}><div className="empty"><div className="empty-icon">🏷</div><div className="empty-title">No mappings yet</div><div className="empty-sub">Add your first tag mapping above.</div></div></td></tr>
                  ) :
                  mappings.map((m,i)=>(
-                   <tr key={m.id} style={{background: i===0 ? '#0d1f10' : 'transparent'}}>
+                   <tr key={m.id} style={{background: i===0 ? '#0d1f10' : 'transparent', opacity: m.active===false ? 0.45 : 1}}>
                      <td>
                        <div style={{display:'flex',alignItems:'center',gap:6}}>
                          <div style={{width:24,height:24,borderRadius:'50%',background: i===0?'#10b981':i===1?'#fbbf24':'var(--bg-card2)',
@@ -15196,6 +15208,11 @@
                        </span>
                      </td>
                      <td className="td-mut">{m.created_at?fmtDate(m.created_at):'—'}</td>
+                     <td>
+                       <button className="btn btn-sm" style={{background: m.active===false ? 'var(--bg-card2)' : 'var(--green-dim)', border: `1px solid ${m.active===false ? 'var(--border)' : 'var(--green)'}`, color: m.active===false ? 'var(--text-muted)' : 'var(--green)'}} onClick={()=>toggleActive(m)}>
+                         {m.active===false ? '⏸ Paused' : '✓ Active'}
+                       </button>
+                     </td>
                      <td>
                        <button className="btn btn-danger btn-sm" onClick={()=>deleteMapping(m.id)}>✕</button>
                      </td>

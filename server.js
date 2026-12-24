@@ -1856,7 +1856,7 @@ function paymentTypeFromFinancial(financialStatus) {
 }
 
 // Apply tag mappings + auto-detect payment_type for one order
-async function applyTagMappings(orderId, tags, financialStatus) {
+async function applyTagMappings(orderId, tags, financialStatus, isBulkResync = false) {
   const now = new Date().toISOString();
   const payType = paymentTypeFromFinancial(financialStatus || "pending");
   const sid = String(orderId);
@@ -1876,8 +1876,16 @@ async function applyTagMappings(orderId, tags, financialStatus) {
     }
   }
 
-  // Step 3: apply stage from tag_mappings — lowest priority number wins
-  const mappings = await mdb.collection('tag_mappings').find({}, { projection: { _id: 0 } }).sort({ priority: 1, id: 1 }).toArray();
+  // Step 3: apply stage from tag_mappings — lowest priority number wins.
+  // Inactive mappings (active:false) never match — see the 2026-12-24
+  // incident: a one-time historical resync re-matched long-dead orders'
+  // leftover "confirmed on call"/"✅ Order Confirmed" tags from a defunct
+  // manual-tagging workflow nobody uses anymore, flipping 56 genuinely
+  // abandoned orders from 'hold' back to 'confirmed' with a freshly-reset
+  // SLA clock, firing 42 bogus penalties on 7-month-old dead orders. Only
+  // 'cancelled'-stage mappings are confirmed still actively applied by the
+  // current ops process — everything else is paused by default now.
+  const mappings = await mdb.collection('tag_mappings').find({ active: { $ne: false } }, { projection: { _id: 0 } }).sort({ priority: 1, id: 1 }).toArray();
   let winner = null;
   for (const m of mappings) {
     // A 'partial' tag (GoKwik's generic COD/UPI tracking tags, "99
@@ -1977,7 +1985,13 @@ async function applyTagMappings(orderId, tags, financialStatus) {
       // Forward-only stages (confirmed/partial/ready/pickup/transit) don't pull back already-advanced vendors.
       const FORCE_STAGES   = ['hold','rto','cancelled','delivered'];
       const FORWARD_STAGES = ['confirmed','partial','ready','pickup','transit'];
-      const ADVANCED       = ['ready','pickup','transit','ofd','delivered','rto','cancelled'];
+      // 'misc' added 2026-12-24 — a per-vendor 'misc' override (admin pulling
+      // just THAT vendor out of settlement/penalty tracking on a multi-vendor
+      // order) was never protected here at all, only at the order_meta level
+      // above, which doesn't catch a single vendor's override on an order
+      // whose overall stage is something else. A historical resync silently
+      // reverted 56 of these back to 'confirmed' — see 2026-12-24 incident.
+      const ADVANCED       = ['ready','pickup','transit','ofd','delivered','rto','cancelled','misc','returned'];
       const isForce = FORCE_STAGES.includes(newStage);
       if (isForce || FORWARD_STAGES.includes(newStage)) {
         try {
@@ -2012,8 +2026,17 @@ async function applyTagMappings(orderId, tags, financialStatus) {
             // cycle (order #6900348158083/PVTLTD: 3 separate ₹100 charges
             // for one continuous delay).
             const reenteringConfirmedFromElsewhere = ORDER_WIDE_STAGES.includes(newStage) && !ORDER_WIDE_STAGES.includes(existing?.stage || '');
+            // isBulkResync (a historical catch-up scan, not a live webhook)
+            // never arms a fresh SLA clock on re-entry — see the 2026-12-24
+            // incident: the one-time full-history resync flipped 56 genuinely
+            // dead, months-old orders from 'hold' to 'confirmed' and handed
+            // every one of them a brand-new stage_started_at of "right now",
+            // so the 48h dispatch-delay cron saw them as freshly confirmed
+            // and fired bogus penalties on 7-month-old abandoned orders. A
+            // live webhook firing on a real, current order should still get
+            // a real fresh clock — this only changes the historical-resync path.
             const newStartedAt = ORDER_WIDE_STAGES.includes(newStage)
-              ? (reenteringConfirmedFromElsewhere ? nowMs : (existing?.stage_started_at || nowMs))
+              ? (reenteringConfirmedFromElsewhere ? (isBulkResync ? (existing?.stage_started_at || nowMs) : nowMs) : (existing?.stage_started_at || nowMs))
               : (existing?.stage_started_at || 0);
             await OVS.upsert(sid, vendor, { stage: newStage, updated_at: now, stage_started_at: newStartedAt, warning_sent: 0, penalty_triggered: 0 });
             logStageEvent({ shopifyId: sid, orderName, vendor, fromStage: existing?.stage || null, toStage: newStage, awb: existing?.awb || '', actor: 'webhook', actorId: 'orders/updated', source: 'tag_mapping_sync', reason: `tag matched: ${winner.shopify_tag}` });
@@ -14473,6 +14496,15 @@ app.put("/admin/tag-mappings/:id/priority", adminAuth, async (req, res) => {
   res.json({ ok: true });
 });
 
+// Pause/resume a mapping without deleting it — inactive mappings never
+// match in applyTagMappings (see its own comment, 2026-12-24 incident).
+app.put("/admin/tag-mappings/:id/active", adminAuth, async (req, res) => {
+  const { active } = req.body || {};
+  if (active === undefined) return res.status(400).json({ error: "active required" });
+  await mdb.collection('tag_mappings').updateOne({ id: parseInt(req.params.id) }, { $set: { active: !!active } });
+  res.json({ ok: true });
+});
+
 app.post("/admin/tag-mappings", adminAuth, async (req, res) => {
   const { shopify_tag, stage, priority = 99 } = req.body || {};
   if (!shopify_tag || !stage) return res.status(400).json({ error: "shopify_tag and stage required." });
@@ -14550,7 +14582,7 @@ async function tagMappingSyncWindow(sinceISO) {
 
   for (const o of allOrders) {
     const prev = beforeMap[String(o.id)];
-    await applyTagMappings(o.id, o.tags, o.financial_status);
+    await applyTagMappings(o.id, o.tags, o.financial_status, true);
     const after = await mdb.collection('order_meta').findOne({ shopify_id: String(o.id) }, { projection: { stage: 1, payment_type: 1, advance_paid: 1, _id: 0 } });
     if (!prev || prev.stage !== after?.stage || prev.payment_type !== after?.payment_type || prev.advance_paid !== after?.advance_paid) {
       updated++;
