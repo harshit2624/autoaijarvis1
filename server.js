@@ -10745,11 +10745,27 @@ app.get("/admin/vendor-scorecard", adminAuth, async (req, res) => {
       { projection: { shopify_id:1, vendor_name:1, stage:1, stage_started_at:1, dispatched_at:1, awb:1, _id:0 } }
     ).toArray();
 
+    // A per-vendor OVS row can go stale — e.g. the order was cancelled
+    // order-wide (order_meta.stage) but this one vendor's own row never got
+    // synced off that (confirmed live: #1859/SICOS sat at 'ready' for 221
+    // days after the order was actually cancelled). order_meta.stage is
+    // the more reliably-updated order-level aggregate, so cross-check
+    // against it and never count a vendor row as "stuck"/"pending" when
+    // the order itself is already cancelled/misc/returned — otherwise a
+    // dead order shows up as a live "call this vendor" alert forever.
+    const TERMINAL_META_STAGES = new Set(['cancelled', 'misc', 'returned']);
+    const allShopifyIds = [...new Set(allVS.map(r => r.shopify_id))];
+    const terminalMetaDocs = await mdb.collection('order_meta').find(
+      { shopify_id: { $in: allShopifyIds }, stage: { $in: [...TERMINAL_META_STAGES] } },
+      { projection: { shopify_id: 1, _id: 0 } }
+    ).toArray();
+    const terminalShopifyIds = new Set(terminalMetaDocs.map(m => m.shopify_id));
+
     // ── 1. Orders stuck longest in pickup-pending stages — capped at 60 so
     // the "view all critical stuck orders" dashboard modal has real depth,
     // not just the top handful.
     const stuckRows = allVS
-      .filter(r => PENDING_STAGES.has(r.stage) && r.stage_started_at > 0)
+      .filter(r => PENDING_STAGES.has(r.stage) && r.stage_started_at > 0 && !terminalShopifyIds.has(r.shopify_id))
       .map(r => ({ shopify_id: r.shopify_id, vendor: r.vendor_name, stage: r.stage, hrs: (now - r.stage_started_at) / 3600000 }))
       .sort((a, b) => b.hrs - a.hrs)
       .slice(0, 60);
@@ -10784,8 +10800,10 @@ app.get("/admin/vendor-scorecard", adminAuth, async (req, res) => {
       if (!vendorMap[v]) vendorMap[v] = { pendingHrs: [], dispatchHrs: [], totalOrders: 0, stuckCount: 0 };
       vendorMap[v].totalOrders++;
 
-      // Avg time in pickup-pending (orders still stuck)
-      if (PENDING_STAGES.has(r.stage) && r.stage_started_at > 0) {
+      // Avg time in pickup-pending (orders still stuck) — same stale-OVS
+      // exclusion as stuckRows above, so a vendor's performance score isn't
+      // dragged down by an order that's actually long since cancelled.
+      if (PENDING_STAGES.has(r.stage) && r.stage_started_at > 0 && !terminalShopifyIds.has(r.shopify_id)) {
         vendorMap[v].pendingHrs.push((now - r.stage_started_at) / 3600000);
         vendorMap[v].stuckCount++;
       }
