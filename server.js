@@ -33397,7 +33397,11 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
   // Kept short deliberately: ShipMozo's order_id field caps at 20 chars.
   const rrSuffix  = Date.now().toString(36).toUpperCase().slice(-3);
   const orderNum  = (rr.order_name || rr.shopify_order_id || rr.request_id || '').toString().replace(/^#/, '');
-  const orderId   = `CROSCROW-${orderNum}-${direction.toUpperCase()[0]}${rrSuffix}`;
+  const isOddgrab = (rr.vendor_name || '').trim().toUpperCase() === 'ODDGRAB';
+  // ODDGRAB asked for a shorter order reference on their courier panel —
+  // same unique suffix (still needed so a re-creation after cancellation
+  // gets a fresh order ID, same reasoning as above), just a shorter prefix.
+  const orderId   = isOddgrab ? `CC-${orderNum}-${direction.toUpperCase()[0]}${rrSuffix}` : `CROSCROW-${orderNum}-${direction.toUpperCase()[0]}${rrSuffix}`;
   const desc     = (rr.items||[]).map(shipmentItemDesc).join(', ').slice(0,250) || 'Return/Exchange items';
   const itemVal  = (rr.items||[]).reduce((s,it)=>s+parseFloat(it.price||0)*it.qty,0);
 
@@ -33527,7 +33531,14 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
     if (isReverse) {
       const reasonRes = await safeJson(fetch('https://shipping-api.com/app/api/v1/get-return-reason', { headers: smHeaders }));
       const reasons = reasonRes.data?.data || reasonRes.data || [];
-      const reasonMatch = Array.isArray(reasons) ? (reasons.find(r => /other/i.test(r.title||'')) || reasons[0]) : null;
+      // ODDGRAB specifically asked every reverse pickup be registered as a
+      // size-exchange reason on their courier panel — NOT a blanket default,
+      // other vendors keep the generic "other" match below.
+      const reasonMatch = Array.isArray(reasons)
+        ? (isOddgrab
+            ? (reasons.find(r => /different size|size/i.test(r.title||'')) || reasons.find(r => /other/i.test(r.title||'')) || reasons[0])
+            : (reasons.find(r => /other/i.test(r.title||'')) || reasons[0]))
+        : null;
       const returnReasonId = reasonMatch?.id;
       if (!returnReasonId) throw new Error('ShipMozo: could not fetch a return_reason_id from /get-return-reason');
 
