@@ -2400,6 +2400,21 @@
       setFailBusy(null);
     };
 
+    const dismissShipFailure = async (f) => {
+      if (!window.confirm(`Dismiss this alert for ${f.order_name}? This only hides it — it won't change the order or create a shipment.`)) return;
+      setFailBusy(f.shopify_id); setFailMsg(null);
+      try {
+        const r = await fetch(`${API}/vendor/shipment-failures/${f.shopify_id}/dismiss`, {
+          method:'POST', headers:{ Authorization:`Bearer ${token}` },
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Failed');
+        setFailMsg({type:'success', text:`${f.order_name} dismissed.`});
+        loadShipFailures();
+      } catch(e) { setFailMsg({type:'error', text:`${f.order_name}: ${e.message}`}); }
+      setFailBusy(null);
+    };
+
     // When vendor starts searching, lazy-load all-time orders once
     useEffect(()=>{
       if(!search.trim() || allOrders !== null || allLoading) return;
@@ -2575,6 +2590,9 @@
                       style={{fontSize:12, padding:'7px 10px', borderRadius:8, border:'1px solid var(--border)', background:'var(--bg-card2)', color:'var(--text)', width:160}}/>
                     <button className="btn btn-green btn-sm" style={{fontWeight:600}} disabled={failBusy===f.shopify_id} onClick={()=>resolveShipFailure(f)}>
                       {failBusy===f.shopify_id ? 'Saving…' : '✓ Save & fulfill'}
+                    </button>
+                    <button className="btn btn-ghost btn-sm" style={{fontWeight:600, color:'var(--text-muted)', borderColor:'var(--border)'}} disabled={failBusy===f.shopify_id} onClick={()=>dismissShipFailure(f)}>
+                      {failBusy===f.shopify_id ? '…' : '✕ Ignore'}
                     </button>
                   </div>
                 </div>

@@ -12058,6 +12058,21 @@ app.post("/vendor/shipment-failures/:shopifyId/resolve", vendorAuth, async (req,
   } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 });
 
+// Dismiss without an AWB — e.g. the order already shipped some other way,
+// got cancelled, or the vendor just wants it off this list. Doesn't touch
+// the order/shipment itself at all, only hides this alert.
+app.post("/vendor/shipment-failures/:shopifyId/dismiss", vendorAuth, async (req, res) => {
+  try {
+    const sid = String(req.params.shopifyId);
+    const r = await mdb.collection('shipment_creation_failures').updateOne(
+      { shopify_id: sid, vendor_name: req.vendor, resolved: false },
+      { $set: { resolved: true, resolved_at: new Date().toISOString(), resolved_awb: null, dismissed: true, resolved_by: req.vendor } }
+    );
+    if (!r.matchedCount) return res.status(404).json({ error: "No matching unresolved failure for this order." });
+    res.json({ success: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // ── POST /admin/backfill-orders — manually trigger order_meta backfill from Shopify ──
 let _backfillRunning = false;
 app.post("/admin/backfill-orders", adminAuth, async (req, res) => {
