@@ -27025,6 +27025,18 @@ async function finalizeShipmozoVendorAssignedShipment(pending, smHeaders) {
     { _id: pending._id },
     { $set: { status: 'completed', awb, courier, completed_at: Date.now() } }
   );
+  // The order usually only ended up on this "vendor picks courier manually
+  // on ShipMozo's own panel" path at all because the normal auto-assign
+  // shipment creation failed first, logging a shipment_creation_failures
+  // doc that told the vendor "needs your attention, enter an AWB manually".
+  // That doc was never cleared once this cron auto-resolved it the other
+  // way — confirmed live on #5095/#5096/#5143, all three successfully
+  // auto-fulfilled here yet still showing "COURIER ASSIGNMENT FAILED" days
+  // later on the vendor's own Orders page.
+  await mdb.collection('shipment_creation_failures').updateOne(
+    { shopify_id: sid, vendor_name: vendorName, resolved: false },
+    { $set: { resolved: true, resolved_at: new Date().toISOString(), resolved_awb: awb, resolved_courier: courier, resolved_by: 'auto_shipmozo_pending_registration' } }
+  );
   waAdminAlert(`✅ *${vendorName}* picked a courier on ShipMozo's own panel for order ${shopifyOrder.name} — AWB *${awb}* (${courier}) pulled into our panel automatically. Tag: ${pending.order_id_label}`, 'shipmozo_pending_registration').catch(() => {});
   return true;
 }
