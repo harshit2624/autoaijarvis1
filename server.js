@@ -44665,6 +44665,26 @@ async function startBaileysBot() {
             continue;
           }
 
+          // ── Staff digest command — scoped, NOT full admin mode ─────────
+          // A staffer (e.g. support intern) subscribed via staff_accounts.wa_topics
+          // sending "digest"/"!digest" used to fall straight into the ordinary
+          // customer bot pipeline (phone not WA_ADMIN_NO, so isAdminByJid is
+          // false) — it silently created a fresh support_chats doc and never
+          // replied at all. This gives those numbers just the digest refresh,
+          // without handing out waHandleAdminQuery's full order/revenue access.
+          if (phone !== 'unknown' && /^!?digest$/i.test(text.trim())) {
+            const staffMatch = await mdb.collection('staff_accounts').findOne(
+              { wa_phone: phone, wa_topics: 'digest' },
+              { projection: { _id: 1 } }
+            );
+            if (staffMatch) {
+              await sock.sendMessage(sender, { text: '📊 Generating digest...' });
+              await adminAfternoonDigest(sock, sender, { dedupeDispatch: false });
+              waPending.delete(sender);
+              continue;
+            }
+          }
+
           // ── Vendor reply handler ──────────────────────────────────────
           // Match sender against ALL vendor JIDs stored in wa_vendor_jids
           // OR if sender has an active vendor session (handles JID mismatch / new vendors)
