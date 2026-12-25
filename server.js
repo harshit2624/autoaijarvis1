@@ -36917,7 +36917,7 @@ async function generateWaDailyReport() {
 
   const chatSummaries = await buildWaChatSummaryForPeriod(fromMs, toMs);
   if (!chatSummaries || !chatSummaries.length) {
-    await waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nDAILY BOT REPORT\n${label.toUpperCase()}\n────────────────\nSTATE  All quiet ✅ No chats today.\n\`\`\``);
+    await waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nDAILY BOT REPORT\n${label.toUpperCase()}\n────────────────\nSTATE  All quiet ✅ No chats today.\n\`\`\``, 'digest');
     return;
   }
 
@@ -36980,7 +36980,7 @@ Keep each section 2-4 lines max. Use WhatsApp formatting (*bold*). No fluff.`;
     });
     const d = await r.json();
     const report = d.content?.[0]?.text || 'Report generation failed.';
-    await waAdminAlert(report);
+    await waAdminAlert(report, 'digest');
     console.log('📊 WA daily report sent');
   } catch (e) { console.error('WA daily report error:', e.message); }
 }
@@ -37071,7 +37071,7 @@ Use WhatsApp *bold* formatting. Keep it thorough but scannable.`;
     });
     const d = await r.json();
     const report = d.content?.[0]?.text || 'Weekly report generation failed.';
-    await waAdminAlert(report);
+    await waAdminAlert(report, 'digest');
     console.log('📅 WA weekly report sent');
   } catch (e) { console.error('WA weekly report error:', e.message); }
 }
