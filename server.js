@@ -45709,6 +45709,17 @@ let waBot2PairingCode  = null;
 let waBot2PairingPhone = null; // set by /pair endpoint; bot auto-requests code on next start
 
 async function startWA2() {
+  // Baileys is fully retired — Cloud API handles all outbound WA now (see
+  // waCloudSendSession/sendWACloudTemplate). Leaving this reachable meant
+  // every visit to /admin/wa2-qr/pair or /admin/wa2-qr/reset opened a brand
+  // new Baileys socket, which WhatsApp treats as linking a NEW device on the
+  // real account — competing with and knocking out the admin's own linked
+  // devices (daily disconnects traced to this, not to Render redeploys).
+  // Hard-disabled: flip WA_BAILEYS_V2_ENABLED=true in env to ever re-enable.
+  if (process.env.WA_BAILEYS_V2_ENABLED !== 'true') {
+    console.log('⏸️  startWA2() called but Baileys v2 is disabled (set WA_BAILEYS_V2_ENABLED=true to re-enable)');
+    return;
+  }
   if (waBot2Starting) return;
   waBot2Starting = true;
 
