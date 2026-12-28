@@ -2290,7 +2290,14 @@
               </div>
               <div style={{fontSize:10,color:'var(--text-muted)',marginTop:3}}>{fmtDate(order.date)} · {order.customer} · {order.vendors?.join(', ')}</div>
             </div>
-            <button className="modal-close" onClick={onClose}>✕</button>
+            <div style={{display:'flex',alignItems:'center',gap:10}}>
+              {order.id && (
+                <a href={`https://dashboard.croscrow.com/o/${String(order.id).replace('#','')}`} target="_blank" rel="noopener noreferrer" style={{fontSize:11,fontWeight:700,color:'var(--indigo)',textDecoration:'none',border:'1px solid var(--indigo)',borderRadius:6,padding:'5px 10px'}}>
+                  🔗 Track Order
+                </a>
+              )}
+              <button className="modal-close" onClick={onClose}>✕</button>
+            </div>
           </div>
 
           <div className="modal-body">
@@ -9455,6 +9462,11 @@
                       </div>
                     </div>
                     <div style={{display:'flex',gap:8}}>
+                      {rq.order_name && (
+                        <a className="btn btn-ghost btn-sm" style={{borderColor:'var(--indigo)',color:'var(--indigo)',textDecoration:'none'}} href={`https://dashboard.croscrow.com/o/${String(rq.order_name).replace('#','')}`} target="_blank" rel="noopener noreferrer">
+                          🔗 Track Order
+                        </a>
+                      )}
                       {rq.order_stage && rq.order_stage!=='delivered' && rq.shopify_order_id && rq.vendor_name && (
                         <button className="btn btn-ghost btn-sm" style={{borderColor:'var(--green)',color:'var(--green)'}} disabled={markDeliveredBusy===rq.request_id} onClick={()=>markOrderDelivered(rq)}>
                           {markDeliveredBusy===rq.request_id?'Saving…':'✓ Mark Order Delivered'}
