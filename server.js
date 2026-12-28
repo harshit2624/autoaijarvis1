@@ -8455,6 +8455,23 @@ app.post("/admin/bulk-ship/create", requirePermission('orders'), async (req, res
       }
     });
 
+    // The vendor-triggered version of this same bulk-ship action already
+    // alerts admin with a success/fail summary — this admin-panel path never
+    // did, so a bulk run admin kicked off themselves could silently fail on
+    // some or all orders with nothing surfacing anywhere but the (easy to
+    // miss) shipment_creation_failures collection and the page's own result
+    // list, which nobody sees again once the tab is closed.
+    const okCount = results.filter(r => r.success).length;
+    const failed = results.filter(r => !r.success);
+    const failLines = failed.slice(0, 10).map(f => `${f.shopify_id} (${f.partner}): ${f.error}`).join('\n');
+    const moreLine = failed.length > 10 ? `\n…+${failed.length - 10} more` : '';
+    waAdminAlert(
+      failed.length
+        ? `⚠️ *Bulk Shipping — ${vendor_name}*\n\n${okCount}/${results.length} created, ${failed.length} failed:\n${failLines}${moreLine}`
+        : `📦 *Bulk Shipping — ${vendor_name}*\n\n${okCount}/${results.length} shipment${results.length !== 1 ? 's' : ''} created.`,
+      'bulk_shipping'
+    ).catch(() => {});
+
     res.json({ results });
   } catch (err) {
     console.error("❌ /admin/bulk-ship/create:", err.message);
