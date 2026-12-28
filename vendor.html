@@ -8099,7 +8099,7 @@
     const [loginLoad,setLoginLoad]=useState(false);
     const [sidebarOpen,setSidebarOpen]= useState(false);
     const [brandingIncomplete, setBrandingIncomplete] = useState(null); // null=unknown, true/false once checked
-    const [pendingReturnsCount, setPendingReturnsCount] = useState(0); // drives the red-circle count badge on the Returns nav item
+    const [rrCounts, setRrCounts] = useState({ pending: 0, overdue: 0, in_progress: 0 }); // drives the Returns nav item's 3 badges (same buckets as admin's sidebar)
     const [delayFlagCount, setDelayFlagCount] = useState(0); // drives the red-circle count badge on the Delays nav item
     const [brandingNudgeDismissed, setBrandingNudgeDismissed] = useState(()=>sessionStorage.getItem('branding_nudge_dismissed')==='1');
     const [theme, setTheme] = useState(()=>{
@@ -8134,19 +8134,19 @@
         .then(d=>{ if (d && d.collection_found !== false) setBrandingIncomplete(!d.is_complete); })
         .catch(()=>{});
     },[auth?.token]);
-    // Pending-returns count badge on the sidebar Returns item — polled
-    // independently of whichever view is open so it's visible even when
-    // the vendor never clicks into Returns.
+    // Returns nav item badges — pending (new), overdue (approved 48h+ ago,
+    // still no pickup) and in_progress (picked up/in transit) — same 3
+    // buckets admin's sidebar already shows. Polled independently of
+    // whichever view is open so it's visible even when the vendor never
+    // clicks into Returns.
     useEffect(()=>{
-      if (!auth) { setPendingReturnsCount(0); return; }
-      const loadPendingReturns = () => {
-        fetch(`${API}/vendor/return-requests?status=pending`,{headers:{Authorization:`Bearer ${auth.token}`}})
-          .then(r=>r.json())
-          .then(d=>setPendingReturnsCount((d.requests||[]).length))
-          .catch(()=>{});
+      if (!auth) { setRrCounts({ pending: 0, overdue: 0, in_progress: 0 }); return; }
+      const loadRrCounts = () => {
+        fetch(`${API}/vendor/return-requests/counts`,{headers:{Authorization:`Bearer ${auth.token}`}})
+          .then(r=>r.json()).then(d=>{ if (!d.error) setRrCounts(d); }).catch(()=>{});
       };
-      loadPendingReturns();
-      const t = setInterval(loadPendingReturns, 60000);
+      loadRrCounts();
+      const t = setInterval(loadRrCounts, 60000);
       return () => clearInterval(t);
     },[auth?.token]);
     // Auto-flagged delay count badge — products/orders pending 4+ days with
@@ -8310,7 +8310,7 @@
       { id:'settlements', icon:'₹', label:'Settlements',  section:'finance' },
       { id:'wallet',      icon:'◉', label:'Wallet',       section:'finance' },
       { id:'shopifysync', icon:'🔄', label:'Shopify Sync',  section:'finance' },
-      { id:'returns',     icon:'↩', label:'Returns',      section:'main', countBadge: pendingReturnsCount },
+      { id:'returns',     icon:'↩', label:'Returns',      section:'main' },
       { id:'delays',      icon:'⏳', label:'Delays',       section:'main', countBadge: delayFlagCount },
       { id:'support',     icon:'💬', label:'Support Chats', section:'main' },
       { id:'profile',     icon:'⚙', label:'My Profile',   section:'finance' },
@@ -8359,7 +8359,14 @@
                     <span className="nav-icon"><Icon name={n.id} mode={brand.icon_style} fallback={n.icon} size={16}/></span>{n.label}
                     {n.pill && <span style={{marginLeft:'auto',fontSize:9,fontWeight:800,letterSpacing:0.5,color:'var(--green)',background:'var(--green-dim)',padding:'2px 7px',borderRadius:99}}>{n.pill}</span>}
                     {n.badge && <span style={{marginLeft:n.pill?6:'auto',fontSize:12}} title="Missing required branding">❗</span>}
-                    {!!n.countBadge && <span style={{marginLeft:'auto',background:'var(--red)',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}} title={`${n.countBadge} pending return/exchange request${n.countBadge!==1?'s':''}`}>{n.countBadge}</span>}
+                    {!!n.countBadge && <span style={{marginLeft:'auto',background:'var(--red)',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{n.countBadge}</span>}
+                    {n.id==='returns' && (rrCounts.pending>0 || rrCounts.in_progress>0 || rrCounts.overdue>0) && (
+                      <span style={{marginLeft:'auto',display:'flex',gap:3}}>
+                        {rrCounts.pending>0 && <span title={`${rrCounts.pending} new — awaiting review`} style={{background:'var(--indigo)',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{rrCounts.pending}</span>}
+                        {rrCounts.in_progress>0 && <span title={`${rrCounts.in_progress} picked up / in transit`} style={{background:'#3b82f6',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{rrCounts.in_progress}</span>}
+                        {rrCounts.overdue>0 && <span title={`${rrCounts.overdue} approved 48h+ ago — pickup overdue`} style={{background:'var(--red)',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{rrCounts.overdue}</span>}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>

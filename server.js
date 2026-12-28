@@ -34201,6 +34201,23 @@ app.put("/admin/vendors/:name/return-config", adminAuth, async (req, res) => {
 });
 
 // ── Vendor: list own return requests ─────────────────────────────────────
+// Sidebar Returns badge for vendors — same 3 buckets admin's sidebar already
+// shows (pending/overdue/in_progress), just scoped to this vendor's own
+// requests. Vendor's sidebar previously only ever queried status:'pending',
+// so overdue pickups and in-transit requests never surfaced there at all.
+app.get("/vendor/return-requests/counts", vendorAuth, async (req, res) => {
+  try {
+    const vendorRegex = new RegExp('^' + req.vendor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
+    const ago48 = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+    const [pending, overdue, in_progress] = await Promise.all([
+      mdb.collection('return_requests').countDocuments({ vendor_name: { $regex: vendorRegex }, status: 'pending' }),
+      mdb.collection('return_requests').countDocuments({ vendor_name: { $regex: vendorRegex }, status: { $in: ['approved', 'pickup_scheduled'] }, approved_at: { $lt: ago48 } }),
+      mdb.collection('return_requests').countDocuments({ vendor_name: { $regex: vendorRegex }, status: { $in: ['picked_up', 'in_transit'] } }),
+    ]);
+    res.json({ pending, overdue, in_progress });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get("/vendor/return-requests", vendorAuth, async (req, res) => {
   try {
     const { status } = req.query;
