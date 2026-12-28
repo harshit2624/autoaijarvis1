@@ -22848,6 +22848,15 @@
     const [vendors,    setVendors]    = useState([]);
     const [vendorName, setVendorName] = useState('');
     const [orders,   setOrders]   = useState(null); // null = loading
+    // Stale-while-revalidate cache, keyed by vendorName ('' = All Vendors) —
+    // switching back to a vendor (or back to All) you've already loaded this
+    // session shows that data instantly instead of a full reload, while a
+    // fresh fetch still runs quietly in the background to catch anything
+    // that changed. Without this, flipping All → one vendor → All again
+    // reloaded from scratch every single time, which is most of what made
+    // this page feel slow — the heavy "all vendors" query ran again for no
+    // reason even though nothing about it could have changed in that time.
+    const bulkShipCacheRef = useRef({});
     const [selected, setSelected] = useState(new Set());
     const [msg,      setMsg]      = useState(null);
     const [tableTab, setTableTab] = useState('all'); // 'all' | 'express'
@@ -23016,33 +23025,59 @@
     };
 
     const load = () => {
+      const cacheKey = vendorName || '__all__';
+      const cached = bulkShipCacheRef.current[cacheKey];
+      // Cached? Show it immediately — no null/loading flash — and still
+      // refetch in the background below to pick up anything that changed.
+      // Nothing cached yet (first time seeing this vendor this session)?
+      // Fall through to the old null-then-fetch behavior.
+      if (cached) {
+        setOrders(cached.orders);
+        if (cached.connPartners) setConnPartners(cached.connPartners);
+        if (cached.knownCouriers) setKnownCouriers(cached.knownCouriers);
+        if (cached.boxPresets) setBoxPresets(cached.boxPresets);
+        if (cached.preferences) {
+          const p = cached.preferences;
+          setCourierPriority(p.courier_priority || []);
+          setAllowAutoAssign(p.allow_auto_assign !== false);
+          setBulkWeight(String(p.weight ?? '0.5'));
+          setBulkLength(String(p.length ?? '15'));
+          setBulkBreadth(String(p.breadth ?? '12'));
+          setBulkHeight(String(p.height ?? '8'));
+          setEnforceAirForExpress(p.enforce_air_for_express !== false);
+          setPaymentPriority(['prepaid','cod','none'].includes(p.payment_priority) ? p.payment_priority : 'prepaid');
+          setDateOrder(p.date_order === 'new' ? 'new' : 'old');
+        }
+      } else {
+        setOrders(null);
+      }
+
       if (!vendorName) {
         // No vendor picked yet — show the same pending-orders/product/
         // variant view aggregated across every vendor, read-only (booking
         // a shipment still requires picking one vendor's courier setup).
-        setOrders(null);
         fetch(`${API}/admin/bulk-ship/pending-shipment-all`, { headers: { Authorization: `Bearer ${token}` } })
           .then(r => r.json())
-          .then(d => setOrders(d.orders || []))
-          .catch(() => { setOrders([]); setMsg({ type:'error', text:'Failed to load pending orders.' }); });
+          .then(d => { const ords = d.orders || []; setOrders(ords); bulkShipCacheRef.current[cacheKey] = { ...bulkShipCacheRef.current[cacheKey], orders: ords }; })
+          .catch(() => { if (!cached) { setOrders([]); setMsg({ type:'error', text:'Failed to load pending orders.' }); } });
         return;
       }
-      setOrders(null);
       fetch(`${API}/admin/bulk-ship/pending-shipment?vendor_name=${encodeURIComponent(vendorName)}`, { headers: { Authorization: `Bearer ${token}` } })
         .then(r => r.json())
-        .then(d => setOrders(d.orders || []))
-        .catch(() => { setOrders([]); setMsg({ type:'error', text:'Failed to load pending orders.' }); });
+        .then(d => { const ords = d.orders || []; setOrders(ords); bulkShipCacheRef.current[cacheKey] = { ...bulkShipCacheRef.current[cacheKey], orders: ords }; })
+        .catch(() => { if (!cached) { setOrders([]); setMsg({ type:'error', text:'Failed to load pending orders.' }); } });
       fetch(`${API}/admin/bulk-ship/shipping-partners?vendor_name=${encodeURIComponent(vendorName)}`, { headers: { Authorization: `Bearer ${token}` } })
-        .then(r => r.json()).then(d => setConnPartners((d.partners || []).filter(p => p.active).map(p => p.partner)))
+        .then(r => r.json()).then(d => { const p = (d.partners || []).filter(p => p.active).map(p => p.partner); setConnPartners(p); bulkShipCacheRef.current[cacheKey] = { ...bulkShipCacheRef.current[cacheKey], connPartners: p }; })
         .catch(() => {});
       fetch(`${API}/admin/bulk-ship/known-couriers`, { headers: { Authorization: `Bearer ${token}` } })
-        .then(r => r.json()).then(d => setKnownCouriers(d.couriers || [])).catch(() => {});
+        .then(r => r.json()).then(d => { const c = d.couriers || []; setKnownCouriers(c); bulkShipCacheRef.current[cacheKey] = { ...bulkShipCacheRef.current[cacheKey], knownCouriers: c }; }).catch(() => {});
       fetch(`${API}/admin/bulk-ship/box-presets?vendor_name=${encodeURIComponent(vendorName)}`, { headers: { Authorization: `Bearer ${token}` } })
-        .then(r => r.json()).then(d => setBoxPresets(d.presets || [])).catch(() => {});
+        .then(r => r.json()).then(d => { const p = d.presets || []; setBoxPresets(p); bulkShipCacheRef.current[cacheKey] = { ...bulkShipCacheRef.current[cacheKey], boxPresets: p }; }).catch(() => {});
       fetch(`${API}/admin/bulk-ship/preferences?vendor_name=${encodeURIComponent(vendorName)}`, { headers: { Authorization: `Bearer ${token}` } })
         .then(r => r.json()).then(d => {
           const p = d.preferences;
           if (!p) return;
+          bulkShipCacheRef.current[cacheKey] = { ...bulkShipCacheRef.current[cacheKey], preferences: p };
           setCourierPriority(p.courier_priority || []);
           setAllowAutoAssign(p.allow_auto_assign !== false);
           setBulkWeight(String(p.weight ?? '0.5'));
