@@ -25632,7 +25632,16 @@ async function sendRRWANotif(rr, event, extra = {}) {
     const trackUrlRR = orderName ? `${SERVER_URL}/o/${encodeURIComponent(String(orderName).replace(/^#/, ''))}` : '';
     const trackLine = awb ? `TRACK  ${trackUrlRR}\n\n` : '';
     msg = `${_Fr}\n▪ C R O S C R O W ▪\nRETURN / EXCHANGE\n███████░░░░░░░ 50%\nPICKED UP\n────────────────\nORDER  ${orderName}\n\n●───●───●───○───○\nREQ APR PCK QC DONE\n\n${trackLine}STATE  Heading back to us. QC update in 5–7 days.\n────────────────\nNOTHING NEEDED FROM YOU\n${_Fr}`;
-  } else if (event === 'received_at_warehouse') {
+  } else if (event === 'received_at_warehouse' || event === 'quality_check_approved') {
+    // Same message both times — 'received_at_warehouse' fires automatically
+    // the instant a courier scan says the package physically arrived;
+    // 'quality_check_approved' is its own separate dedup key for the
+    // explicit admin/vendor "Mark Quality Check Approved" action, which can
+    // happen well after (or without ever getting) that automatic courier
+    // scan — e.g. self-ship returns with no tracked AWB at all. Sharing the
+    // 'received_at_warehouse' dedup key between both meant the explicit
+    // button silently no-op'd once the automatic arrival message had
+    // already fired, which was the actual common case.
     msg = `${_Fr}\n▪ C R O S C R O W ▪\nRETURN / EXCHANGE\n██████████░░░░ 75%\nQUALITY CHECK\n────────────────\nORDER  ${orderName}\nITEM   ${itemNames || '—'}\n\n●───●───●───◉───○\nREQ APR PCK QC DONE\n\nSTATE  With the label for a quick check. Takes 24 to 48 hours.\n────────────────\nNOTHING NEEDED FROM YOU\n${_Fr}`;
   } else if (event === 'refund_initiated') {
     const amt = extra.amount ? `AMT    ₹${extra.amount}\n\n` : '';
@@ -25675,7 +25684,7 @@ async function sendRRWANotif(rr, event, extra = {}) {
     if (!cloudResult.sent) cloudResult = await sendWACloudTemplate({ phone10: digits, templateName: WA_TPL.RR_PICKUP_SCHEDULED, bodyParams: [orderName, courier], urlButtonParam: `${orderSlug}&contact=na` });
   } else if (event === 'picked_up') {
     cloudResult = await sendWACloudTemplate({ phone10: digits, templateName: WA_TPL.RR_PICKED_UP, bodyParams: [orderName, _itemLine], urlButtonParam: `${orderSlug}&contact=na` });
-  } else if (event === 'received_at_warehouse') {
+  } else if (event === 'received_at_warehouse' || event === 'quality_check_approved') {
     cloudResult = await sendWACloudTemplate({ phone10: digits, templateName: WA_TPL.RR_QUALITY_CHECK, bodyParams: [orderName, _itemLine] });
   } else if (event === 'refund_initiated') {
     cloudResult = await sendWACloudTemplate({ phone10: digits, templateName: WA_TPL.RR_REFUND_APPROVED, bodyParams: [orderName, _itemLine, extra.amount != null ? Number(extra.amount).toFixed(0) : '—'] });
@@ -32814,7 +32823,12 @@ app.put("/admin/return-requests/:id", requirePermission('returns'), async (req, 
           if (updated.shopify_order_id) addShopifyOrderTag(updated.shopify_order_id, 'Refunded').catch(() => {});
         }
         if (status === 'completed' && updated.type === 'exchange') sendRRWANotif(updated, 'exchange_dispatched').catch(() => {});
-        if (status === 'received' || status === 'received_at_warehouse') sendRRWANotif(updated, 'received_at_warehouse').catch(() => {});
+        // 'received' (physically arrived) and 'received_at_warehouse' (the
+        // explicit "Mark Quality Check Approved" action) get their own
+        // separate dedup keys now — see the comment on this event inside
+        // sendRRWANotif for why sharing one silently broke the button.
+        if (status === 'received') sendRRWANotif(updated, 'received_at_warehouse').catch(() => {});
+        if (status === 'received_at_warehouse') sendRRWANotif(updated, 'quality_check_approved').catch(() => {});
         if (status === 'picked_up') sendRRWANotif(updated, 'picked_up').catch(() => {});
         if (status === 'approved') {
           sendRRVendorWANotif(updated, 'approved').catch(() => {});
@@ -34216,7 +34230,10 @@ app.put("/vendor/return-requests/:id", vendorAuth, async (req, res) => {
     if (statusOk && (status === 'received' || status === 'received_at_warehouse')) {
       await rrPushHistory(req.params.id, { status, note: 'Vendor marked quality check approved', source: 'vendor' });
       const updated = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { _id: 0 } });
-      if (updated) sendRRWANotif(updated, 'received_at_warehouse').catch(() => {});
+      // Vendor's own markQcApproved button only ever sends status:
+      // 'received_at_warehouse' (never plain 'received'), so this is always
+      // the explicit-approval event, same reasoning as the admin PUT above.
+      if (updated) sendRRWANotif(updated, status === 'received_at_warehouse' ? 'quality_check_approved' : 'received_at_warehouse').catch(() => {});
     }
     res.json({ success: true, statusApplied: !!statusOk });
   } catch (err) { res.status(500).json({ error: err.message }); }
