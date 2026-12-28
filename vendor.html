@@ -5367,7 +5367,7 @@
                     </div>
                   )}
 
-                  {!['completed','rejected','cancelled','received','received_at_warehouse'].includes(rq.status) && (
+                  {!['completed','rejected','cancelled','received_at_warehouse'].includes(rq.status) && (
                     <div style={{marginBottom:20}}>
                       <button className="btn btn-ghost btn-sm" style={{borderColor:'var(--teal)',color:'var(--teal)',fontWeight:700}} onClick={()=>markQcApproved(rq.request_id)} disabled={saving} title="Marks quality check as approved — updates the customer's progress bar and sends the quality-check WhatsApp message.">
                         🔎 Mark Quality Check Approved
