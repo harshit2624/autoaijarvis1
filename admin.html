@@ -7562,7 +7562,7 @@
       try {
         const r = await fetch(`${API}/admin/return-requests/${rr.request_id}/rate-check`, {
           method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
-          body: JSON.stringify({ partner, destination, direction: checkDirection, weight:parseFloat(weight)||0.5, length:parseFloat(length)||15, breadth:parseFloat(breadth)||12, height:parseFloat(height)||8, pickup_location: warehouse?.name||'' }),
+          body: JSON.stringify({ partner, destination, direction: checkDirection, weight:parseFloat(weight)||0.5, length:parseFloat(length)||15, breadth:parseFloat(breadth)||12, height:parseFloat(height)||8, pickup_location: warehouse?.name||'', shipMode }),
         });
         const t = await r.text();
         let d; try { d = JSON.parse(t); } catch { d = { error: t.slice(0,300) || `Server returned HTTP ${r.status} with no body` }; }

@@ -33847,7 +33847,7 @@ async function shipmozoRateCheckForRR(creds, rr, { direction, weight, length, br
 
 app.post("/admin/return-requests/:id/rate-check", requirePermission('returns'), async (req, res) => {
   try {
-    const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, pickup_location, destination = 'cc', direction = 'reverse' } = req.body || {};
+    const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, pickup_location, destination = 'cc', direction = 'reverse', shipMode = 'Surface' } = req.body || {};
     const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { customer_pincode:1, vendor_name:1, items:1, shopify_order_id:1, _id:0 } });
     if (!rr) return res.status(404).json({ error: 'Request not found' });
     const credRow = destination === 'vendor'
@@ -33863,8 +33863,11 @@ app.post("/admin/return-requests/:id/rate-check", requirePermission('returns'), 
       const md = parseFloat(weight) || 0.5;
       const vol = (parseFloat(length)||15) * (parseFloat(breadth)||12) * (parseFloat(height)||8) / 5000;
       const chargeable = Math.max(md, vol).toFixed(2);
-      // Delhivery rate check API
-      const url = `https://track.delhivery.com/api/kinko/v1/invoice/charges/.json?md=S&ss=Delivered&d_pin=${destPin}&o_pin=${originPin}&cgm=${Math.round(parseFloat(chargeable)*1000)}&pt=Pre-paid&cod=0`;
+      // Delhivery rate check API — md must match the mode picked in the UI
+      // (Surface/Express), not always Surface, or the quote doesn't reflect
+      // the shipment that's actually about to be booked.
+      const mdCode = shipMode === 'Express' ? 'E' : 'S';
+      const url = `https://track.delhivery.com/api/kinko/v1/invoice/charges/.json?md=${mdCode}&ss=Delivered&d_pin=${destPin}&o_pin=${originPin}&cgm=${Math.round(parseFloat(chargeable)*1000)}&pt=Pre-paid&cod=0`;
       const r = await fetch(url, { headers: { Authorization: `Token ${creds.api_token}` } });
       const d = await r.json();
       const rates = parseDelhiveryRates(d);
@@ -34005,7 +34008,7 @@ app.put("/vendor/return-requests/:id/awb", vendorAuth, async (req, res) => {
 
 app.post("/vendor/return-requests/:id/rate-check", vendorAuth, async (req, res) => {
   try {
-    const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, direction = 'reverse' } = req.body || {};
+    const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, direction = 'reverse', shipMode = 'Surface' } = req.body || {};
     const vendorRegex = new RegExp('^' + req.vendor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
     const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id, vendor_name: { $regex: vendorRegex } }, { projection: { customer_pincode:1, items:1, shopify_order_id:1, _id:0 } });
     if (!rr) return res.status(404).json({ error: 'Request not found' });
@@ -34018,7 +34021,8 @@ app.post("/vendor/return-requests/:id/rate-check", vendorAuth, async (req, res) 
       const md = parseFloat(weight) || 0.5;
       const vol = (parseFloat(length)||15) * (parseFloat(breadth)||12) * (parseFloat(height)||8) / 5000;
       const chargeable = Math.max(md, vol).toFixed(2);
-      const url = `https://track.delhivery.com/api/kinko/v1/invoice/charges/.json?md=S&ss=Delivered&d_pin=${destPin}&o_pin=${originPin}&cgm=${Math.round(parseFloat(chargeable)*1000)}&pt=Pre-paid&cod=0`;
+      const mdCode = shipMode === 'Express' ? 'E' : 'S';
+      const url = `https://track.delhivery.com/api/kinko/v1/invoice/charges/.json?md=${mdCode}&ss=Delivered&d_pin=${destPin}&o_pin=${originPin}&cgm=${Math.round(parseFloat(chargeable)*1000)}&pt=Pre-paid&cod=0`;
       const r = await fetch(url, { headers: { Authorization: `Token ${creds.api_token}` } });
       const d = await r.json();
       const rates = parseDelhiveryRates(d);
