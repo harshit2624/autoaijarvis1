@@ -33857,7 +33857,18 @@ app.post("/admin/return-requests/:id/rate-check", requirePermission('returns'), 
     const creds = JSON.parse(credRow.credentials);
 
     if (partner === 'delhivery') {
-      const destPin = rr.customer_pincode || '';
+      // customer_pincode is never actually persisted on the RR doc at
+      // creation time (same gap already fixed for the ShipMozo path above —
+      // see its comment) — Delhivery never got the same fallback, so it
+      // silently quoted against an empty d_pin and the rate check just
+      // never returned anything usable.
+      let destPin = rr.customer_pincode || '';
+      if (!destPin && rr.shopify_order_id) {
+        try {
+          const { order } = await shopifyREST(`/orders/${rr.shopify_order_id}.json?fields=id,shipping_address,billing_address`);
+          destPin = order?.shipping_address?.zip || order?.billing_address?.zip || '';
+        } catch {}
+      }
       const originPin = resolveOriginPincode(creds, pickup_location);
       if (!originPin) return res.status(400).json({ error: 'No pincode saved for this pickup location — add one in Shipping Settings → Delhivery → pickup locations.' });
       const md = parseFloat(weight) || 0.5;
@@ -34016,7 +34027,16 @@ app.post("/vendor/return-requests/:id/rate-check", vendorAuth, async (req, res) 
     if (!credRow) return res.status(404).json({ error: `${partner} not connected` });
     const creds = JSON.parse(credRow.credentials);
     if (partner === 'delhivery') {
-      const destPin = rr.customer_pincode || '';
+      // Same missing fallback as the admin-side rate-check — customer_pincode
+      // is rarely persisted on the RR doc itself, so pull it from the live
+      // Shopify order when it's not there.
+      let destPin = rr.customer_pincode || '';
+      if (!destPin && rr.shopify_order_id) {
+        try {
+          const { order } = await shopifyREST(`/orders/${rr.shopify_order_id}.json?fields=id,shipping_address,billing_address`);
+          destPin = order?.shipping_address?.zip || order?.billing_address?.zip || '';
+        } catch {}
+      }
       const originPin = creds.return_pincode || creds.pickup_pincode || '';
       const md = parseFloat(weight) || 0.5;
       const vol = (parseFloat(length)||15) * (parseFloat(breadth)||12) * (parseFloat(height)||8) / 5000;

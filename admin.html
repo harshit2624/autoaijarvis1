@@ -9624,6 +9624,16 @@
                     </div>
                   )}
 
+                  {/* Quality check — purely informational, not a gate. Lets the
+                      customer-facing progress bar/WA message show "Quality Check"
+                      done ahead of time, without forcing admin through it before
+                      Mark Completed (which still works at any stage, same as before). */}
+                  {!['completed','rejected','cancelled','received','received_at_warehouse'].includes(rq.status) && (
+                    <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:12}}>
+                      <button className="btn btn-ghost btn-sm" style={{borderColor:'var(--teal)',color:'var(--teal)'}} onClick={()=>updateRequest(rq.request_id,{status:'received_at_warehouse',force:true})} disabled={saving} title="Marks quality check as approved — updates the customer's progress bar and sends the quality-check WhatsApp message. Does not block Mark Completed below.">🔎 Mark Quality Check Approved</button>
+                    </div>
+                  )}
+
                   {/* Manual "mark completed" — for closing out old/stuck requests without
                       walking through pickup/transit tracking. The silent variant is for
                       backfilling requests that were actually resolved outside this system
