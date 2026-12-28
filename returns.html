@@ -390,6 +390,7 @@ img,svg{max-width:100%}
 .swap-product-title{font-size:10.5px;font-weight:600;color:var(--text);line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .swap-product-price{font-size:10.5px;font-weight:700;color:var(--muted);margin-top:3px}
 .swap-back-link{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;color:var(--muted);cursor:pointer;margin-bottom:10px}
+.swap-collection-link{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;color:var(--blue);text-decoration:none;margin-bottom:10px;margin-left:8px}
 .swap-summary-row{display:flex;align-items:center;gap:10px;margin-top:10px;padding:10px;border-radius:10px;background:var(--green-light);border:1px solid var(--green-border)}
 .swap-summary-row img{width:44px;height:44px;border-radius:8px;object-fit:cover;flex-shrink:0;background:var(--border)}
 .swap-summary-info{flex:1;min-width:0}
@@ -1316,9 +1317,16 @@ const IC_SWAP_ARROW = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor
 function renderRRCard(rr) {
   const date = new Date(rr.created_at).toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'});
   const isTerminalNeg = rr.status==='rejected' || rr.status==='cancelled';
-  const sIdx = RR_STAGE_RANK[rr.status] ?? 0;
-  const doneLabel = rr.type==='exchange' ? 'Replacement\nSent' : 'Refund\nIssued';
-  const steps = ['Submitted','Approved','Picked\nUp','Quality\nCheck', doneLabel];
+  const isExchange = rr.type==='exchange';
+  // The reverse-leg bar only covers getting the item back from the customer
+  // and quality-checking it — an exchange's replacement is a separate
+  // shipment with its own courier lifecycle, rendered as its own bar below
+  // instead of a 5th "Replacement Sent" step here (which only ever reflected
+  // rr.status reaching 'completed', not anything about the actual shipment).
+  const rawIdx = RR_STAGE_RANK[rr.status] ?? 0;
+  const doneLabel = isExchange ? 'Quality\nCheck' : 'Refund\nIssued';
+  const steps = isExchange ? ['Submitted','Approved','Picked\nUp','Quality\nCheck'] : ['Submitted','Approved','Picked\nUp','Quality\nCheck', doneLabel];
+  const sIdx = Math.min(rawIdx, steps.length-1);
   const progressSteps = steps.map((label,i) => {
     const done = !isTerminalNeg && i < sIdx;
     const active = !isTerminalNeg && i === sIdx;
@@ -1335,8 +1343,8 @@ function renderRRCard(rr) {
     {text: 'Team reviews &amp; approves', done: sIdx >= 1},
     {text: 'Picked up from you', done: sIdx >= 2},
     {text: 'Quality check at our warehouse', done: sIdx >= 3},
-    {text: rr.type==='return' ? 'Refund / store credit issued' : 'Replacement dispatched', done: sIdx >= 4},
   ];
+  if (!isExchange) timelineItems.push({text: 'Refund / store credit issued', done: sIdx >= 4});
 
   // ── Item detail: what's being returned/exchanged, size/style swap info, photos
   const itemRows = (rr.items || []).map(it => {
@@ -1411,18 +1419,42 @@ function renderRRCard(rr) {
   const revScanLog = revAwb ? buildScanLogHtml(rr.reverse_shipment?.tracking_history||[], revLogId, {
     awb: revAwb, title: 'Pickup Shipment Updates', requestId: rr.request_id, direction: 'reverse',
   }) : '';
+  const revBlock = revAwb ? `
+    <div class="rr-track-row">🚚&nbsp;<span>Pickup AWB: ${esc(revAwb)}</span>${revTrack?`&nbsp;<a href="${revTrack}" target="_blank" rel="noopener" class="rr-track-link">Track courier →</a>`:''}</div>
+    ${revScanLog}` : '';
 
+  // Forward shipment (us → customer, exchanges only) — its own 4-step
+  // Dispatched → In Transit → Out for Delivery → Delivered bar, driven by
+  // forward_shipment.stage (classified server-side from the courier's own
+  // scan text via shipsagarStatusToStage, same vocabulary the main order
+  // stage already uses) — not by the reverse leg's status at all.
   const fwdAwb = rr.forward_shipment?.awb || '';
   const fwdTrack = rr.forward_shipment?.tracking_url || trackingUrlFromCourier(rr.forward_shipment?.courier, fwdAwb);
   const fwdLogId = `rr-scan-fwd-${rr.request_id}`;
-  const fwdScanLog = (rr.type==='exchange' && fwdAwb) ? buildScanLogHtml(rr.forward_shipment?.tracking_history||[], fwdLogId, {
+  const fwdScanLog = (isExchange && fwdAwb) ? buildScanLogHtml(rr.forward_shipment?.tracking_history||[], fwdLogId, {
     awb: fwdAwb, title: 'Replacement Shipment Updates', requestId: rr.request_id, direction: 'forward',
   }) : '';
-
-  const trackRows = [
-    revAwb ? `<div class="rr-track-row">🚚&nbsp;<span>Pickup AWB: ${esc(revAwb)}</span>${revTrack?`&nbsp;<a href="${revTrack}" target="_blank" rel="noopener" class="rr-track-link">Track courier →</a>`:''}</div>` : '',
-    (rr.type==='exchange' && fwdAwb) ? `<div class="rr-track-row">🚚&nbsp;<span>Replacement AWB: ${esc(fwdAwb)}</span>${fwdTrack?`&nbsp;<a href="${fwdTrack}" target="_blank" rel="noopener" class="rr-track-link">Track courier →</a>`:''}</div>` : '',
-  ].join('');
+  const FWD_STAGE_IDX = { pickup:0, transit:1, ofd:2, delivered:3 };
+  const fwdStageRaw = rr.forward_shipment?.stage || (fwdAwb ? 'pickup' : '');
+  const fwdIsRto = fwdStageRaw === 'rto';
+  const fwdIdx = fwdIsRto ? 1 : (FWD_STAGE_IDX[fwdStageRaw] ?? 0);
+  const fwdStepLabels = ['Dispatched','In\nTransit','Out for\nDelivery','Delivered'];
+  const fwdProgressSteps = (isExchange && fwdAwb) ? fwdStepLabels.map((label,i) => {
+    const done = i < fwdIdx || (i===fwdIdx && fwdIdx===3);
+    const active = i === fwdIdx && fwdIdx < 3;
+    const lineCls = i <= fwdIdx && i > 0 ? 'done' : '';
+    return `<div class="rr-progress-step">
+      <div class="rr-progress-line ${lineCls}"></div>
+      <div class="rr-progress-dot ${done?'done':active?'active':''}">${done?IC_CHECK_SM:''}</div>
+      <div class="rr-progress-label ${done?'done':active?'active':''}">${esc(label).replace('\n','<br>')}</div>
+    </div>`;
+  }).join('') : '';
+  const fwdBlock = (isExchange && fwdAwb) ? `
+    <div class="rr-card-label" style="margin:14px 16px 2px">Replacement Delivery</div>
+    <div class="rr-progress">${fwdProgressSteps}</div>
+    ${fwdIsRto ? `<div style="margin:0 16px 10px;padding:10px 12px;border-radius:8px;background:var(--amber-light);border:1px solid var(--amber-border);font-size:12px;color:var(--text)">⚠ This shipment is heading back to us, not to you — contact support so we can sort out a redelivery.</div>` : ''}
+    <div class="rr-track-row">🚚&nbsp;<span>Replacement AWB: ${esc(fwdAwb)}</span>${fwdTrack?`&nbsp;<a href="${fwdTrack}" target="_blank" rel="noopener" class="rr-track-link">Track courier →</a>`:''}</div>
+    ${fwdScanLog}` : '';
 
   return `<div class="rr-card">
     <div class="rr-card-head">
@@ -1452,9 +1484,8 @@ function renderRRCard(rr) {
         Once shipped, please share the tracking/AWB number with us so we can follow up.</div>
     </div></div>`;
     })()}
-    ${trackRows}
-    ${revScanLog}
-    ${fwdScanLog}
+    ${revBlock}
+    ${fwdBlock}
     ${rr.admin_note ? `<div style="padding:0 16px 14px;font-size:12px;color:var(--body);line-height:1.6;background:var(--bg);border-top:1px solid var(--border);padding-top:12px"><strong style="color:var(--text)">Note from team:</strong> ${esc(rr.admin_note)}</div>` : ''}
   </div>`;
 }
@@ -1788,20 +1819,24 @@ async function openSwapPicker(idx) {
       if (!r.ok) throw new Error(d.error);
       swapProductsCache[vendor] = d.products || [];
     }
-    renderSwapGrid(idx, swapProductsCache[vendor]);
+    renderSwapGrid(idx, swapProductsCache[vendor], vendor);
   } catch(e) {
     pickerEl.innerHTML = `<div class="variant-error">Could not load other products. ${esc(e.message)}</div>`;
   }
 }
 
-function renderSwapGrid(idx, products) {
+function renderSwapGrid(idx, products, vendor) {
   const pickerEl = document.getElementById(`swap-picker-${idx}`);
+  const collectionLink = vendor
+    ? `<a class="swap-collection-link" href="https://croscrow.com/collections/all?filter.p.vendor=${encodeURIComponent(vendor)}" target="_blank" rel="noopener">View full collection ↗</a>`
+    : '';
   if (!products.length) {
-    pickerEl.innerHTML = `<div class="variant-note">No other products available from this brand right now.</div>`;
+    pickerEl.innerHTML = `<div class="variant-note">No other products available from this brand right now.</div>${collectionLink}`;
     return;
   }
   pickerEl.innerHTML = `
     <div class="swap-back-link" onclick="closeSwapPicker(${idx})">‹ Cancel swap</div>
+    ${collectionLink}
     <div class="swap-grid">
       ${products.map(p => `
         <div class="swap-product-card" onclick="pickSwapProduct(${idx},'${p.id}')">
