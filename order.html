@@ -1737,7 +1737,15 @@ function renderRR(d) {
 
   document.getElementById('rr-existing-list').innerHTML = existing.map(r => {
     const isTerminalNeg = r.status==='rejected' || r.status==='cancelled';
-    const sIdx = RR_STAGE_RANK[r.status] ?? 0;
+    // Forward (replacement) shipment can be dispatched by the warehouse
+    // independently of — sometimes before — the reverse pickup leg closing
+    // out, since r.status only tracks the reverse leg's state machine. Once
+    // a forward AWB exists, the "Replacement Sent" step must light up on its
+    // own merit, or the stepper stays stuck even with the replacement
+    // already in transit (confirmed via order.html:5560's case).
+    const fwdAwbEarly = r.forward_shipment?.awb || '';
+    const fwdDispatched = r.type==='exchange' && !!fwdAwbEarly;
+    const sIdx = fwdDispatched ? 4 : (RR_STAGE_RANK[r.status] ?? 0);
     const doneLabel = r.type==='exchange' ? 'Replacement Sent' : 'Refund Issued';
     const steps = ['Submitted','Approved','Picked Up','Quality Check', doneLabel];
     const dots = steps.map((lbl,i) => {
