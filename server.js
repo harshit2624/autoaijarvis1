@@ -26105,6 +26105,14 @@ async function rrApplyStageLogic(rr, direction, desc, descLow, latestLoc = '', s
     }
   } else if (direction === 'forward') {
     const fwdStage = shipsagarStatusToStage(desc);
+    // Persisted so the customer track page can render a real Dispatched →
+    // In Transit → Out for Delivery → Delivered progress bar for the
+    // replacement shipment instead of just a raw scan-text dump — same
+    // ready/pickup/transit/ofd/delivered/rto vocabulary the main order
+    // stage already uses elsewhere, so the frontend needs no new mapping.
+    if (fwdStage && fwdStage !== rr.forward_shipment?.stage) {
+      await mdb.collection('return_requests').updateOne({ request_id: rr.request_id }, { $set: { 'forward_shipment.stage': fwdStage, updated_at: now } });
+    }
     // Exchange picked up by courier = dispatched
     if (fwdStage === 'pickup' && !rr.wa_notif_sent?.exchange_dispatched) {
       await sendRRWANotif(rr, 'exchange_dispatched');
@@ -31614,7 +31622,7 @@ app.put("/admin/return-requests/:id/awb", requirePermission('returns'), async (r
     // stock on courier confirmation even when it was never coming here.
     await mdb.collection('return_requests').updateOne(
       { request_id: req.params.id },
-      { $set: { [field]: { awb: awb.trim(), courier: courier || '', partner: 'manual', created_by: 'admin', destination, created_at: new Date().toISOString() }, updated_at: new Date().toISOString() } }
+      { $set: { [field]: { awb: awb.trim(), courier: courier || '', partner: 'manual', created_by: 'admin', destination, created_at: new Date().toISOString(), ...(direction === 'forward' ? { stage: 'pickup' } : {}) }, updated_at: new Date().toISOString() } }
     );
     // Push to ShipSagar for tracking + send customer email
     const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { _id: 0 } });
@@ -33952,7 +33960,7 @@ app.post("/admin/return-requests/:id/create-shipment", requirePermission('return
     const field = direction === 'reverse' ? 'reverse_shipment' : 'forward_shipment';
     await mdb.collection('return_requests').updateOne(
       { request_id: req.params.id },
-      { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'admin', destination, created_at: new Date().toISOString() }, updated_at: new Date().toISOString() }, $unset: { [draftField]: '' } }
+      { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'admin', destination, created_at: new Date().toISOString(), ...(direction === 'forward' ? { stage: 'pickup' } : {}) }, updated_at: new Date().toISOString() }, $unset: { [draftField]: '' } }
     );
     // ShipSagar stays the PRIMARY/active tracker here too — ShipMozo's own
     // tracking is just logged alongside it in parallel (see
@@ -33991,7 +33999,7 @@ app.put("/vendor/return-requests/:id/awb", vendorAuth, async (req, res) => {
   const field = direction === 'reverse' ? 'reverse_shipment' : 'forward_shipment';
   await mdb.collection('return_requests').updateOne(
     { request_id: req.params.id },
-    { $set: { [field]: { awb: awb.trim(), courier: courier||'', partner: 'manual', created_by: 'vendor', created_at: new Date().toISOString() }, updated_at: new Date().toISOString() } }
+    { $set: { [field]: { awb: awb.trim(), courier: courier||'', partner: 'manual', created_by: 'vendor', created_at: new Date().toISOString(), ...(direction === 'forward' ? { stage: 'pickup' } : {}) }, updated_at: new Date().toISOString() } }
   );
   // Register with ShipSagar for tracking — the admin version of this same
   // endpoint (/admin/return-requests/:id/awb) already does this; this one
@@ -34108,7 +34116,7 @@ app.post("/vendor/return-requests/:id/create-shipment", vendorAuth, async (req, 
     const field = direction === 'reverse' ? 'reverse_shipment' : 'forward_shipment';
     await mdb.collection('return_requests').updateOne(
       { request_id: req.params.id },
-      { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'vendor', created_at: new Date().toISOString() }, updated_at: new Date().toISOString() }, $unset: { [draftField]: '' } }
+      { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'vendor', created_at: new Date().toISOString(), ...(direction === 'forward' ? { stage: 'pickup' } : {}) }, updated_at: new Date().toISOString() }, $unset: { [draftField]: '' } }
     );
     // ShipSagar stays the PRIMARY/active tracker here too — ShipMozo's own
     // tracking is just logged alongside it in parallel (see

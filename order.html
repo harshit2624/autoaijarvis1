@@ -1737,45 +1737,64 @@ function renderRR(d) {
 
   document.getElementById('rr-existing-list').innerHTML = existing.map(r => {
     const isTerminalNeg = r.status==='rejected' || r.status==='cancelled';
-    // Forward (replacement) shipment can be dispatched by the warehouse
-    // independently of — sometimes before — the reverse pickup leg closing
-    // out, since r.status only tracks the reverse leg's state machine. Once
-    // a forward AWB exists, the "Replacement Sent" step must light up on its
-    // own merit, or the stepper stays stuck even with the replacement
-    // already in transit (confirmed via order.html:5560's case).
-    const fwdAwbEarly = r.forward_shipment?.awb || '';
-    const fwdDispatched = r.type==='exchange' && !!fwdAwbEarly;
-    const sIdx = fwdDispatched ? 4 : (RR_STAGE_RANK[r.status] ?? 0);
-    const doneLabel = r.type==='exchange' ? 'Replacement Sent' : 'Refund Issued';
-    const steps = ['Submitted','Approved','Picked Up','Quality Check', doneLabel];
+    // The reverse-leg bar only ever covers getting the item back from the
+    // customer and quality-checking it — it stops there now. What happens
+    // to the replacement afterwards (an exchange's forward shipment) is a
+    // separate shipment with its own courier lifecycle, rendered as its own
+    // bar below instead of being folded in as a 5th step here (previously
+    // "Replacement Sent", which only ever reflected r.status reaching
+    // 'completed' — meaningless once the forward leg got its own tracking).
+    const isExchange = r.type==='exchange';
+    const doneLabel = isExchange ? 'Quality Check' : 'Refund Issued';
+    const steps = isExchange ? ['Submitted','Approved','Picked Up','Quality Check'] : ['Submitted','Approved','Picked Up','Quality Check', doneLabel];
+    const rawIdx = RR_STAGE_RANK[r.status] ?? 0;
+    const sIdx = Math.min(rawIdx, steps.length-1);
     const dots = steps.map((lbl,i) => {
       const active = isTerminalNeg ? i===0 : i<=sIdx;
-      const cls = active ? (i===sIdx&&sIdx<4?'rr-dot-active':'rr-dot-done') : 'rr-dot-pending';
+      const cls = active ? (i===sIdx&&sIdx<steps.length-1?'rr-dot-active':'rr-dot-done') : 'rr-dot-pending';
       return `<div class="rr-step-wrap"><div class="rr-dot ${cls}"></div><div class="rr-step-lbl">${lbl}</div></div>`;
     }).join('<div class="rr-step-line"></div>');
 
     const date = new Date(r.created_at).toLocaleDateString('en-IN',{day:'numeric',month:'short'});
 
-    // Reverse shipment (customer → us) — always relevant once dispatched.
+    // Reverse shipment (customer → us) — AWB + track link, then its own scan log.
     const revAwb = r.reverse_shipment?.awb || '';
     const revTrack = r.reverse_shipment?.tracking_url || trackingUrlFromCourier(r.reverse_shipment?.courier, revAwb);
     const revLogId = `rr-scan-rev-${r.request_id}`;
     const revScanLog = revAwb ? buildScanLogHtml(r.reverse_shipment?.tracking_history||[], null, revLogId, {
       awb: revAwb, title: 'Pickup Shipment Updates', rrRefresh: { requestId: r.request_id, direction: 'reverse' },
     }) : '';
+    const revBlock = revAwb ? `
+      <div class="rr-track-row">${IC.truck}&nbsp;<span>Pickup AWB: ${revAwb}</span>${revTrack?`&nbsp;<a href="${revTrack}" target="_blank" class="rr-track-link">Track courier →</a>`:''}</div>
+      ${revScanLog}` : '';
 
-    // Forward shipment (us → customer) — only relevant for exchanges once dispatched.
+    // Forward shipment (us → customer, exchanges only) — its own 4-step
+    // Dispatched → In Transit → Out for Delivery → Delivered bar, driven by
+    // forward_shipment.stage (classified server-side from the courier's own
+    // scan text via shipsagarStatusToStage — same vocabulary the main order
+    // stage already uses), not by the reverse leg's status at all.
     const fwdAwb = r.forward_shipment?.awb || '';
     const fwdTrack = r.forward_shipment?.tracking_url || trackingUrlFromCourier(r.forward_shipment?.courier, fwdAwb);
     const fwdLogId = `rr-scan-fwd-${r.request_id}`;
-    const fwdScanLog = (r.type==='exchange' && fwdAwb) ? buildScanLogHtml(r.forward_shipment?.tracking_history||[], null, fwdLogId, {
+    const fwdScanLog = (isExchange && fwdAwb) ? buildScanLogHtml(r.forward_shipment?.tracking_history||[], null, fwdLogId, {
       awb: fwdAwb, title: 'Replacement Shipment Updates', rrRefresh: { requestId: r.request_id, direction: 'forward' },
     }) : '';
-
-    const trackRows = [
-      revAwb ? `<div class="rr-track-row">${IC.truck}&nbsp;<span>Pickup AWB: ${revAwb}</span>${revTrack?`&nbsp;<a href="${revTrack}" target="_blank" class="rr-track-link">Track courier →</a>`:''}</div>` : '',
-      (r.type==='exchange' && fwdAwb) ? `<div class="rr-track-row">${IC.truck}&nbsp;<span>Replacement AWB: ${fwdAwb}</span>${fwdTrack?`&nbsp;<a href="${fwdTrack}" target="_blank" class="rr-track-link">Track courier →</a>`:''}</div>` : '',
-    ].join('');
+    const FWD_STAGE_IDX = { pickup:0, transit:1, ofd:2, delivered:3 };
+    const fwdStageRaw = r.forward_shipment?.stage || (fwdAwb ? 'pickup' : '');
+    const fwdIsRto = fwdStageRaw === 'rto';
+    const fwdIdx = fwdIsRto ? 1 : (FWD_STAGE_IDX[fwdStageRaw] ?? 0);
+    const fwdSteps = ['Dispatched','In Transit','Out for Delivery','Delivered'];
+    const fwdDots = (isExchange && fwdAwb) ? fwdSteps.map((lbl,i) => {
+      const active = i<=fwdIdx;
+      const cls = active ? (i===fwdIdx&&fwdIdx<3?'rr-dot-active':'rr-dot-done') : 'rr-dot-pending';
+      return `<div class="rr-step-wrap"><div class="rr-dot ${cls}"></div><div class="rr-step-lbl">${lbl}</div></div>`;
+    }).join('<div class="rr-step-line"></div>') : '';
+    const fwdBlock = (isExchange && fwdAwb) ? `
+      <div class="scan-log-title" style="display:block;margin:14px 0 8px">Replacement Delivery</div>
+      <div class="rr-prog-row">${fwdDots}</div>
+      ${fwdIsRto ? `<div class="rr-notice-box">⚠ This shipment is heading back to us, not to you — contact support so we can sort out a redelivery.</div>` : ''}
+      <div class="rr-track-row">${IC.truck}&nbsp;<span>Replacement AWB: ${fwdAwb}</span>${fwdTrack?`&nbsp;<a href="${fwdTrack}" target="_blank" class="rr-track-link">Track courier →</a>`:''}</div>
+      ${fwdScanLog}` : '';
 
     // Courier couldn't be arranged — the customer was asked to self-ship,
     // via the courier-unserviceable notice admin/vendor sent. Shown as a
@@ -1806,10 +1825,9 @@ function renderRR(d) {
         </div>
       </div>
       <div class="rr-prog-row">${dots}</div>
-      ${trackRows}
       ${courierNotice}
-      ${revScanLog}
-      ${fwdScanLog}
+      ${revBlock}
+      ${fwdBlock}
     </div>`;
   }).join('');
 }
