@@ -1327,9 +1327,14 @@ function renderRRCard(rr) {
   const doneLabel = isExchange ? 'Quality\nCheck' : 'Refund\nIssued';
   const steps = isExchange ? ['Submitted','Approved','Picked\nUp','Quality\nCheck'] : ['Submitted','Approved','Picked\nUp','Quality\nCheck', doneLabel];
   const sIdx = Math.min(rawIdx, steps.length-1);
+  const isLastStep = sIdx === steps.length-1;
   const progressSteps = steps.map((label,i) => {
-    const done = !isTerminalNeg && i < sIdx;
-    const active = !isTerminalNeg && i === sIdx;
+    // Reaching the terminal step (sIdx at the last index) is a finished
+    // state, not "in progress" — show the done checkmark, not the blue
+    // active dot, or an exchange that's cleared Quality Check (now the
+    // last reverse-leg step) looked permanently stuck mid-flight.
+    const done = !isTerminalNeg && (i < sIdx || (i===sIdx && isLastStep));
+    const active = !isTerminalNeg && i === sIdx && !isLastStep;
     const lineCls = !isTerminalNeg && i <= sIdx && i > 0 ? 'done' : '';
     return `<div class="rr-progress-step">
       <div class="rr-progress-line ${lineCls}"></div>
