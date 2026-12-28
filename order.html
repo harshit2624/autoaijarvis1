@@ -1727,7 +1727,11 @@ function renderTrack(d) {
 // Maps the backend's granular RR_STATUS_ORDER onto the same 5-stage naming
 // already used in the WA templates (REQ APR PCK QC DONE), so the track page
 // stepper matches what the customer was messaged.
-const RR_STAGE_RANK = { pending:0, approved:1, pickup_scheduled:2, pickup:2, picked_up:2, in_transit:2, received:3, received_at_warehouse:3, completed:4 };
+// 'received' (courier scan says physically arrived — automatic) and
+// 'received_at_warehouse' (explicit quality-check approval — admin/vendor
+// action) are genuinely different ranks — see returns.html for the full
+// reasoning, this mirrors it so both pages agree.
+const RR_STAGE_RANK = { pending:0, approved:1, pickup_scheduled:2, pickup:2, picked_up:2, in_transit:2, received:3, received_at_warehouse:4, completed:5 };
 
 function renderRR(d) {
   const existing = d.return_requests||[];
@@ -1746,7 +1750,7 @@ function renderRR(d) {
     // 'completed' — meaningless once the forward leg got its own tracking).
     const isExchange = r.type==='exchange';
     const doneLabel = isExchange ? 'Quality Check' : 'Refund Issued';
-    const steps = isExchange ? ['Submitted','Approved','Picked Up','Quality Check'] : ['Submitted','Approved','Picked Up','Quality Check', doneLabel];
+    const steps = isExchange ? ['Submitted','Approved','Picked Up','Received','Quality Check'] : ['Submitted','Approved','Picked Up','Received','Quality Check', doneLabel];
     const rawIdx = RR_STAGE_RANK[r.status] ?? 0;
     const sIdx = Math.min(rawIdx, steps.length-1);
     const dots = steps.map((lbl,i) => {

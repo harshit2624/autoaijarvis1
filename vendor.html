@@ -5057,6 +5057,20 @@
       setSaving(false);
     };
 
+    // Purely informational, not a gate — lets the customer's progress bar
+    // show Quality Check done and sends the quality-check WhatsApp message,
+    // without requiring this before any other action (same as admin's).
+    const markQcApproved = async (id) => {
+      setSaving(true); setMsg(null);
+      try {
+        const r = await fetch(`${API}/vendor/return-requests/${id}`,{method:'PUT',headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},body:JSON.stringify({status:'received_at_warehouse'})});
+        if (!r.ok) throw new Error('Save failed');
+        setMsg({type:'success', text:'Quality check marked approved — customer notified.'});
+        load();
+      } catch(e) { setMsg({type:'error', text:e.message}); }
+      setSaving(false);
+    };
+
     const TYPE_COLOR = { return:'var(--blue)', exchange:'var(--green)' };
     const STATUS_COLOR = { pending:'#f59e0b', approved:'#22c55e', pickup_scheduled:'#eab308', pickup:'#eab308', picked_up:'#3b82f6', in_transit:'#6366f1', received:'#06b6d4', received_at_warehouse:'#06b6d4', completed:'#10b981', rejected:'#ef4444', cancelled:'#6b7280' };
     const pillStyle = c => ({ borderColor:c, color:c, background:`color-mix(in srgb, ${c} 14%, transparent)` });
@@ -5350,6 +5364,14 @@
                           🏬 Mark Received at My Warehouse
                         </button>
                       )}
+                    </div>
+                  )}
+
+                  {!['completed','rejected','cancelled','received','received_at_warehouse'].includes(rq.status) && (
+                    <div style={{marginBottom:20}}>
+                      <button className="btn btn-ghost btn-sm" style={{borderColor:'var(--teal)',color:'var(--teal)',fontWeight:700}} onClick={()=>markQcApproved(rq.request_id)} disabled={saving} title="Marks quality check as approved — updates the customer's progress bar and sends the quality-check WhatsApp message.">
+                        🔎 Mark Quality Check Approved
+                      </button>
                     </div>
                   )}
 

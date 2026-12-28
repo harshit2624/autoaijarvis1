@@ -34210,6 +34210,14 @@ app.put("/vendor/return-requests/:id", vendorAuth, async (req, res) => {
         sendRRWANotif(updated, 'approved').catch(() => {});
       }
     }
+    // Same quality-check notification the admin-side PUT already sends —
+    // this endpoint never had it, so a vendor marking QC approved updated
+    // the status but the customer never actually heard about it.
+    if (statusOk && (status === 'received' || status === 'received_at_warehouse')) {
+      await rrPushHistory(req.params.id, { status, note: 'Vendor marked quality check approved', source: 'vendor' });
+      const updated = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { _id: 0 } });
+      if (updated) sendRRWANotif(updated, 'received_at_warehouse').catch(() => {});
+    }
     res.json({ success: true, statusApplied: !!statusOk });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

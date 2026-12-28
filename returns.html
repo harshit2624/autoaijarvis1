@@ -1191,7 +1191,13 @@ function renderPortal(d) {
 
 // Same rank mapping as the order track page — keeps the two pages' steppers
 // consistent with each other and with what the WA templates already say.
-const RR_STAGE_RANK = { pending:0, approved:1, pickup_scheduled:2, pickup:2, picked_up:2, in_transit:2, received:3, received_at_warehouse:3, completed:4 };
+// 'received' (courier scan says physically arrived — automatic) and
+// 'received_at_warehouse' (explicit quality-check approval — admin/vendor
+// action) are genuinely different ranks: a package can sit "received" for
+// days before anyone actually checks it, and collapsing them into one dot
+// made the progress bar claim Quality Check was done the instant a courier
+// scan came in, with no real QC ever having happened.
+const RR_STAGE_RANK = { pending:0, approved:1, pickup_scheduled:2, pickup:2, picked_up:2, in_transit:2, received:3, received_at_warehouse:4, completed:5 };
 
 // ── Real courier scan log (ported from order.html) ──────────────────────
 // Builds a public courier tracking URL from courier name + AWB when no
@@ -1325,7 +1331,7 @@ function renderRRCard(rr) {
   // rr.status reaching 'completed', not anything about the actual shipment).
   const rawIdx = RR_STAGE_RANK[rr.status] ?? 0;
   const doneLabel = isExchange ? 'Quality\nCheck' : 'Refund\nIssued';
-  const steps = isExchange ? ['Submitted','Approved','Picked\nUp','Quality\nCheck'] : ['Submitted','Approved','Picked\nUp','Quality\nCheck', doneLabel];
+  const steps = isExchange ? ['Submitted','Approved','Picked\nUp','Received','Quality\nCheck'] : ['Submitted','Approved','Picked\nUp','Received','Quality\nCheck', doneLabel];
   const sIdx = Math.min(rawIdx, steps.length-1);
   const isLastStep = sIdx === steps.length-1;
   const progressSteps = steps.map((label,i) => {
@@ -1347,9 +1353,10 @@ function renderRRCard(rr) {
     {text:'Request submitted', done: true},
     {text: 'Team reviews &amp; approves', done: sIdx >= 1},
     {text: 'Picked up from you', done: sIdx >= 2},
-    {text: 'Quality check at our warehouse', done: sIdx >= 3},
+    {text: 'Received at our warehouse', done: sIdx >= 3},
+    {text: 'Quality check approved', done: sIdx >= 4},
   ];
-  if (!isExchange) timelineItems.push({text: 'Refund / store credit issued', done: sIdx >= 4});
+  if (!isExchange) timelineItems.push({text: 'Refund / store credit issued', done: sIdx >= 5});
 
   // ── Item detail: what's being returned/exchanged, size/style swap info, photos
   const itemRows = (rr.items || []).map(it => {
