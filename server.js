@@ -25594,6 +25594,24 @@ async function rrAdvanceStatus(rr, newStatus, note, source = 'auto') {
   return true;
 }
 
+// Booking the replacement shipment implies the reverse item already passed
+// QC — but only if the reverse leg has genuinely reached "received" (courier
+// scan confirmed arrival, or admin/vendor manually marked it) first. If the
+// reverse pickup hasn't even been submitted yet, or the item hasn't arrived
+// back with us, dispatching a replacement doesn't mean QC happened — it
+// usually means the vendor is shipping the replacement ahead of the return
+// (common when stock is tight), so this must never force-advance in that
+// case. Called right after a forward shipment is created, from every one of
+// its creation paths (admin/vendor × booked or manually-entered AWB).
+async function maybeAutoQcOnForwardDispatch(rr) {
+  if (rrStatusRank(rr.status) < rrStatusRank('received')) return;
+  const advanced = await rrAdvanceStatus(rr, 'received_at_warehouse', 'Auto-approved: replacement shipment dispatched while reverse leg already received', 'auto');
+  if (advanced) {
+    const updated = await mdb.collection('return_requests').findOne({ request_id: rr.request_id }, { projection: { _id: 0 } });
+    if (updated) sendRRWANotif(updated, 'quality_check_approved').catch(() => {});
+  }
+}
+
 // ── WA notifications for return/exchange process ─────────────────────────
 // event: request_received | pickup_scheduled | picked_up | received_at_warehouse
 //        refund_initiated | exchange_dispatched | rejected | pickup_overdue_48h
@@ -31665,6 +31683,7 @@ app.put("/admin/return-requests/:id/awb", requirePermission('returns'), async (r
       if (direction === 'forward') {
         sendRRWANotif(rr, 'exchange_dispatched', { awb: awb.trim(), courier: courier || '' }).catch(() => {});
         await rrPushHistory(rr.request_id, { event: 'forward_awb_set', note: `AWB ${awb.trim()} (${courier || 'manual'}) assigned for exchange dispatch`, source: 'admin' });
+        maybeAutoQcOnForwardDispatch(rr).catch(() => {});
       }
     }
     res.json({ ok: true, pushed: pushResult.ok, pushError: pushResult.reason });
@@ -33993,6 +34012,7 @@ app.post("/admin/return-requests/:id/create-shipment", requirePermission('return
     if (direction === 'forward') {
       sendRRWANotif(rr, 'exchange_dispatched', { awb: result.awb, courier: result.courier }).catch(() => {});
       await rrPushHistory(rr.request_id, { event: 'forward_shipment_created', note: `Shipment booked via ${partner} — AWB ${result.awb}`, source: 'admin' });
+      maybeAutoQcOnForwardDispatch(rr).catch(() => {});
     }
     res.json({ success: true, awb: result.awb, courier: result.courier });
   } catch (err) {
@@ -34035,6 +34055,7 @@ app.put("/vendor/return-requests/:id/awb", vendorAuth, async (req, res) => {
   } else {
     sendRRWANotif(rr, 'exchange_dispatched', { awb: awb.trim(), courier: courier || '' }).catch(() => {});
     await rrPushHistory(rr.request_id, { event: 'forward_awb_set', note: `AWB ${awb.trim()} (${courier || 'manual'}) assigned by vendor`, source: 'vendor' });
+    maybeAutoQcOnForwardDispatch(rr).catch(() => {});
   }
   res.json({ success: true });
 });
@@ -34148,6 +34169,7 @@ app.post("/vendor/return-requests/:id/create-shipment", vendorAuth, async (req, 
     } else {
       sendRRWANotif(rr, 'exchange_dispatched', { awb: result.awb, courier: result.courier }).catch(() => {});
       await rrPushHistory(rr.request_id, { event: 'forward_shipment_created', note: `Shipment booked via ${partner} by vendor — AWB ${result.awb}`, source: 'vendor' });
+      maybeAutoQcOnForwardDispatch(rr).catch(() => {});
     }
     res.json({ success: true, awb: result.awb, courier: result.courier });
   } catch (err) {
