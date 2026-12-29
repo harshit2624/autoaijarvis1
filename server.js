@@ -25835,7 +25835,7 @@ async function sendRRWANotif(rr, event, extra = {}) {
 }
 
 // ── WA ping to vendor for return/exchange events ─────────────────────────
-async function sendRRVendorWANotif(rr, event) {
+async function sendRRVendorWANotif(rr, event, extra = {}) {
   if (!mdb) return;
   if (rr.shopify_order_id && await isHiddenFromVendor(rr.shopify_order_id, rr.vendor_name)) return;
   const vp = await mdb.collection('vendor_profiles').findOne({ vendor_name: rr.vendor_name }, { projection: { phone: 1 } }).catch(() => null);
@@ -25846,6 +25846,7 @@ async function sendRRVendorWANotif(rr, event) {
   const orderName = rr.order_name || rr.shopify_order_id || '';
   const customerName = rr.customer_name || 'the customer';
   const itemNames = (rr.items || []).map(i => i.title || i.product_title || 'item').join(', ') || 'the item';
+  const reasonText = rr.reason || rr.admin_note || 'Not specified';
   const trackUrl = rr.request_id ? `${SERVER_URL}/vendor/return-requests` : '';
 
   let msg = '';
@@ -25866,6 +25867,18 @@ async function sendRRVendorWANotif(rr, event) {
     msg = `📥 *Return Item Delivered Back to You — ${orderName}*\n\nHi ${rr.vendor_name},\n\nThe returned item has been delivered back to you by the courier.\n\n🛍️ Item: ${itemNames}\n👤 Customer: ${customerName}\n🆔 Request: ${rr.request_id}\n\nPlease verify its condition. Once confirmed, CROSCROW will process the customer's refund / store credit.${trackUrl ? `\n\n🔗 ${trackUrl}` : ''}\n\n_CROSCROW Operations Team_`;
     // No dedicated Meta template yet for this event — falls through to the
     // Baileys-socket fallback below like any other un-cloud-templated notif.
+  } else if (event === 'pickup_generated') {
+    // Admin (not the vendor) just booked the reverse-pickup AWB on the
+    // vendor's behalf — the vendor otherwise never learns a courier is
+    // coming until it shows up unannounced at their door.
+    msg = `📦 *Pickup Scheduled — ${orderName}*\n\nHi ${rr.vendor_name},\n\nA courier pickup has been booked for this *${typeLabel.toLowerCase()} request*.\n\n🛍️ Item: ${itemNames}\n📝 Reason: ${reasonText}\n🆔 Request: ${rr.request_id}\n🚚 AWB: ${extra.awb || ''} (${extra.courier || 'Courier'})\n\nPlease keep the item ready for the courier.${trackUrl ? `\n\n🔗 ${trackUrl}` : ''}\n\n_CROSCROW Operations Team_`;
+    cloudResult = await sendWACloudTemplate({ phone10: rawPhone, templateName: WA_TPL.VENDOR_RR_PICKUP_GENERATED, bodyParams: [orderName, itemNames, reasonText, extra.awb || '', extra.courier || 'Courier'] });
+  } else if (event === 'replacement_generated') {
+    // Admin just booked the forward/replacement dispatch AWB on the
+    // vendor's behalf — vendor needs to pack and hand over the NEW item,
+    // not the returned one, so this is worded distinctly from pickup_generated.
+    msg = `🔁 *Replacement Booked — Will Be Picked Up Soon — ${orderName}*\n\nHi ${rr.vendor_name},\n\nA courier pickup has been booked to collect the replacement item from you for this *exchange*.\n\n🛍️ New item to send: ${itemNames}\n📝 Reason for exchange: ${reasonText}\n🆔 Request: ${rr.request_id}\n🚚 AWB: ${extra.awb || ''} (${extra.courier || 'Courier'})\n\nPlease pack it and keep it ready — the courier will collect it soon.${trackUrl ? `\n\n🔗 ${trackUrl}` : ''}\n\n_CROSCROW Operations Team_`;
+    cloudResult = await sendWACloudTemplate({ phone10: rawPhone, templateName: WA_TPL.VENDOR_RR_REPLACEMENT_GENERATED, bodyParams: [orderName, itemNames, reasonText, extra.awb || '', extra.courier || 'Courier'] });
   }
 
   if (!msg) return;
@@ -31773,10 +31786,12 @@ app.put("/admin/return-requests/:id/awb", requirePermission('returns'), async (r
       sendRRShipmentEmail(rr, direction, awb.trim(), courier || '');
       if (direction === 'reverse') {
         sendRRWANotif(rr, 'pickup_scheduled', { awb: awb.trim(), courier: courier || '' }).catch(() => {});
+        sendRRVendorWANotif(rr, 'pickup_generated', { awb: awb.trim(), courier: courier || '' }).catch(() => {});
         await rrAdvanceStatus(rr, 'pickup_scheduled', `AWB ${awb.trim()} (${courier || 'manual'}) assigned for reverse pickup`, 'admin');
       }
       if (direction === 'forward') {
         sendRRWANotif(rr, 'exchange_dispatched', { awb: awb.trim(), courier: courier || '' }).catch(() => {});
+        sendRRVendorWANotif(rr, 'replacement_generated', { awb: awb.trim(), courier: courier || '' }).catch(() => {});
         await rrPushHistory(rr.request_id, { event: 'forward_awb_set', note: `AWB ${awb.trim()} (${courier || 'manual'}) assigned for exchange dispatch`, source: 'admin' });
         maybeAutoQcOnForwardDispatch(rr).catch(() => {});
       }
@@ -34102,10 +34117,12 @@ app.post("/admin/return-requests/:id/create-shipment", requirePermission('return
     sendRRShipmentEmail(rr, direction, result.awb, result.courier);
     if (direction === 'reverse') {
       sendRRWANotif(rr, 'pickup_scheduled', { awb: result.awb, courier: result.courier }).catch(() => {});
+      sendRRVendorWANotif(rr, 'pickup_generated', { awb: result.awb, courier: result.courier }).catch(() => {});
       await rrAdvanceStatus(rr, 'pickup_scheduled', `Shipment booked via ${partner} — AWB ${result.awb}`, 'admin');
     }
     if (direction === 'forward') {
       sendRRWANotif(rr, 'exchange_dispatched', { awb: result.awb, courier: result.courier }).catch(() => {});
+      sendRRVendorWANotif(rr, 'replacement_generated', { awb: result.awb, courier: result.courier }).catch(() => {});
       await rrPushHistory(rr.request_id, { event: 'forward_shipment_created', note: `Shipment booked via ${partner} — AWB ${result.awb}`, source: 'admin' });
       maybeAutoQcOnForwardDispatch(rr).catch(() => {});
     }
@@ -39356,6 +39373,14 @@ const WA_TPL = {
   VENDOR_RR_APPROVED: 'vendor_rr_approved',
   VENDOR_RR_PICKUP_OVERDUE: 'vendor_rr_pickup_overdue',
   VENDOR_RR_PROCEED_FORWARD: 'vendor_rr_proceed_forward',
+  // NOT YET submitted to Meta — awaiting free-form WA preview + admin
+  // go-ahead (same gate every template here goes through). Fired when
+  // admin (not the vendor themselves) books the AWB on the vendor's
+  // behalf — reverse pickup or forward/replacement dispatch — so the
+  // vendor actually learns a courier is coming, instead of finding out
+  // only from the courier showing up unannounced.
+  VENDOR_RR_PICKUP_GENERATED: 'vendor_rr_pickup_generated_v1',
+  VENDOR_RR_REPLACEMENT_GENERATED: 'vendor_rr_replacement_generated_v1',
   VENDOR_DELIVERY_ATTEMPT_FAILED: 'vendor_delivery_attempt_failed',
   VENDOR_STUCK_ORDER_NUDGE: 'vendor_stuck_order_nudge',
   VENDOR_DISPATCH_WARNING: 'vendor_dispatch_warning',
