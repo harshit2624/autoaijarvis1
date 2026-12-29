@@ -9557,8 +9557,9 @@
     const RR_PILLS = [
       { key:'all',              label:'All',               icon:'📋', pred: () => true },
       { key:'pending',          label:'New',                icon:'🆕', pred: rq => rq.status==='pending' },
-      { key:'return_pending',   label:'Return Pending',     icon:'↩',  pred: rq => rq.type==='return'   && NEEDS_SCHEDULING_STATUSES.includes(rq.status) },
-      { key:'exchange_pending', label:'Exchange Pending',   icon:'⇄',  pred: rq => rq.type==='exchange' && NEEDS_SCHEDULING_STATUSES.includes(rq.status) },
+      { key:'return_pending',   label:'Return Pending',     icon:'↩',  pred: rq => rq.type==='return'   && NEEDS_SCHEDULING_STATUSES.includes(rq.status) && !rq.courier_unserviceable },
+      { key:'exchange_pending', label:'Exchange Pending',   icon:'⇄',  pred: rq => rq.type==='exchange' && NEEDS_SCHEDULING_STATUSES.includes(rq.status) && !rq.courier_unserviceable },
+      { key:'self_ship',        label:'Self-Ship',          icon:'📪', pred: rq => !!rq.courier_unserviceable && !['completed','rejected','cancelled'].includes(rq.status) },
       { key:'awaiting_pickup',  label:'Awaiting Pickup',    icon:'⏳', pred: rq => AWAITING_PICKUP_STATUSES.includes(rq.status) },
       { key:'ship_pending',     label:'Ship Replacement',   icon:'🔁', pred: rq => rq.type==='exchange' && !rq.forward_shipment && (rq.received_at_cc||rq.received_at_vendor||rq.reverse_delivered_at) && !['completed','rejected','cancelled'].includes(rq.status) },
       { key:'in_progress',      label:'In Progress',        icon:'🚚', pred: rq => MOVING_STATUSES.includes(rq.status) },
