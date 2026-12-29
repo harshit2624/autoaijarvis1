@@ -4143,6 +4143,15 @@
               {savingManual?'Saving…':'Save AWB'}
             </button>
           </div>
+          {/* Live preview before saving — same trackingUrlFromCourier() the
+              saved-shipment "Track →" buttons use. Doesn't lock either
+              field: still free to clear/retype courier or AWB. */}
+          {manualCourier && manualAwb.trim() && (() => {
+            const previewUrl = trackingUrlFromCourier(manualCourier, manualAwb.trim());
+            return previewUrl
+              ? <a href={previewUrl} target="_blank" rel="noreferrer" style={{display:'inline-block',marginTop:8,fontSize:10,color:'var(--indigo)',fontWeight:600,textDecoration:'none'}}>🔗 Preview tracking link →</a>
+              : <div style={{marginTop:8,fontSize:10,color:'var(--text-muted)'}}>No tracking URL pattern known for "{manualCourier}" yet — AWB will still save fine.</div>;
+          })()}
         </div>
 
         {partners.length === 0 ? (
