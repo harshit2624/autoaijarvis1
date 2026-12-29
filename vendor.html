@@ -1031,7 +1031,7 @@
     return <span className={`badge b-${s}`}><span className="bdot"/>{SLABEL[s]||status.toUpperCase()}</span>;
   }
 
-  const STAGE_COLOR = { new:'#6366f1', confirmed:'#10b981', partial:'#f59e0b', ready:'#06b6d4', pickup:'#8b5cf6', transit:'#3b82f6', ofd:'#f97316', delivered:'#10b981', rto:'#ef4444', hold:'#a855f7', cancelled:'#6b7280' };
+  const STAGE_COLOR = { new:'#6366f1', confirmed:'#10b981', partial:'#f59e0b', ready:'#06b6d4', pickup:'#8b5cf6', transit:'#3b82f6', ofd:'#f97316', delivered:'#10b981', rto:'#ef4444', hold:'#a855f7', cancelled:'#6b7280', stuck:'#dc2626' };
 
   function SuperHoldBadge() {
     return (
@@ -1291,6 +1291,7 @@
       { code:'duplicate', label:'Duplicate order' },
       { code:'pricing_error', label:'Pricing / listing error' },
       { code:'high_risk', label:'High-risk / suspected fraud' },
+      { code:'shipment_stuck', label:'Shipment stuck in transit / lost' },
       { code:'other', label:'Other' },
     ];
     const submitCancelRequest = async () => {
@@ -1308,6 +1309,25 @@
         setShowCancelReq(false); setCancelReason(''); setCancelRemark('');
       } catch(e) { setMsg({type:'error', text:e.message}); }
       setSubmittingCancelReq(false);
+    };
+
+    const [showStuckMoving, setShowStuckMoving] = useState(false);
+    const [stuckMovingRemark, setStuckMovingRemark] = useState('');
+    const [submittingStuckMoving, setSubmittingStuckMoving] = useState(false);
+    const reportStuckMoving = async () => {
+      setSubmittingStuckMoving(true);
+      try {
+        const r = await fetch(`${API}/vendor/orders/${order.shopifyId}/stuck-update`, {
+          method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
+          body: JSON.stringify({ remark: stuckMovingRemark.trim() }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        setMsg({type:'success', text:"Reported — admin notified, moved back to In Transit."});
+        setShowStuckMoving(false); setStuckMovingRemark('');
+        onUpdated && onUpdated();
+      } catch(e) { setMsg({type:'error', text:e.message}); }
+      setSubmittingStuckMoving(false);
     };
 
     const loadNotes = () => {
@@ -1997,6 +2017,42 @@
               <div className="alert alert-success" style={{margin:0}}>✓ This order has been fully fulfilled.</div>
             )}
 
+            {/* ── Stuck Shipment section — shown only while our tracking has
+                 frozen this order's AWB at stage 'stuck' (ShipSagar's feed
+                 gone quiet). Lets the vendor push back with ground truth:
+                 either it's genuinely still moving (non-destructive nudge,
+                 cron resumes watching it) or it's actually lost/cancelled
+                 (routed through the existing admin-reviewed cancellation
+                 flow, pre-selected to the matching reason). ── */}
+            {order.stage === 'stuck' && (
+              <div style={{marginTop:22,background:'#1a0f0f',border:'1px solid #dc262666',borderRadius:8,padding:14}}>
+                <div style={{fontSize:12,fontWeight:700,color:'#dc2626',marginBottom:6}}>🚨 Shipment flagged Stuck</div>
+                <div style={{fontSize:11.5,color:'var(--text-muted)',marginBottom:12}}>Our tracking hasn't seen an update from the courier in a while. If you know what's actually going on, tell us — don't just wait it out.</div>
+                <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom: (showStuckMoving) ? 12 : 0}}>
+                  <button className="btn btn-sm" style={{background:'#10b981',color:'#000',border:'none',fontWeight:700}}
+                    onClick={()=>{ setShowStuckMoving(v=>!v); setShowCancelReq(false); setCancelReason('shipment_stuck'); }}>
+                    {showStuckMoving ? '✕ Cancel' : '✅ It\'s Actually Moving'}
+                  </button>
+                  <button className="btn btn-sm" style={{background:'transparent',color:'#ef4444',border:'1px solid #ef4444',fontWeight:700}}
+                    onClick={()=>{ if(!showCancelReq) setCancelReason('shipment_stuck'); setShowCancelReq(v=>!v); setShowStuckMoving(false); }}>
+                    {showCancelReq ? '✕ Cancel' : '✕ It\'s Lost / Cancel Order'}
+                  </button>
+                </div>
+                {showStuckMoving && (
+                  <div>
+                    <textarea className="form-input" rows={2} style={{resize:'vertical',width:'100%',boxSizing:'border-box',marginBottom:10}}
+                      placeholder="Optional — e.g. 'called the courier, it's out for delivery today'"
+                      value={stuckMovingRemark} onChange={e=>setStuckMovingRemark(e.target.value)}/>
+                    <button className="btn btn-sm" style={{background:'#10b981',color:'#000',border:'none',fontWeight:700}}
+                      onClick={reportStuckMoving} disabled={submittingStuckMoving}>
+                      {submittingStuckMoving ? 'Reporting…' : 'Confirm — Not Stuck'}
+                    </button>
+                    <div style={{fontSize:11,color:'var(--text-muted)',marginTop:6}}>Admin gets notified immediately. Moves back to In Transit — tracking keeps watching it and can re-flag it if the courier really has gone quiet.</div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* ── Notes & Delay Remark section ── */}
             <div style={{marginTop:22,borderTop:'1px solid var(--border)',paddingTop:18}} ref={delayRef}>
               <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:12}}>
@@ -2330,6 +2386,7 @@
     { id:'confirmed', label:'Confirmed / Partial', icon:'✓' },
     { id:'ready',     label:'Ready to Ship',       icon:'⬡' },
     { id:'pickup',    label:'Pickup Pending',       icon:'⌛' },
+    { id:'stuck',     label:'Stuck',                icon:'🚨' },
     { id:'transit',   label:'In Transit',           icon:'↑' },
     { id:'delivered', label:'Delivered',            icon:'✅' },
     { id:'rto',       label:'RTO',                  icon:'↩' },
@@ -2508,7 +2565,7 @@
     const MobileOrderRow = ({ o }) => {
       const qty = o.myItems.reduce((s,x)=>s+x.quantity,0);
       const timeStr = new Date(o.date).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'});
-      const stageColors = { new:'#6366f1',confirmed:'#3b82f6',ready:'#f59e0b',pickup:'#8b5cf6',transit:'#06b6d4',delivered:'#10b981',hold:'#f59e0b',rto:'#ef4444',cancelled:'#6b7280',partial:'#a78bfa',misc:'#9ca3af' };
+      const stageColors = { new:'#6366f1',confirmed:'#3b82f6',ready:'#f59e0b',pickup:'#8b5cf6',transit:'#06b6d4',delivered:'#10b981',hold:'#f59e0b',rto:'#ef4444',cancelled:'#6b7280',partial:'#a78bfa',misc:'#9ca3af',stuck:'#dc2626' };
       const stageColor = stageColors[o.stage||'new'] || '#6366f1';
       return (
         <div onClick={()=>onOpenOrder(o, stage.startsWith('rr_'))} style={{padding:'14px 16px',borderBottom:'1px solid var(--border)',display:'flex',justifyContent:'space-between',alignItems:'flex-start',cursor:'pointer',active:{background:'var(--bg-hover)'}}}>
@@ -5079,7 +5136,7 @@
     // shown right on each RR so it's obvious whether the order itself is
     // still in transit, already delivered, etc, without leaving this page.
     const ORDER_STAGE_LABEL = { new:'New', hold:'Hold', confirmed:'Confirmed', partial:'Partial', ready:'Ready', pickup:'Pickup', transit:'In Transit', ofd:'Out for Delivery', delivered:'Delivered', rto:'RTO', cancelled:'Cancelled', misc:'Misc' };
-    const ORDER_STAGE_COLOR = { new:'#6366f1', hold:'#f59e0b', confirmed:'#3b82f6', partial:'#a78bfa', ready:'#f59e0b', pickup:'#8b5cf6', transit:'#06b6d4', ofd:'#eab308', delivered:'#10b981', rto:'#ef4444', cancelled:'#6b7280', misc:'#9ca3af' };
+    const ORDER_STAGE_COLOR = { new:'#6366f1', hold:'#f59e0b', confirmed:'#3b82f6', partial:'#a78bfa', ready:'#f59e0b', pickup:'#8b5cf6', transit:'#06b6d4', ofd:'#eab308', delivered:'#10b981', rto:'#ef4444', cancelled:'#6b7280', misc:'#9ca3af', stuck:'#dc2626' };
     const [markDeliveredBusy, setMarkDeliveredBusy] = useState(null);
     const markOrderDelivered = async (rq) => {
       if (!window.confirm(`Mark order ${rq.order_name} as Delivered?`)) return;
@@ -7924,7 +7981,7 @@
     const [err,    setErr]      = useState('');
     const [downloading, setDownloading] = useState(false);
 
-    const stageColors = { new:'#6366f1',confirmed:'#3b82f6',ready:'#f59e0b',pickup:'#8b5cf6',transit:'#06b6d4',ofd:'#0ea5e9',delivered:'#10b981',hold:'#f59e0b',rto:'#ef4444',cancelled:'#6b7280',partial:'#a78bfa',misc:'#9ca3af' };
+    const stageColors = { new:'#6366f1',confirmed:'#3b82f6',ready:'#f59e0b',pickup:'#8b5cf6',transit:'#06b6d4',ofd:'#0ea5e9',delivered:'#10b981',hold:'#f59e0b',rto:'#ef4444',cancelled:'#6b7280',partial:'#a78bfa',misc:'#9ca3af',stuck:'#dc2626' };
     const stageLabel  = id => (STAGES.find(s=>s.id===id)?.label) || id;
 
     const load = (p) => {

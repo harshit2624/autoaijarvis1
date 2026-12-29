@@ -11574,6 +11574,7 @@ const CANCEL_REQUEST_REASONS = {
   duplicate:           { label: 'Duplicate order',                 cod: 0,   prepaid: 0 },
   pricing_error:       { label: 'Pricing / listing error',         cod: 100, prepaid: 100 },
   high_risk:           { label: 'High-risk / suspected fraud',     cod: 100, prepaid: 100 },
+  shipment_stuck:      { label: 'Shipment stuck in transit / lost', cod: 0,   prepaid: 0 },
   other:               { label: 'Other',                           cod: null, prepaid: null },
 };
 
@@ -11621,6 +11622,34 @@ app.post("/vendor/orders/:shopifyId/cancellation-request", vendorAuth, async (re
     auditLog("vendor", "cancellation_request_submitted", shopifyId, { vendor_name: req.vendor, reason_code });
     waAdminAlert(`❌ *Cancellation request* — ${orderName || shopifyId} from *${req.vendor}*\nReason: ${reasonDef.label}${remark ? ` — "${remark.trim()}"` : ''}\nSuggested penalty: ${suggestedPenalty == null ? 'admin to decide' : `₹${suggestedPenalty}`}`, 'cancellation_requests').catch(() => {});
     res.json({ success: true, id, suggested_penalty: suggestedPenalty });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── POST /vendor/orders/:shopifyId/stuck-update ────────────────────────────
+// Lets a vendor push back on a shipment our tracking cron has frozen at
+// stage 'stuck' (ShipSagar's own feed going quiet) — "it's actually still
+// moving, don't treat it as abandoned." Only moves it to 'transit', never
+// locks it (manually_overridden stays false), so the tracking cron keeps
+// polling and can re-freeze it right back to 'stuck' if the courier really
+// has gone quiet — this is an informational nudge, not a vendor override of
+// ground truth. Cancelling instead goes through the existing
+// cancellation-request flow (admin review), not this endpoint.
+app.post("/vendor/orders/:shopifyId/stuck-update", vendorAuth, async (req, res) => {
+  try {
+    const shopifyId = String(req.params.shopifyId);
+    const remark = (req.body?.remark || '').trim();
+    const existing = await mdb.collection('order_vendor_stage').findOne({ shopify_id: shopifyId, vendor_name: req.vendor }, { projection: { stage: 1, _id: 0 } });
+    if (!existing || existing.stage !== 'stuck') return res.status(400).json({ error: "This order isn't flagged stuck right now." });
+
+    const now = new Date().toISOString();
+    await OVS.upsert(shopifyId, req.vendor, { stage: 'transit', updated_at: now, manually_overridden: false });
+    await mdb.collection('vendor_stuck_updates').insertOne({
+      shopify_id: shopifyId, vendor_name: req.vendor, remark, reported_at: now,
+    });
+    const meta = await mdb.collection('order_meta').findOne({ shopify_id: shopifyId }, { projection: { order_name: 1, _id: 0 } }) || {};
+    auditLog("vendor", "stuck_shipment_reported_moving", shopifyId, { vendor_name: req.vendor, remark });
+    waAdminAlert(`🚚 *${req.vendor}* says order ${meta.order_name || shopifyId} flagged Stuck is actually moving, not abandoned.${remark ? `\nVendor note: "${remark}"` : ''}\nMoved back to In Transit — tracking will keep watching it and can re-flag it if the courier really has gone quiet.`, 'stuck_shipment_reported').catch(() => {});
+    res.json({ success: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
