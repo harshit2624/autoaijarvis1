@@ -8156,7 +8156,7 @@
     const [loginLoad,setLoginLoad]=useState(false);
     const [sidebarOpen,setSidebarOpen]= useState(false);
     const [brandingIncomplete, setBrandingIncomplete] = useState(null); // null=unknown, true/false once checked
-    const [rrCounts, setRrCounts] = useState({ pending: 0, overdue: 0, in_progress: 0 }); // drives the Returns nav item's 3 badges (same buckets as admin's sidebar)
+    const [rrCounts, setRrCounts] = useState({ pending: 0, pickup_pending: 0, ship_pending: 0 }); // drives the Returns nav item's 3 badges (New / Return+Exchange Pending / Ship Replacement — matches the page's own pill labels)
     const [delayFlagCount, setDelayFlagCount] = useState(0); // drives the red-circle count badge on the Delays nav item
     const [brandingNudgeDismissed, setBrandingNudgeDismissed] = useState(()=>sessionStorage.getItem('branding_nudge_dismissed')==='1');
     const [theme, setTheme] = useState(()=>{
@@ -8197,7 +8197,7 @@
     // whichever view is open so it's visible even when the vendor never
     // clicks into Returns.
     useEffect(()=>{
-      if (!auth) { setRrCounts({ pending: 0, overdue: 0, in_progress: 0 }); return; }
+      if (!auth) { setRrCounts({ pending: 0, pickup_pending: 0, ship_pending: 0 }); return; }
       const loadRrCounts = () => {
         fetch(`${API}/vendor/return-requests/counts`,{headers:{Authorization:`Bearer ${auth.token}`}})
           .then(r=>r.json()).then(d=>{ if (!d.error) setRrCounts(d); }).catch(()=>{});
@@ -8417,11 +8417,11 @@
                     {n.pill && <span style={{marginLeft:'auto',fontSize:9,fontWeight:800,letterSpacing:0.5,color:'var(--green)',background:'var(--green-dim)',padding:'2px 7px',borderRadius:99}}>{n.pill}</span>}
                     {n.badge && <span style={{marginLeft:n.pill?6:'auto',fontSize:12}} title="Missing required branding">❗</span>}
                     {!!n.countBadge && <span style={{marginLeft:'auto',background:'var(--red)',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{n.countBadge}</span>}
-                    {n.id==='returns' && (rrCounts.pending>0 || rrCounts.in_progress>0 || rrCounts.overdue>0) && (
+                    {n.id==='returns' && (rrCounts.pending>0 || rrCounts.pickup_pending>0 || rrCounts.ship_pending>0) && (
                       <span style={{marginLeft:'auto',display:'flex',gap:3}}>
                         {rrCounts.pending>0 && <span title={`${rrCounts.pending} new — awaiting review`} style={{background:'var(--indigo)',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{rrCounts.pending}</span>}
-                        {rrCounts.in_progress>0 && <span title={`${rrCounts.in_progress} picked up / in transit`} style={{background:'#3b82f6',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{rrCounts.in_progress}</span>}
-                        {rrCounts.overdue>0 && <span title={`${rrCounts.overdue} approved 48h+ ago — pickup overdue`} style={{background:'var(--red)',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{rrCounts.overdue}</span>}
+                        {rrCounts.pickup_pending>0 && <span title={`${rrCounts.pickup_pending} return/exchange pending pickup`} style={{background:'#f59e0b',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{rrCounts.pickup_pending}</span>}
+                        {rrCounts.ship_pending>0 && <span title={`${rrCounts.ship_pending} replacements to ship`} style={{background:'var(--red)',color:'#fff',borderRadius:999,minWidth:18,height:18,fontSize:10,fontWeight:700,display:'inline-flex',alignItems:'center',justifyContent:'center',padding:'0 5px'}}>{rrCounts.ship_pending}</span>}
                       </span>
                     )}
                   </button>

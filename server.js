@@ -34295,16 +34295,26 @@ app.put("/admin/vendors/:name/return-config", adminAuth, async (req, res) => {
 // shows (pending/overdue/in_progress), just scoped to this vendor's own
 // requests. Vendor's sidebar previously only ever queried status:'pending',
 // so overdue pickups and in-transit requests never surfaced there at all.
+// Mirrors the RR_PILLS buckets on the Returns page itself (vendor.html /
+// admin.html) so the sidebar badges mean the same thing as the pills a
+// vendor sees once they click in — previously this used its own unrelated
+// pending/overdue/in_progress buckets, which didn't match any pill label.
 app.get("/vendor/return-requests/counts", vendorAuth, async (req, res) => {
   try {
     const vendorRegex = new RegExp('^' + req.vendor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
-    const ago48 = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
-    const [pending, overdue, in_progress] = await Promise.all([
+    const PICKUP_PENDING_STATUSES = ['approved', 'pickup_scheduled', 'pickup'];
+    const [newCount, pickupPending, shipPending] = await Promise.all([
       mdb.collection('return_requests').countDocuments({ vendor_name: { $regex: vendorRegex }, status: 'pending' }),
-      mdb.collection('return_requests').countDocuments({ vendor_name: { $regex: vendorRegex }, status: { $in: ['approved', 'pickup_scheduled'] }, approved_at: { $lt: ago48 } }),
-      mdb.collection('return_requests').countDocuments({ vendor_name: { $regex: vendorRegex }, status: { $in: ['picked_up', 'in_transit'] } }),
+      mdb.collection('return_requests').countDocuments({ vendor_name: { $regex: vendorRegex }, status: { $in: PICKUP_PENDING_STATUSES } }),
+      mdb.collection('return_requests').countDocuments({
+        vendor_name: { $regex: vendorRegex },
+        type: 'exchange',
+        forward_shipment: { $in: [null, false] },
+        $or: [{ received_at_cc: true }, { received_at_vendor: true }, { reverse_delivered_at: { $ne: null } }],
+        status: { $nin: ['completed', 'rejected', 'cancelled'] },
+      }),
     ]);
-    res.json({ pending, overdue, in_progress });
+    res.json({ pending: newCount, pickup_pending: pickupPending, ship_pending: shipPending });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
