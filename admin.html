@@ -9266,14 +9266,19 @@
       { key:'completed',        label:'Completed',          icon:'✅', pred: rq => rq.status==='completed' },
       { key:'rejected',         label:'Rejected/Cancelled', icon:'🚫', pred: rq => ['rejected','cancelled'].includes(rq.status) },
     ];
-    const pillCounts = Object.fromEntries(RR_PILLS.map(p => [p.key, requests.filter(p.pred).length]));
-    const activePill  = RR_PILLS.find(p => p.key === tab) || RR_PILLS[0];
-
-    const filtered = requests
-      .filter(activePill.pred)
+    // Pill counts must reflect whatever vendor/type/search filter is active —
+    // previously always counted against the full unfiltered `requests` list,
+    // so picking a vendor from the dropdown left every pill's number exactly
+    // as it was for "all vendors", which didn't match what clicking into
+    // that pill actually showed.
+    const pillScope = requests
       .filter(rq => typeFilter==='all' || rq.type===typeFilter)
       .filter(rq => vendorFilter==='all' || rq.vendor_name===vendorFilter)
       .filter(rq => !search.trim() || [rq.order_name,rq.customer_name,rq.customer_email,rq.request_id,rq.vendor_name].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
+    const pillCounts = Object.fromEntries(RR_PILLS.map(p => [p.key, pillScope.filter(p.pred).length]));
+    const activePill  = RR_PILLS.find(p => p.key === tab) || RR_PILLS[0];
+
+    const filtered = pillScope.filter(activePill.pred);
 
     const selected = selectedId ? (filtered.find(rq => rq.request_id === selectedId) || null) : null;
     useEffect(()=>{ if (selectedId && !filtered.find(rq=>rq.request_id===selectedId)) setSelectedId(null); }, [filtered.map(r=>r.request_id).join(',')]);
