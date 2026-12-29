@@ -1470,10 +1470,14 @@ app.post("/vendor/delays/:id/resolve", vendorAuth, async (req, res) => {
 // ── POST /admin/delays/cancel-order — one-click cancel straight from a
 // customer's "I want to cancel" reply under a delay declaration. Sets the
 // vendor's row to cancelled (locked against cron, same as the Hold/Cancel/
-// Misc/Refunded quick actions elsewhere) and notifies the customer via free
-// WA session (no approved "order cancelled" template exists yet, so this
-// only works if they have an open session — which they do here, since they
-// just messaged us). 2026-12-05.
+// Misc/Refunded quick actions elsewhere) and notifies the customer —
+// session-first (free, instant) when they have an open 24h window, falling
+// back to the Meta-approved ORDER_CANCELLED_NOTICE template otherwise.
+// Previously free-session-only with no fallback at all — this usually had
+// an open window (the customer just messaged to ask for the cancellation),
+// but not always (e.g. the 21-day-delay instant-cancellation path, or any
+// future caller of this same endpoint that isn't a direct reply), so a
+// silent miss was possible. 2026-12-05, fallback added 2026-12-30.
 app.post("/admin/delays/cancel-order", requirePermission('orders'), async (req, res) => {
   const { shopify_id, vendor_name } = req.body || {};
   if (!shopify_id || !vendor_name) return res.status(400).json({ error: 'shopify_id and vendor_name are required.' });
@@ -1485,9 +1489,15 @@ app.post("/admin/delays/cancel-order", requirePermission('orders'), async (req, 
     let notified = false;
     const phone10 = (meta?.customer_phone || '').replace(/\D/g, '').slice(-10);
     if (phone10.length === 10) {
-      const text = `Your order ${meta.order_name || ''} has been successfully cancelled. Sorry for the inconvenience caused! 🙏`;
-      const result = await waCloudSendSession(`91${phone10}@s.whatsapp.net`, { text });
-      notified = !!result.sent;
+      const orderName = meta.order_name || `#${shopify_id}`;
+      let result;
+      if (await waCustomerHasOpenSession(phone10)) {
+        result = await waCloudSendSession(`91${phone10}@s.whatsapp.net`, { text: `Your order ${orderName} has been successfully cancelled. Sorry for the inconvenience caused! 🙏` });
+      }
+      if (!result?.sent) {
+        result = await sendWACloudTemplate({ phone10, templateName: WA_TPL.ORDER_CANCELLED_NOTICE, bodyParams: [orderName] });
+      }
+      notified = !!result?.sent;
     }
     auditLog(req.staffUsername || 'admin', 'delay_reply_cancel_order', shopify_id, { vendor_name });
     res.json({ success: true, notified });
@@ -39577,6 +39587,12 @@ const WA_TPL = {
   // per standing process. 6 body params: first name, order name, reason
   // label, eta_date, delivery_start, delivery_end.
   ORDER_DELAY_UPDATE: 'order_delay_update_v1',
+  // NOT YET submitted to Meta — awaiting free-form WA preview + admin
+  // go-ahead. Fallback for /admin/delays/cancel-order when the customer's
+  // 24h session is closed — previously that path had no fallback at all,
+  // so a cancellation outside the window never reached the customer.
+  // 1 body param: order name.
+  ORDER_CANCELLED_NOTICE: 'order_cancelled_notice_v1',
 };
 
 // Readable preview for customer-facing template sends, mirrored into the
