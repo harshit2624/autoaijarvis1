@@ -1486,19 +1486,8 @@ app.post("/admin/delays/cancel-order", requirePermission('orders'), async (req, 
     await OVS.upsert(shopify_id, vendor_name, { stage: 'cancelled', updated_at: now, manually_overridden: true });
 
     const meta = await mdb.collection('order_meta').findOne({ shopify_id: String(shopify_id) }, { projection: { customer_phone: 1, customer_name: 1, order_name: 1 } });
-    let notified = false;
-    const phone10 = (meta?.customer_phone || '').replace(/\D/g, '').slice(-10);
-    if (phone10.length === 10) {
-      const orderName = meta.order_name || `#${shopify_id}`;
-      let result;
-      if (await waCustomerHasOpenSession(phone10)) {
-        result = await waCloudSendSession(`91${phone10}@s.whatsapp.net`, { text: `Your order ${orderName} has been successfully cancelled. Sorry for the inconvenience caused! 🙏` });
-      }
-      if (!result?.sent) {
-        result = await sendWACloudTemplate({ phone10, templateName: WA_TPL.ORDER_CANCELLED_NOTICE, bodyParams: [orderName] });
-      }
-      notified = !!result?.sent;
-    }
+    const result = await notifyCustomerOrderCancelled(meta?.customer_phone, meta?.order_name || `#${shopify_id}`);
+    const notified = !!result?.sent;
     auditLog(req.staffUsername || 'admin', 'delay_reply_cancel_order', shopify_id, { vendor_name });
     res.json({ success: true, notified });
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -3064,6 +3053,26 @@ async function sendCustomerEditNotice(rawPhone, customerName, kind, ctx) {
   const [templateName, bodyParams] = tplMap[kind] || [];
   if (!templateName) return;
   await sendWACloudTemplate({ phone10, templateName, bodyParams }).catch(() => {});
+}
+
+// Shared whole-order cancellation notice — session-first (free), falls
+// back to ORDER_CANCELLED_NOTICE otherwise. Used by every place an admin
+// can cancel an entire order (single-order stage change, bulk order
+// update, the delay-reply quick-cancel) so there's one source of truth
+// for "did the customer actually hear their order was cancelled" instead
+// of each call site inventing its own (or, as found, not sending anything
+// at all).
+async function notifyCustomerOrderCancelled(rawPhone, orderName) {
+  const phone10 = (rawPhone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
+  if (phone10.length !== 10) return { sent: false, reason: 'invalid_phone' };
+  let result;
+  if (await waCustomerHasOpenSession(phone10)) {
+    result = await waCloudSendSession(`91${phone10}@s.whatsapp.net`, { text: `Your order ${orderName} has been successfully cancelled. Sorry for the inconvenience caused! 🙏` });
+  }
+  if (!result?.sent) {
+    result = await sendWACloudTemplate({ phone10, templateName: WA_TPL.ORDER_CANCELLED_NOTICE, bodyParams: [orderName] });
+  }
+  return result;
 }
 
 // Generic "add this tag to this order if it's not already there" — same
@@ -11333,7 +11342,7 @@ app.post("/admin/orders/:shopifyId/send-high-risk-advance-ask", requirePermissio
 // ── PUT /admin/orders/:id/stage ───────────────────────────────────────────
 app.put("/admin/orders/:id/stage", requirePermission('orders'), async (req, res) => {
   const { id } = req.params;
-  const { stage, reason_code, remark } = req.body || {};
+  const { stage, reason_code, remark, notify_customer = true } = req.body || {};
   const VALID = ["new","confirmed","partial","ready","pickup","transit","ofd","delivered","rto","stuck","hold","cancelled","misc","returned"];
   if (!VALID.includes(stage)) return res.status(400).json({ error: "Invalid stage." });
 
@@ -11409,6 +11418,15 @@ app.put("/admin/orders/:id/stage", requirePermission('orders'), async (req, res)
 
   auditLog("admin", "stage_change", id, { stage, reason_code });
   fireStageEmails(id, stage).catch(()=>{});
+  // fireStageEmails has no 'cancelled' branch (email or WA) — cancelling an
+  // order from here previously notified the customer nothing at all.
+  // Gated by notify_customer (default true) so admin can do this silently
+  // when appropriate.
+  if (stage === 'cancelled' && notify_customer !== false) {
+    mdb.collection('order_meta').findOne({ shopify_id: String(id) }, { projection: { order_name: 1, customer_phone: 1 } })
+      .then(meta => meta?.customer_phone && notifyCustomerOrderCancelled(meta.customer_phone, meta.order_name || `#${id}`))
+      .catch(e => console.error('order cancel customer notice error:', e.message));
+  }
   res.json({ success: true, stage });
 });
 
@@ -11417,7 +11435,7 @@ app.put("/admin/orders/:id/stage", requirePermission('orders'), async (req, res)
 // ── POST /admin/orders/bulk-update ────────────────────────────────────────
 // Bulk set stage + add/remove Shopify tags for multiple orders
 app.post("/admin/orders/bulk-update", requirePermission('orders'), async (req, res) => {
-  const { order_ids, stage, add_tags = [], remove_tags = [], reason_code, remark } = req.body || {};
+  const { order_ids, stage, add_tags = [], remove_tags = [], reason_code, remark, notify_customer = true } = req.body || {};
   if (!Array.isArray(order_ids) || order_ids.length === 0)
     return res.status(400).json({ error: "order_ids array required." });
   if (!stage && add_tags.length === 0 && remove_tags.length === 0)
@@ -11495,6 +11513,14 @@ app.post("/admin/orders/bulk-update", requirePermission('orders'), async (req, r
                 remark: remark?.trim() || '', changed_by: bulkActorId, changed_at: now,
               }).catch(() => {});
             }
+          }
+          // Same gap as the single-order stage endpoint — bulk cancel
+          // previously notified nobody. Gated by notify_customer (default
+          // true) so admin can bulk-cancel silently when appropriate.
+          if (stage === 'cancelled' && notify_customer !== false) {
+            mdb.collection('order_meta').findOne({ shopify_id: String(id) }, { projection: { customer_phone: 1 } })
+              .then(meta => meta?.customer_phone && notifyCustomerOrderCancelled(meta.customer_phone, orderName || `#${id}`))
+              .catch(e => console.error('bulk cancel customer notice error:', e.message));
           }
         } catch(e) { /* non-fatal */ }
       }
@@ -11772,7 +11798,7 @@ app.post("/admin/cancellation-requests/:id/reject", requirePermission('orders'),
 
 app.put("/admin/orders/:id/vendor-stage", requirePermission('orders'), async (req, res) => {
   const { id } = req.params;
-  const { vendor_name, stage, reason_code, remark } = req.body || {};
+  const { vendor_name, stage, reason_code, remark, notify_customer = true } = req.body || {};
   const VALID = ["new","confirmed","partial","ready","pickup","transit","ofd","delivered","rto","stuck","hold","cancelled","misc","returned"];
   if (!vendor_name) return res.status(400).json({ error: "vendor_name required." });
   if (!VALID.includes(stage)) return res.status(400).json({ error: "Invalid stage." });
@@ -11808,7 +11834,34 @@ app.put("/admin/orders/:id/vendor-stage", requirePermission('orders'), async (re
       remark: remark?.trim() || '', changed_by: req.staffUsername || 'admin', changed_at: now,
     }).catch(() => {});
   }
-  res.json({ success: true, vendor_name, stage });
+  // Cancelling one vendor's portion of an order previously notified NOBODY
+  // — for a single-vendor order the customer never heard their order was
+  // cancelled at all; for a multi-vendor order they never heard that part
+  // of it (other vendors' items) was cancelled while the rest shipped on.
+  // Reuses the same composeEditNotice/sendCustomerEditNotice pair the
+  // order-item-edit flow already uses (session-first, falls back to the
+  // approved customer_item_removed template) — same visual language the
+  // customer may already be used to from an edited order. Gated by
+  // notify_customer (default true) so admin can do this silently when
+  // appropriate (e.g. backfilling old orders, or the customer already knows).
+  if (stage === 'cancelled' && notify_customer !== false) {
+    (async () => {
+      try {
+        const meta = await mdb.collection('order_meta').findOne({ shopify_id: id }, { projection: { order_name: 1, customer_name: 1, customer_phone: 1 } });
+        if (!meta?.customer_phone) return;
+        let itemsLabel = 'your items from this vendor';
+        try {
+          const { order } = await shopifyREST(`/orders/${id}.json?fields=line_items`);
+          const vendorItems = (order?.line_items || []).filter(li => li.vendor === vendor_name);
+          if (vendorItems.length) {
+            itemsLabel = vendorItems.map(li => `${li.title}${li.variant_title && li.variant_title !== 'Default Title' ? ` (${li.variant_title})` : ''} x ${li.quantity}`).join(', ');
+          }
+        } catch {}
+        await sendCustomerEditNotice(meta.customer_phone, meta.customer_name || 'there', 'remove_partial', { orderName: meta.order_name || `#${id}`, itemLabel: itemsLabel });
+      } catch (e) { console.error('vendor-stage cancel customer notice error:', e.message); }
+    })();
+  }
+  res.json({ success: true, vendor_name, stage, notified: stage === 'cancelled' ? notify_customer !== false : undefined });
 });
 
 // ── GET /admin/tracking/manual-review ────────────────────────────────────
@@ -11962,7 +12015,7 @@ app.post("/admin/tracking/manual-review/dismiss", requirePermission('orders'), a
 // ── POST /admin/tracking/manual-review/bulk — apply one stage or one snooze
 // length to several rows at once from the Manual Review page's bulk-select bar.
 app.post("/admin/tracking/manual-review/bulk", requirePermission('orders'), async (req, res) => {
-  const { items, action, stage, days, reason_code, remark } = req.body || {};
+  const { items, action, stage, days, reason_code, remark, notify_customer = true } = req.body || {};
   if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: "items array required." });
   if (!['set_stage', 'dismiss'].includes(action)) return res.status(400).json({ error: "action must be set_stage or dismiss." });
   if (action === 'set_stage' && ['cancelled', 'misc'].includes(stage)) {
@@ -11996,6 +12049,25 @@ app.post("/admin/tracking/manual-review/bulk", requirePermission('orders'), asyn
             shopify_id: String(shopify_id), vendor_name, stage, reason_code, reason_label: STAGE_CHANGE_REASON_CODES[reason_code],
             remark: remark?.trim() || '', changed_by: req.staffUsername || 'admin', changed_at: now,
           }).catch(() => {});
+        }
+        // Same gap as the single-row manual-review cancel — bulk cancel
+        // from here previously notified nobody. Mirrors vendor-stage's own
+        // "this vendor's items were cancelled" notice (not a whole-order
+        // one — manual review items are always per-vendor).
+        if (stage === 'cancelled' && notify_customer !== false) {
+          (async () => {
+            try {
+              const meta = await mdb.collection('order_meta').findOne({ shopify_id: String(shopify_id) }, { projection: { order_name: 1, customer_name: 1, customer_phone: 1 } });
+              if (!meta?.customer_phone) return;
+              let itemsLabel = 'your items from this vendor';
+              try {
+                const { order } = await shopifyREST(`/orders/${shopify_id}.json?fields=line_items`);
+                const vendorItems = (order?.line_items || []).filter(li => li.vendor === vendor_name);
+                if (vendorItems.length) itemsLabel = vendorItems.map(li => `${li.title}${li.variant_title && li.variant_title !== 'Default Title' ? ` (${li.variant_title})` : ''} x ${li.quantity}`).join(', ');
+              } catch {}
+              await sendCustomerEditNotice(meta.customer_phone, meta.customer_name || 'there', 'remove_partial', { orderName: meta.order_name || `#${shopify_id}`, itemLabel: itemsLabel });
+            } catch (e) { console.error('manual-review bulk cancel customer notice error:', e.message); }
+          })();
         }
       }
       results.updated.push({ shopify_id, vendor_name });

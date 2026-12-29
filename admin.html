@@ -2154,7 +2154,7 @@
     };
 
     const [stageReasonModal, setStageReasonModal] = useState(null); // { vendor } — cancel/misc needs a reason first
-    const saveVendorStage = async (vendor, reasonCode, remark) => {
+    const saveVendorStage = async (vendor, reasonCode, remark, notifyCustomer) => {
       const targetStage = vendorStages[vendor];
       if (['cancelled','misc'].includes(targetStage) && !reasonCode) {
         setStageReasonModal({ vendor });
@@ -2164,7 +2164,7 @@
       try {
         const r = await fetch(`${API}/admin/orders/${order.shopifyId}/vendor-stage`,{
           method:'PUT', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
-          body: JSON.stringify({ vendor_name: vendor, stage: targetStage, ...(reasonCode ? { reason_code: reasonCode, remark } : {}) }),
+          body: JSON.stringify({ vendor_name: vendor, stage: targetStage, notify_customer: notifyCustomer!==false, ...(reasonCode ? { reason_code: reasonCode, remark } : {}) }),
         });
         if (!r.ok) throw new Error((await r.json()).error || 'Failed');
         setMsg({type:'success', text:`Stage saved for ${vendor}.`});
@@ -2238,7 +2238,7 @@
       setSavingTags(false);
     };
 
-    const save = async (reasonCode, remark) => {
+    const save = async (reasonCode, remark, notifyCustomer) => {
       // Single-vendor orders set stage directly here (multi-vendor orders go
       // through saveVendorStage per-vendor instead, which already gates
       // this) — cancel/misc needs a reason on record same as that path.
@@ -2260,7 +2260,7 @@
       try {
         const r1 = await fetch(`${API}/admin/orders/${order.shopifyId}/stage`, {
           method:'PUT', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
-          body: JSON.stringify({ stage, ...(reasonCode ? { reason_code: reasonCode, remark } : {}) }),
+          body: JSON.stringify({ stage, notify_customer: notifyCustomer!==false, ...(reasonCode ? { reason_code: reasonCode, remark } : {}) }),
         });
         const r2 = await fetch(`${API}/admin/orders/${order.shopifyId}/meta`, {
           method:'PUT', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
@@ -3567,7 +3567,7 @@
             orderLabel={stageReasonModal.single ? order.id : `${order.id} · ${stageReasonModal.vendor}`}
             busy={stageReasonModal.single ? saving : !!savingVS[stageReasonModal.vendor]}
             onCancel={()=>setStageReasonModal(null)}
-            onConfirm={(reasonCode, remark)=> stageReasonModal.single ? save(reasonCode, remark) : saveVendorStage(stageReasonModal.vendor, reasonCode, remark)}
+            onConfirm={(reasonCode, remark, notifyCustomer)=> stageReasonModal.single ? save(reasonCode, remark, notifyCustomer) : saveVendorStage(stageReasonModal.vendor, reasonCode, remark, notifyCustomer)}
           />
         )}
       </div>
@@ -6580,7 +6580,7 @@
       }
     }, [selected.size > 0]);
 
-    const applyBulk = async (reasonCode, remark) => {
+    const applyBulk = async (reasonCode, remark, notifyCustomer) => {
       if (!bulkStage && bulkAddTags.length === 0 && bulkRmTags.length === 0) { setBulkMsg({type:'error',text:'Select a stage or pick tags to add/remove.'}); return; }
       // Same reason-required gate as everywhere else cancel/misc is set —
       // bulk from this page previously skipped it entirely.
@@ -6605,7 +6605,7 @@
       try {
         const r = await fetch(`${API}/admin/orders/bulk-update`, {
           method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${token}`},
-          body: JSON.stringify({ order_ids:[...selected], stage:bulkStage||undefined, add_tags:bulkAddTags, remove_tags:bulkRmTags, ...(reasonCode ? { reason_code: reasonCode, remark } : {}) }),
+          body: JSON.stringify({ order_ids:[...selected], stage:bulkStage||undefined, add_tags:bulkAddTags, remove_tags:bulkRmTags, notify_customer: notifyCustomer!==false, ...(reasonCode ? { reason_code: reasonCode, remark } : {}) }),
         });
         const d = await r.json();
         if (!r.ok) throw new Error(d.error);
@@ -7395,7 +7395,7 @@
             orderLabel={`${selected.size} order${selected.size!==1?'s':''} selected`}
             busy={bulkBusy}
             onCancel={()=>setStageReasonModal(null)}
-            onConfirm={(reasonCode, remark)=>applyBulk(reasonCode, remark)}
+            onConfirm={(reasonCode, remark, notifyCustomer)=>applyBulk(reasonCode, remark, notifyCustomer)}
           />
         )}
       </div>
@@ -8647,7 +8647,7 @@
     // hold/cancelled/etc, not the whole order (PUT .../stage would wrongly
     // touch every vendor on the order). 2026-12-05.
     const [stageReasonModal, setStageReasonModal] = useState(null); // { shopifyId, vendorName, stage }
-    const setOrderStage = async (shopifyId, vendorName, stage, confirmMsg, reasonCode, remark) => {
+    const setOrderStage = async (shopifyId, vendorName, stage, confirmMsg, reasonCode, remark, notifyCustomer) => {
       if (['cancelled','misc'].includes(stage) && !reasonCode) {
         setStageReasonModal({ shopifyId, vendorName, stage });
         return;
@@ -8655,7 +8655,7 @@
       if (confirmMsg && !window.confirm(confirmMsg)) return;
       setOrderActionBusy(shopifyId + stage);
       try {
-        const r = await fetch(`${API}/admin/orders/${shopifyId}/vendor-stage`, { method:'PUT', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify({ vendor_name: vendorName, stage, ...(reasonCode ? { reason_code: reasonCode, remark } : {}) }) });
+        const r = await fetch(`${API}/admin/orders/${shopifyId}/vendor-stage`, { method:'PUT', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`}, body: JSON.stringify({ vendor_name: vendorName, stage, notify_customer: notifyCustomer!==false, ...(reasonCode ? { reason_code: reasonCode, remark } : {}) }) });
         if (!r.ok) throw new Error((await r.json()).error || 'Failed');
         setMsg({type:'success', text:`Order #${shopifyId} (${vendorName}) → ${stage}.`});
         setStageReasonModal(null);
@@ -8943,7 +8943,7 @@
             orderLabel={`#${stageReasonModal.shopifyId} · ${stageReasonModal.vendorName}`}
             busy={orderActionBusy===stageReasonModal.shopifyId+stageReasonModal.stage}
             onCancel={()=>setStageReasonModal(null)}
-            onConfirm={(reasonCode, remark)=>setOrderStage(stageReasonModal.shopifyId, stageReasonModal.vendorName, stageReasonModal.stage, null, reasonCode, remark)}
+            onConfirm={(reasonCode, remark, notifyCustomer)=>setOrderStage(stageReasonModal.shopifyId, stageReasonModal.vendorName, stageReasonModal.stage, null, reasonCode, remark, notifyCustomer)}
           />
         )}
       </div>
@@ -9010,6 +9010,7 @@
   function StageReasonModal({ stage, orderLabel, busy, onCancel, onConfirm }) {
     const [reasonCode, setReasonCode] = useState('');
     const [remark, setRemark] = useState('');
+    const [notifyCustomer, setNotifyCustomer] = useState(true);
     const needsRemark = reasonCode === 'other';
     const canConfirm = reasonCode && (!needsRemark || remark.trim()) && !busy;
     return (
@@ -9024,9 +9025,15 @@
           </select>
           <label className="form-label">{needsRemark ? 'Describe the reason' : 'Additional detail (optional)'}</label>
           <textarea className="form-input" rows={3} value={remark} onChange={e=>setRemark(e.target.value)} placeholder={needsRemark?'Required for "Other"…':'e.g. which size, which courier, etc.'} style={{width:'100%',resize:'vertical',marginBottom:14}}/>
+          {stage==='cancelled' && (
+            <label style={{display:'flex',alignItems:'center',gap:7,fontSize:12,color:'var(--text)',marginBottom:14,cursor:'pointer'}}>
+              <input type="checkbox" checked={notifyCustomer} onChange={e=>setNotifyCustomer(e.target.checked)}/>
+              Notify customer (WhatsApp/email) — uncheck to cancel silently
+            </label>
+          )}
           <div style={{display:'flex',gap:8,justifyContent:'flex-end'}}>
             <button className="btn btn-ghost btn-sm" onClick={onCancel} disabled={busy}>Cancel</button>
-            <button className="btn btn-primary btn-sm" disabled={!canConfirm} onClick={()=>onConfirm(reasonCode, remark.trim())}>{busy?'Saving…':'Confirm'}</button>
+            <button className="btn btn-primary btn-sm" disabled={!canConfirm} onClick={()=>onConfirm(reasonCode, remark.trim(), notifyCustomer)}>{busy?'Saving…':'Confirm'}</button>
           </div>
         </div>
       </div>
@@ -9117,7 +9124,7 @@
     };
 
     const [stageReasonModal, setStageReasonModal] = useState(null); // { row, isBulk }
-    const applyStage = async (r, reasonCode, remark) => {
+    const applyStage = async (r, reasonCode, remark, notifyCustomer) => {
       const stage = stageDraft[keyOf(r)];
       if (!stage) return;
       if (['cancelled','misc'].includes(stage) && !reasonCode) { setStageReasonModal({ row: r, stage }); return; }
@@ -9125,7 +9132,7 @@
       try {
         const res = await fetch(`${API}/admin/orders/${r.shopify_id}/vendor-stage`, {
           method:'PUT', headers:{ 'Content-Type':'application/json', Authorization:`Bearer ${token}` },
-          body: JSON.stringify({ vendor_name: r.vendor_name, stage, ...(reasonCode ? { reason_code: reasonCode, remark } : {}) }),
+          body: JSON.stringify({ vendor_name: r.vendor_name, stage, notify_customer: notifyCustomer!==false, ...(reasonCode ? { reason_code: reasonCode, remark } : {}) }),
         });
         const d = await res.json();
         if (!res.ok) throw new Error(d.error || 'Failed');
@@ -9139,7 +9146,7 @@
     const toggleSelect = k => setSelected(s => { const n=new Set(s); n.has(k)?n.delete(k):n.add(k); return n; });
     const toggleAll = rows => setSelected(s => s.size===rows.length ? new Set() : new Set(rows.map(keyOf)));
 
-    const bulkApply = async (action, reasonCode, remark) => {
+    const bulkApply = async (action, reasonCode, remark, notifyCustomer) => {
       if (action === 'set_stage' && !bulkStage) return;
       if (action === 'set_stage' && ['cancelled','misc'].includes(bulkStage) && !reasonCode) { setStageReasonModal({ isBulk: true, stage: bulkStage }); return; }
       const items = rows.filter(r=>selected.has(keyOf(r))).map(r=>({ shopify_id: r.shopify_id, vendor_name: r.vendor_name }));
@@ -9148,7 +9155,7 @@
       try {
         const res = await fetch(`${API}/admin/tracking/manual-review/bulk`, {
           method:'POST', headers:{ 'Content-Type':'application/json', Authorization:`Bearer ${token}` },
-          body: JSON.stringify(action==='set_stage' ? { items, action, stage: bulkStage, ...(reasonCode ? { reason_code: reasonCode, remark } : {}) } : { items, action: 'dismiss', days: action==='dismiss2'?2:7 }),
+          body: JSON.stringify(action==='set_stage' ? { items, action, stage: bulkStage, notify_customer: notifyCustomer!==false, ...(reasonCode ? { reason_code: reasonCode, remark } : {}) } : { items, action: 'dismiss', days: action==='dismiss2'?2:7 }),
         });
         const d = await res.json();
         if (!res.ok) throw new Error(d.error || 'Failed');
@@ -9317,7 +9324,7 @@
             orderLabel={stageReasonModal.isBulk ? `${selected.size} selected order(s)` : `${stageReasonModal.row.order_name} · ${stageReasonModal.row.vendor_name}`}
             busy={stageReasonModal.isBulk ? bulkBusy : busyKey===keyOf(stageReasonModal.row)}
             onCancel={()=>setStageReasonModal(null)}
-            onConfirm={(reasonCode, remark)=> stageReasonModal.isBulk ? bulkApply('set_stage', reasonCode, remark) : applyStage(stageReasonModal.row, reasonCode, remark)}
+            onConfirm={(reasonCode, remark, notifyCustomer)=> stageReasonModal.isBulk ? bulkApply('set_stage', reasonCode, remark, notifyCustomer) : applyStage(stageReasonModal.row, reasonCode, remark, notifyCustomer)}
           />
         )}
       </div>
