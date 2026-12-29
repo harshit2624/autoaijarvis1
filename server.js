@@ -12022,9 +12022,52 @@ app.get("/admin/stage-change-reasons/summary", requirePermission('orders'), asyn
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// A failure logged here only ever cleared two ways: the vendor/admin
+// manually entering an AWB in this exact box, or the ShipMozo
+// pending-registration cron pulling one in automatically. Neither covers
+// the common real-world case — the order got shipped some OTHER way
+// entirely (a fresh "Ship Now" from the order page that succeeded on
+// retry, a courier assigned by hand with no AWB ever entered here, or the
+// order being cancelled outright) — so the box kept nagging about orders
+// that were actually long since fulfilled. Confirmed live: 16 of 18
+// THEFITCHECK entries already had a real tracking number days later.
+// Runs lazily on every list fetch rather than as a cron — this collection
+// is small and admin/vendor only ever look at it interactively, so a cron
+// polling Shopify for data nobody's about to read would be pure waste.
+async function autoResolveStaleShipmentFailures(failures) {
+  if (!failures.length) return failures;
+  const shopifyIds = [...new Set(failures.map(f => f.shopify_id))];
+  const metas = await mdb.collection('order_meta').find(
+    { shopify_id: { $in: shopifyIds } },
+    { projection: { shopify_id: 1, fulfillments: 1, _id: 0 } }
+  ).toArray();
+  const fulfilledSet = new Set(
+    metas.filter(m => (m.fulfillments || []).some(f => f.status === 'success' && f.tracking_number)).map(m => m.shopify_id)
+  );
+  const vendorStages = await mdb.collection('order_vendor_stage').find(
+    { shopify_id: { $in: shopifyIds }, vendor_name: { $in: [...new Set(failures.map(f => f.vendor_name))] } },
+    { projection: { shopify_id: 1, vendor_name: 1, stage: 1, _id: 0 } }
+  ).toArray();
+  const cancelledSet = new Set(vendorStages.filter(s => s.stage === 'cancelled').map(s => `${s.shopify_id}::${s.vendor_name}`));
+
+  const stale = [], fresh = [];
+  for (const f of failures) {
+    const isStale = fulfilledSet.has(f.shopify_id) || cancelledSet.has(`${f.shopify_id}::${f.vendor_name}`);
+    (isStale ? stale : fresh).push(f);
+  }
+  if (stale.length) {
+    await Promise.all(stale.map(f => mdb.collection('shipment_creation_failures').updateOne(
+      { shopify_id: f.shopify_id, vendor_name: f.vendor_name, resolved: false },
+      { $set: { resolved: true, resolved_at: new Date().toISOString(), resolved_by: 'auto_order_already_shipped_or_cancelled' } }
+    ).catch(() => {})));
+  }
+  return fresh;
+}
+
 app.get("/admin/shipment-failures", requirePermission('orders'), async (req, res) => {
   try {
-    const failures = await mdb.collection('shipment_creation_failures').find({ resolved: false }, { projection: { _id: 0, id: 0 } }).sort({ created_at: -1 }).toArray();
+    const rawFailures = await mdb.collection('shipment_creation_failures').find({ resolved: false }, { projection: { _id: 0, id: 0 } }).sort({ created_at: -1 }).toArray();
+    const failures = await autoResolveStaleShipmentFailures(rawFailures);
     const shopifyIds = [...new Set(failures.map(f => f.shopify_id))];
     const metas = await mdb.collection('order_meta').find({ shopify_id: { $in: shopifyIds } }, { projection: { shopify_id: 1, order_name: 1, _id: 0 } }).toArray();
     const nameById = Object.fromEntries(metas.map(m => [m.shopify_id, m.order_name]));
@@ -12125,10 +12168,11 @@ app.post("/admin/shipment-failures/:shopifyId/dismiss", requirePermission('order
 // enter the AWB themselves to finish it immediately.
 app.get("/vendor/shipment-failures", vendorAuth, async (req, res) => {
   try {
-    const failures = await mdb.collection('shipment_creation_failures').find(
+    const rawFailures = await mdb.collection('shipment_creation_failures').find(
       { vendor_name: req.vendor, resolved: false },
       { projection: { _id: 0 } }
     ).sort({ created_at: -1 }).toArray();
+    const failures = await autoResolveStaleShipmentFailures(rawFailures);
     const shopifyIds = [...new Set(failures.map(f => f.shopify_id))];
     const metas = await mdb.collection('order_meta').find({ shopify_id: { $in: shopifyIds } }, { projection: { shopify_id: 1, order_name: 1, _id: 0 } }).toArray();
     const nameById = Object.fromEntries(metas.map(m => [m.shopify_id, m.order_name]));
