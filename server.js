@@ -25870,9 +25870,11 @@ async function sendRRVendorWANotif(rr, event, extra = {}) {
   } else if (event === 'pickup_generated') {
     // Admin (not the vendor) just booked the reverse-pickup AWB on the
     // vendor's behalf — the vendor otherwise never learns a courier is
-    // coming until it shows up unannounced at their door.
-    msg = `📦 *Pickup Scheduled — ${orderName}*\n\nHi ${rr.vendor_name},\n\nA courier pickup has been booked for this *${typeLabel.toLowerCase()} request*.\n\n🛍️ Item: ${itemNames}\n📝 Reason: ${reasonText}\n🆔 Request: ${rr.request_id}\n🚚 AWB: ${extra.awb || ''} (${extra.courier || 'Courier'})\n\nPlease keep the item ready for the courier.${trackUrl ? `\n\n🔗 ${trackUrl}` : ''}\n\n_CROSCROW Operations Team_`;
-    cloudResult = await sendWACloudTemplate({ phone10: rawPhone, templateName: WA_TPL.VENDOR_RR_PICKUP_GENERATED, bodyParams: [orderName, itemNames, reasonText, extra.awb || '', extra.courier || 'Courier'] });
+    // coming until it shows up unannounced at their door. Body params must
+    // exactly match the approved Meta template's {{1}}..{{7}} order below —
+    // see vendor_rr_pickup_generated_v1 in memory/project_wa_template_pending_approvals.md.
+    msg = `📦 *Pickup Scheduled — ${orderName}*\n\nHi *${rr.vendor_name}*,\n\nCourier pickup booked for this exchange.\n\n*Item:* ${itemNames}\n*Reason:* ${reasonText}\n*Request:* ${rr.request_id}\n*AWB:* ${extra.awb || ''} (${extra.courier || 'Courier'})\n\nKeep item ready for pickup.`;
+    cloudResult = await sendWACloudTemplate({ phone10: rawPhone, templateName: WA_TPL.VENDOR_RR_PICKUP_GENERATED, bodyParams: [orderName, rr.vendor_name, itemNames, reasonText, rr.request_id || '', extra.awb || '', extra.courier || 'Courier'] });
   } else if (event === 'replacement_generated') {
     // Admin just booked the forward/replacement dispatch AWB on the
     // vendor's behalf — vendor needs to pack and hand over the NEW item,
@@ -25881,8 +25883,8 @@ async function sendRRVendorWANotif(rr, event, extra = {}) {
     // Meta template params can't be conditionally blank, and we never want
     // actual rupee figures in this message (settlement handles the real
     // number; this is just so the vendor isn't left wondering).
-    msg = `🔁 *Replacement Booked — Will Be Picked Up Soon — ${orderName}*\n\nHi ${rr.vendor_name},\n\nA courier pickup has been booked to collect the replacement item from you for this *exchange/swap*.\n\n🛍️ New item to send: ${itemNames}\n📝 Reason: ${reasonText}\n🆔 Request: ${rr.request_id}\n🚚 AWB: ${extra.awb || ''} (${extra.courier || 'Courier'})\n💰 Any price difference between the two items will be automatically adjusted in your settlement.\n\nPlease pack it and keep it ready — the courier will collect it soon.${trackUrl ? `\n\n🔗 ${trackUrl}` : ''}\n\n_CROSCROW Operations Team_`;
-    cloudResult = await sendWACloudTemplate({ phone10: rawPhone, templateName: WA_TPL.VENDOR_RR_REPLACEMENT_GENERATED, bodyParams: [orderName, itemNames, reasonText, extra.awb || '', extra.courier || 'Courier'] });
+    msg = `🔁 *Replacement Booked — ${orderName}*\n\nHi *${rr.vendor_name}*,\n\nCourier booked to collect the replacement for this exchange/swap.\n\n*New item:* ${itemNames}\n*Reason:* ${reasonText}\n*Request:* ${rr.request_id}\n*AWB:* ${extra.awb || ''} (${extra.courier || 'Courier'})\n\nPack and keep ready for pickup. Any price difference is auto-adjusted in settlement.`;
+    cloudResult = await sendWACloudTemplate({ phone10: rawPhone, templateName: WA_TPL.VENDOR_RR_REPLACEMENT_GENERATED, bodyParams: [orderName, rr.vendor_name, itemNames, reasonText, rr.request_id || '', extra.awb || '', extra.courier || 'Courier'] });
   }
 
   if (!msg) return;
