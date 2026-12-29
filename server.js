@@ -25695,11 +25695,16 @@ async function rrAdvanceStatus(rr, newStatus, note, source = 'auto') {
 // its creation paths (admin/vendor × booked or manually-entered AWB).
 async function maybeAutoQcOnForwardDispatch(rr) {
   if (rrStatusRank(rr.status) < rrStatusRank('received')) return;
-  const advanced = await rrAdvanceStatus(rr, 'received_at_warehouse', 'Auto-approved: replacement shipment dispatched while reverse leg already received', 'auto');
-  if (advanced) {
-    const updated = await mdb.collection('return_requests').findOne({ request_id: rr.request_id }, { projection: { _id: 0 } });
-    if (updated) sendRRWANotif(updated, 'quality_check_approved').catch(() => {});
-  }
+  // Status still auto-advances internally (QC genuinely happened, just
+  // earlier, un-notified) — but deliberately no WA send here. Firing the
+  // "Quality Check in progress" template in the same instant as the
+  // "Replacement Sent" message reads as contradictory to the customer
+  // (item just went out, but also "still being inspected"). The real
+  // received_at_warehouse WA notif already goes out from the one place
+  // that reflects the actual event (status === 'received' handler) —
+  // this is purely a backfill of our own status field, not a new event
+  // the customer needs to hear about again.
+  await rrAdvanceStatus(rr, 'received_at_warehouse', 'Auto-approved: replacement shipment dispatched while reverse leg already received', 'auto');
 }
 
 // ── WA notifications for return/exchange process ─────────────────────────
