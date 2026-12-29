@@ -5532,6 +5532,7 @@
     const [direction, setDirection] = useState(reverseCount>=forwardCount ? 'reverse' : 'forward');
     const eligible = withDir.filter(x=>x.dir===direction).map(x=>x.rq);
     const excluded = withDir.filter(x=>x.dir!==direction);
+    const vendorName = requests[0]?.vendor_name || '';
 
     const [partners, setPartners] = useState([]);
     const [partner, setPartner] = useState('');
@@ -5539,12 +5540,17 @@
     const [length, setLength] = useState('15');
     const [breadth, setBreadth] = useState('12');
     const [height, setHeight] = useState('8');
+    const [boxPresets, setBoxPresets] = useState([]);
     const [warehouses, setWarehouses] = useState([]);
     const [warehouse, setWarehouse] = useState(null);
     const [whLoading, setWhLoading] = useState(false);
-    const [creating, setCreating] = useState(false);
-    const [results, setResults] = useState(null);
+    const [shipped, setShipped] = useState([]);
+    const [shippingBusy, setShippingBusy] = useState(false);
+    const [coverage, setCoverage] = useState(null);
+    const [coverageLoading, setCoverageLoading] = useState(false);
     const [msg, setMsg] = useState(null);
+
+    const pendingList = eligible.filter(rq => !shipped.some(r => r.success && r.request_id === rq.request_id));
 
     useEffect(()=>{
       fetch(`${API}/vendor/shipping/partners`, { headers:{ Authorization:`Bearer ${token}` } })
@@ -5555,136 +5561,206 @@
     },[]);
 
     useEffect(()=>{
+      if (!vendorName) { setBoxPresets([]); return; }
+      fetch(`${API}/vendor/box-presets`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>setBoxPresets(d.presets||[])).catch(()=>{});
+    },[vendorName]);
+
+    useEffect(()=>{
       if (!partner) { setWarehouses([]); setWarehouse(null); return; }
       setWarehouses([]); setWarehouse(null); setWhLoading(true);
       fetch(`${API}/vendor/shipping/warehouses?partner=${partner}`, { headers:{ Authorization:`Bearer ${token}` } })
         .then(r=>r.json()).then(d=>{ const wh=d.warehouses||[]; setWarehouses(wh); setWarehouse(wh[0]||null); }).catch(()=>{}).finally(()=>setWhLoading(false));
     },[partner]);
 
-    const runBulkShip = async (ids) => {
-      const r = await fetch(`${API}/vendor/return-requests/bulk-ship`, {
-        method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
-        body: JSON.stringify({
-          request_ids: ids, direction, partner,
-          weight: parseFloat(weight)||0.5, length: parseFloat(length)||15, breadth: parseFloat(breadth)||12, height: parseFloat(height)||8,
-          warehouseId: warehouse?.id, warehouseName: warehouse?.name,
-        }),
-      });
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.error || 'Bulk ship failed');
-      return d.results || [];
+    useEffect(()=>{ setCoverage(null); }, [partner, weight, length, breadth, height]);
+
+    const applyPreset = (name) => {
+      const p = boxPresets.find(x=>x.name===name); if(!p) return;
+      setLength(String(p.length)); setBreadth(String(p.breadth)); setHeight(String(p.height));
+      if (p.weight) setWeight(String(p.weight));
     };
 
-    const createShipments = async () => {
-      if (!eligible.length) { setMsg({type:'error', text:'No eligible requests to ship.'}); return; }
-      if (!partner) { setMsg({type:'error', text:'Pick a courier partner first.'}); return; }
-      setCreating(true); setMsg(null); setResults(null);
-      try { setResults(await runBulkShip(eligible.map(rq=>rq.request_id))); }
-      catch(e) { setMsg({type:'error', text:e.message}); }
-      setCreating(false);
-    };
-
-    const retryFailed = async () => {
-      const failedIds = (results||[]).filter(r=>!r.success).map(r=>r.request_id);
-      if (!failedIds.length) return;
-      setCreating(true); setMsg(null);
+    const shipIds = async (ids, courierId) => {
+      if (!ids.length) return;
+      setShippingBusy(true); setMsg(null);
       try {
-        const newResults = await runBulkShip(failedIds);
-        const newById = Object.fromEntries(newResults.map(x=>[x.request_id,x]));
-        setResults(prev => prev.map(x => newById[x.request_id] ? newById[x.request_id] : x));
+        const r = await fetch(`${API}/vendor/return-requests/bulk-ship`, {
+          method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
+          body: JSON.stringify({
+            request_ids: ids, direction, partner,
+            weight: parseFloat(weight)||0.5, length: parseFloat(length)||15, breadth: parseFloat(breadth)||12, height: parseFloat(height)||8,
+            warehouseId: warehouse?.id, warehouseName: warehouse?.name,
+            courier_id: courierId || undefined,
+          }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Bulk ship failed');
+        setShipped(prev => {
+          const byId = Object.fromEntries(prev.map(x=>[x.request_id,x]));
+          for (const x of (d.results||[])) byId[x.request_id] = x;
+          return Object.values(byId);
+        });
+        setCoverage(null);
       } catch(e) { setMsg({type:'error', text:e.message}); }
-      setCreating(false);
+      setShippingBusy(false);
     };
 
-    const successCount = results ? results.filter(r=>r.success).length : 0;
-    const failCount = results ? results.filter(r=>!r.success).length : 0;
+    const checkAvailable = async () => {
+      if (!pendingList.length) return;
+      if (!partner) { setMsg({type:'error', text:'Pick a courier partner first.'}); return; }
+      setCoverageLoading(true); setMsg(null);
+      try {
+        const r = await fetch(`${API}/vendor/return-requests/bulk-ship/coverage`, {
+          method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
+          body: JSON.stringify({
+            request_ids: pendingList.map(rq=>rq.request_id), direction, partner,
+            weight: parseFloat(weight)||0.5, length: parseFloat(length)||15, breadth: parseFloat(breadth)||12, height: parseFloat(height)||8,
+          }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Coverage check failed');
+        setCoverage(d.results || {});
+      } catch(e) { setMsg({type:'error', text:e.message}); }
+      setCoverageLoading(false);
+    };
+
+    const courierStats = React.useMemo(() => {
+      if (!coverage) return [];
+      const byKey = new Map();
+      for (const rq of pendingList) {
+        const c = coverage[rq.request_id];
+        if (!c || c.error) continue;
+        const seen = new Set();
+        for (const rate of (c.rates||[])) {
+          const key = rate.courier_id != null ? String(rate.courier_id) : (rate.mode || rate.courier_name || partner);
+          if (seen.has(key)) continue; seen.add(key);
+          if (!byKey.has(key)) byKey.set(key, { key, label: rate.courier_name || rate.mode || partner, courierId: rate.courier_id, count:0, ids:[], totalCharge:0 });
+          const g = byKey.get(key);
+          g.count++; g.ids.push(rq.request_id); g.totalCharge += parseFloat(rate.charge)||0;
+        }
+      }
+      return [...byKey.values()].sort((a,b)=>b.count-a.count);
+    }, [coverage, pendingList, partner]);
+    const noCourierCount = coverage ? pendingList.filter(rq => { const c=coverage[rq.request_id]; return !c || c.error || !(c.rates||[]).length; }).length : 0;
+
+    const successCount = shipped.filter(r=>r.success).length;
+    const failed = shipped.filter(r=>!r.success);
 
     return (
       <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.6)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:999}} onClick={onClose}>
-        <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:20,width:600,maxWidth:'95vw',maxHeight:'88vh',overflowY:'auto'}} onClick={e=>e.stopPropagation()}>
+        <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:20,width:640,maxWidth:'95vw',maxHeight:'88vh',overflowY:'auto'}} onClick={e=>e.stopPropagation()}>
           <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12}}>
             <div style={{fontSize:14,fontWeight:700,color:'var(--text)'}}>📦 Bulk Ship — {requests.length} selected</div>
             <button onClick={onClose} style={{background:'none',border:'none',color:'var(--text-muted)',cursor:'pointer',fontSize:16}}>✕</button>
           </div>
 
-          {!results ? (
-            <>
-              <div style={{display:'inline-flex',gap:4,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:7,padding:3,marginBottom:12}}>
-                <button onClick={()=>setDirection('reverse')} style={{padding:'6px 12px',borderRadius:5,border:'none',cursor:'pointer',fontSize:12,fontWeight:700,fontFamily:'var(--font-family)',background:direction==='reverse'?'var(--green)':'transparent',color:direction==='reverse'?'var(--on-green)':'var(--text-muted)'}}>
-                  ↩ Reverse Pickup ({reverseCount})
+          <div style={{display:'inline-flex',gap:4,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:7,padding:3,marginBottom:12}}>
+            <button onClick={()=>{setDirection('reverse');setShipped([]);}} style={{padding:'6px 12px',borderRadius:5,border:'none',cursor:'pointer',fontSize:12,fontWeight:700,fontFamily:'var(--font-family)',background:direction==='reverse'?'var(--green)':'transparent',color:direction==='reverse'?'var(--on-green)':'var(--text-muted)'}}>
+              ↩ Reverse Pickup ({reverseCount})
+            </button>
+            <button onClick={()=>{setDirection('forward');setShipped([]);}} style={{padding:'6px 12px',borderRadius:5,border:'none',cursor:'pointer',fontSize:12,fontWeight:700,fontFamily:'var(--font-family)',background:direction==='forward'?'var(--green)':'transparent',color:direction==='forward'?'var(--on-green)':'var(--text-muted)'}}>
+              🔁 Replacement Dispatch ({forwardCount})
+            </button>
+          </div>
+
+          {excluded.length>0 && (
+            <details style={{marginBottom:12,fontSize:11,color:'var(--text-muted)'}}>
+              <summary style={{cursor:'pointer'}}>{excluded.length} of {requests.length} selected won't be included here</summary>
+              <div style={{marginTop:6,display:'flex',flexDirection:'column',gap:3}}>
+                {excluded.map(({rq,dir})=>(
+                  <div key={rq.request_id}>{rq.order_name} — {dir ? `is a ${dir==='reverse'?'pickup':'replacement'} request (switch tabs above)` : 'not ready yet (not approved / already shipped / item not received back)'}</div>
+                ))}
+              </div>
+            </details>
+          )}
+
+          <div style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'flex-end',marginBottom:10}}>
+            <div>
+              <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Partner</div>
+              <select value={partner} onChange={e=>setPartner(e.target.value)} style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:11}}>
+                {partners.length===0 && <option value="">No partners connected</option>}
+                {partners.map(p=><option key={p} value={p}>{p.charAt(0).toUpperCase()+p.slice(1)}</option>)}
+              </select>
+            </div>
+            <div style={{minWidth:160}}>
+              <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Warehouse{whLoading?' …':''}</div>
+              {warehouses.length>0 ? (
+                <select value={warehouse?.id||''} onChange={e=>setWarehouse(warehouses.find(w=>w.id===e.target.value)||null)} style={{width:'100%',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:11}}>
+                  {warehouses.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
+                </select>
+              ) : <div style={{fontSize:10,color:'var(--text-muted)',padding:'6px 0'}}>{whLoading?'Loading…':'—'}</div>}
+            </div>
+            {boxPresets.length>0 && (
+              <div>
+                <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Preset</div>
+                <select value="" onChange={e=>applyPreset(e.target.value)} style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:11}}>
+                  <option value="">— choose —</option>
+                  {boxPresets.map(p=><option key={p.name} value={p.name}>{p.name}</option>)}
+                </select>
+              </div>
+            )}
+          </div>
+
+          <div style={{display:'flex',gap:8,marginBottom:14}}>
+            <div><div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Weight (kg)</div><input value={weight} onChange={e=>setWeight(e.target.value)} style={{width:60,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 8px',color:'var(--text)',fontSize:11}}/></div>
+            <div><div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>L (cm)</div><input value={length} onChange={e=>setLength(e.target.value)} style={{width:60,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 8px',color:'var(--text)',fontSize:11}}/></div>
+            <div><div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>B (cm)</div><input value={breadth} onChange={e=>setBreadth(e.target.value)} style={{width:60,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 8px',color:'var(--text)',fontSize:11}}/></div>
+            <div><div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>H (cm)</div><input value={height} onChange={e=>setHeight(e.target.value)} style={{width:60,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 8px',color:'var(--text)',fontSize:11}}/></div>
+          </div>
+
+          {pendingList.length>0 && (
+            <div style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px',marginBottom:12}}>
+              <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:8}}>{pendingList.length} request{pendingList.length!==1?'s':''} still need{pendingList.length===1?'s':''} a shipment.</div>
+              <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+                <button className="btn btn-ghost btn-sm" disabled={coverageLoading || shippingBusy || !partner} onClick={checkAvailable}>
+                  {coverageLoading ? <><span className="spin">↻</span> Checking…</> : '🔍 Check Available Couriers'}
                 </button>
-                <button onClick={()=>setDirection('forward')} style={{padding:'6px 12px',borderRadius:5,border:'none',cursor:'pointer',fontSize:12,fontWeight:700,fontFamily:'var(--font-family)',background:direction==='forward'?'var(--green)':'transparent',color:direction==='forward'?'var(--on-green)':'var(--text-muted)'}}>
-                  🔁 Replacement Dispatch ({forwardCount})
+                <button className="btn btn-green btn-sm" disabled={shippingBusy || !partner} onClick={()=>shipIds(pendingList.map(rq=>rq.request_id))}>
+                  {shippingBusy ? <><span className="spin">↻</span> Shipping…</> : `⚡ Auto-Assign All (${pendingList.length})`}
                 </button>
               </div>
 
-              {excluded.length>0 && (
-                <details style={{marginBottom:12,fontSize:11,color:'var(--text-muted)'}}>
-                  <summary style={{cursor:'pointer'}}>{excluded.length} of {requests.length} selected won't be included here</summary>
-                  <div style={{marginTop:6,display:'flex',flexDirection:'column',gap:3}}>
-                    {excluded.map(({rq,dir})=>(
-                      <div key={rq.request_id}>{rq.order_name} — {dir ? `is a ${dir==='reverse'?'pickup':'replacement'} request (switch tabs above)` : 'not ready yet (not approved / already shipped / item not received back)'}</div>
+              {coverage && (
+                courierStats.length ? (
+                  <div style={{marginTop:10,display:'flex',flexDirection:'column',gap:6}}>
+                    {courierStats.map(s=>(
+                      <div key={s.key} style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,fontSize:11,background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 10px'}}>
+                        <span><strong>{s.label}</strong> — covers {s.count}/{pendingList.length}{s.count ? ` (~₹${Math.round(s.totalCharge/s.count)})` : ''}</span>
+                        <button className="btn btn-ghost btn-sm" disabled={shippingBusy} onClick={()=>shipIds(s.ids, s.courierId)}>Ship these {s.count}</button>
+                      </div>
                     ))}
+                    {noCourierCount>0 && <div style={{fontSize:10.5,color:'var(--text-muted)'}}>{noCourierCount} of these have no serviceable courier with {partner} — try a different partner or Auto-Assign.</div>}
                   </div>
-                </details>
+                ) : (
+                  <div style={{marginTop:10,fontSize:11,color:'var(--text-muted)'}}>No courier found serviceable for the remaining {pendingList.length} request{pendingList.length!==1?'s':''} with {partner} — try Auto-Assign or a different partner.</div>
+                )
               )}
+            </div>
+          )}
 
-              <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:10}}>{eligible.length} request{eligible.length!==1?'s':''} will be shipped.</div>
+          {msg && <div className={`alert alert-${msg.type}`} style={{marginBottom:12}}>{msg.type==='success'?'✓':'⚠'} {msg.text}</div>}
 
-              <div style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'flex-end',marginBottom:10}}>
-                <div>
-                  <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Partner</div>
-                  <select value={partner} onChange={e=>setPartner(e.target.value)} style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:11}}>
-                    {partners.length===0 && <option value="">No partners connected</option>}
-                    {partners.map(p=><option key={p} value={p}>{p.charAt(0).toUpperCase()+p.slice(1)}</option>)}
-                  </select>
-                </div>
-                <div style={{minWidth:160}}>
-                  <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Warehouse{whLoading?' …':''}</div>
-                  {warehouses.length>0 ? (
-                    <select value={warehouse?.id||''} onChange={e=>setWarehouse(warehouses.find(w=>w.id===e.target.value)||null)} style={{width:'100%',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:11}}>
-                      {warehouses.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
-                    </select>
-                  ) : <div style={{fontSize:10,color:'var(--text-muted)',padding:'6px 0'}}>{whLoading?'Loading…':'—'}</div>}
-                </div>
-              </div>
-
-              <div style={{display:'flex',gap:8,marginBottom:14}}>
-                <div><div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Weight (kg)</div><input value={weight} onChange={e=>setWeight(e.target.value)} style={{width:60,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 8px',color:'var(--text)',fontSize:11}}/></div>
-                <div><div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>L (cm)</div><input value={length} onChange={e=>setLength(e.target.value)} style={{width:60,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 8px',color:'var(--text)',fontSize:11}}/></div>
-                <div><div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>B (cm)</div><input value={breadth} onChange={e=>setBreadth(e.target.value)} style={{width:60,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 8px',color:'var(--text)',fontSize:11}}/></div>
-                <div><div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>H (cm)</div><input value={height} onChange={e=>setHeight(e.target.value)} style={{width:60,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 8px',color:'var(--text)',fontSize:11}}/></div>
-              </div>
-
-              {msg && <div className={`alert alert-${msg.type}`} style={{marginBottom:12}}>{msg.type==='success'?'✓':'⚠'} {msg.text}</div>}
-
-              <div style={{display:'flex',justifyContent:'flex-end',gap:8}}>
-                <button className="btn btn-ghost btn-sm" onClick={onClose}>Cancel</button>
-                <button className="btn btn-green btn-sm" disabled={creating || !eligible.length || !partner} onClick={createShipments}>
-                  {creating ? <><span className="spin">↻</span> Creating…</> : `Create ${eligible.length} Shipment${eligible.length!==1?'s':''}`}
-                </button>
-              </div>
-            </>
-          ) : (
+          {shipped.length>0 && (
             <>
-              <div style={{fontSize:12,fontWeight:700,marginBottom:10,color:failCount?'var(--yellow)':'var(--green)'}}>
-                {successCount} succeeded{failCount?`, ${failCount} failed`:''}
+              <div style={{fontSize:12,fontWeight:700,marginBottom:10,color:failed.length?'var(--yellow)':'var(--green)'}}>
+                {successCount} succeeded{failed.length?`, ${failed.length} failed`:''}
               </div>
-              <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:14,maxHeight:320,overflowY:'auto'}}>
-                {results.map(r=>(
+              <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:14,maxHeight:260,overflowY:'auto'}}>
+                {shipped.map(r=>(
                   <div key={r.request_id} style={{display:'flex',justifyContent:'space-between',gap:8,fontSize:11,background:'var(--bg-card2)',border:`1px solid ${r.success?'var(--green)':'var(--red)'}`,borderRadius:6,padding:'6px 10px'}}>
                     <span>{r.success?'✅':'❌'} {r.order_name||r.request_id}</span>
                     <span style={{color:'var(--text-muted)',textAlign:'right'}}>{r.success ? `${r.courier} · ${r.awb}` : r.error}</span>
                   </div>
                 ))}
               </div>
-              {msg && <div className={`alert alert-${msg.type}`} style={{marginBottom:12}}>{msg.type==='success'?'✓':'⚠'} {msg.text}</div>}
-              <div style={{display:'flex',justifyContent:'flex-end',gap:8}}>
-                {failCount>0 && <button className="btn btn-ghost btn-sm" disabled={creating} onClick={retryFailed}>{creating?<><span className="spin">↻</span> Retrying…</>:`↻ Retry ${failCount} Failed`}</button>}
-                <button className="btn btn-green btn-sm" onClick={onDone}>Done</button>
-              </div>
             </>
           )}
+
+          <div style={{display:'flex',justifyContent:'flex-end',gap:8}}>
+            {shipped.length===0 && <button className="btn btn-ghost btn-sm" onClick={onClose}>Cancel</button>}
+            {shipped.length>0 && <button className="btn btn-green btn-sm" onClick={onDone}>Done</button>}
+          </div>
         </div>
       </div>
     );

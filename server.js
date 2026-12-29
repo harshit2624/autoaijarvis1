@@ -34002,6 +34002,42 @@ async function shipmozoRateCheckForRR(creds, rr, { direction, weight, length, br
   };
 }
 
+// Shared rate-check core — one request's shipment against one partner's
+// creds, used by both the single-request rate-check endpoints and the
+// bulk-ship coverage endpoints below (so "which couriers can actually
+// serve this shipment" is answered identically everywhere it's asked).
+async function rrRateCheck(rr, { partner, creds, weight = 0.5, length = 15, breadth = 12, height = 8, pickup_location, direction = 'reverse', shipMode = 'Surface' }) {
+  if (partner === 'delhivery') {
+    // customer_pincode is never actually persisted on the RR doc at
+    // creation time — fall back to the live Shopify order if missing.
+    let destPin = rr.customer_pincode || '';
+    if (!destPin && rr.shopify_order_id) {
+      try {
+        const { order } = await shopifyREST(`/orders/${rr.shopify_order_id}.json?fields=id,shipping_address,billing_address`);
+        destPin = order?.shipping_address?.zip || order?.billing_address?.zip || '';
+      } catch {}
+    }
+    const originPin = resolveOriginPincode(creds, pickup_location);
+    if (!originPin) return { rates: [], error: 'No pincode saved for this pickup location — add one in Shipping Settings → Delhivery → pickup locations.' };
+    if (!destPin) return { rates: [], error: 'No pincode on file for this customer.' };
+    const md = parseFloat(weight) || 0.5;
+    const vol = (parseFloat(length)||15) * (parseFloat(breadth)||12) * (parseFloat(height)||8) / 5000;
+    const chargeable = Math.max(md, vol).toFixed(2);
+    // md must match the mode picked in the UI (Surface/Express), not
+    // always Surface, or the quote doesn't reflect what's actually booked.
+    const mdCode = shipMode === 'Express' ? 'E' : 'S';
+    const url = `https://track.delhivery.com/api/kinko/v1/invoice/charges/.json?md=${mdCode}&ss=Delivered&d_pin=${destPin}&o_pin=${originPin}&cgm=${Math.round(parseFloat(chargeable)*1000)}&pt=Pre-paid&cod=0`;
+    const r = await fetch(url, { headers: { Authorization: `Token ${creds.api_token}` } });
+    const d = await r.json();
+    return { rates: parseDelhiveryRates(d), chargeable_weight: chargeable };
+  }
+  if (partner === 'shipmozo') {
+    const result = await shipmozoRateCheckForRR(creds, rr, { direction, weight, length, breadth, height });
+    return result.error ? { rates: [], error: result.error } : { rates: result.rates };
+  }
+  return { rates: [], error: 'Rate check only available for Delhivery and ShipMozo' };
+}
+
 app.post("/admin/return-requests/:id/rate-check", requirePermission('returns'), async (req, res) => {
   try {
     const { partner, weight = 0.5, length = 15, breadth = 12, height = 8, pickup_location, destination = 'cc', direction = 'reverse', shipMode = 'Surface' } = req.body || {};
@@ -34012,41 +34048,40 @@ app.post("/admin/return-requests/:id/rate-check", requirePermission('returns'), 
       : await mdb.collection('global_shipping_creds').findOne({ partner });
     if (!credRow) return res.status(404).json({ error: `${partner} not connected${destination === 'vendor' ? ` for ${rr.vendor_name}` : ''}` });
     const creds = JSON.parse(credRow.credentials);
-
-    if (partner === 'delhivery') {
-      // customer_pincode is never actually persisted on the RR doc at
-      // creation time (same gap already fixed for the ShipMozo path above —
-      // see its comment) — Delhivery never got the same fallback, so it
-      // silently quoted against an empty d_pin and the rate check just
-      // never returned anything usable.
-      let destPin = rr.customer_pincode || '';
-      if (!destPin && rr.shopify_order_id) {
-        try {
-          const { order } = await shopifyREST(`/orders/${rr.shopify_order_id}.json?fields=id,shipping_address,billing_address`);
-          destPin = order?.shipping_address?.zip || order?.billing_address?.zip || '';
-        } catch {}
-      }
-      const originPin = resolveOriginPincode(creds, pickup_location);
-      if (!originPin) return res.status(400).json({ error: 'No pincode saved for this pickup location — add one in Shipping Settings → Delhivery → pickup locations.' });
-      const md = parseFloat(weight) || 0.5;
-      const vol = (parseFloat(length)||15) * (parseFloat(breadth)||12) * (parseFloat(height)||8) / 5000;
-      const chargeable = Math.max(md, vol).toFixed(2);
-      // Delhivery rate check API — md must match the mode picked in the UI
-      // (Surface/Express), not always Surface, or the quote doesn't reflect
-      // the shipment that's actually about to be booked.
-      const mdCode = shipMode === 'Express' ? 'E' : 'S';
-      const url = `https://track.delhivery.com/api/kinko/v1/invoice/charges/.json?md=${mdCode}&ss=Delivered&d_pin=${destPin}&o_pin=${originPin}&cgm=${Math.round(parseFloat(chargeable)*1000)}&pt=Pre-paid&cod=0`;
-      const r = await fetch(url, { headers: { Authorization: `Token ${creds.api_token}` } });
-      const d = await r.json();
-      const rates = parseDelhiveryRates(d);
-      return res.json({ rates, chargeable_weight: chargeable });
-    }
-    if (partner === 'shipmozo') {
-      const result = await shipmozoRateCheckForRR(creds, rr, { direction, weight, length, breadth, height });
-      return res.json(result.error ? { rates: [], error: result.error } : { rates: result.rates });
-    }
-    res.json({ rates: [], message: 'Rate check only available for Delhivery and ShipMozo' });
+    const result = await rrRateCheck(rr, { partner, creds, weight, length, breadth, height, pickup_location, direction, shipMode });
+    res.json(result);
   } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── Admin: per-request courier coverage for a bulk-ship batch ───────────
+// "Check available couriers" for the Bulk Ship modal — unlike the generic
+// courier-name dropdown it replaces (ShipSagar's full tracked-courier
+// list, unrelated to whether THIS partner can actually serve THESE
+// shipments), this calls the real rate-check per request and reports
+// which couriers are serviceable for which subset, so admin can book a
+// covered subset with one courier even when no single courier covers the
+// whole batch — then repeat for the remainder with a different courier,
+// or fall back to plain auto-assign for whatever's left.
+app.post("/admin/return-requests/bulk-ship/coverage", requirePermission('returns'), async (req, res) => {
+  try {
+    const { request_ids, direction, partner, destination = 'cc', weight, length, breadth, height, shipMode, pickup_location } = req.body || {};
+    if (!Array.isArray(request_ids) || !request_ids.length) return res.status(400).json({ error: 'request_ids array required' });
+    if (!direction || !partner) return res.status(400).json({ error: 'direction and partner required' });
+
+    const results = {};
+    for (const requestId of request_ids) {
+      const rr = await mdb.collection('return_requests').findOne({ request_id: requestId }, { projection: { _id: 0 } });
+      if (!rr) { results[requestId] = { rates: [], error: 'Request not found' }; continue; }
+      const credRow = destination === 'vendor'
+        ? await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: rr.vendor_name, partner, active: 1 })
+        : await mdb.collection('global_shipping_creds').findOne({ partner });
+      if (!credRow) { results[requestId] = { rates: [], error: `${partner} not connected${destination === 'vendor' ? ` for ${rr.vendor_name}` : ''}` }; continue; }
+      const creds = JSON.parse(credRow.credentials);
+      results[requestId] = await rrRateCheck(rr, { partner, creds, weight, length, breadth, height, pickup_location, direction, shipMode }).catch(e => ({ rates: [], error: e.message }));
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    res.json({ results });
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 // ── Shared finalize step for a just-created RR shipment (courier-API path)
@@ -34259,34 +34294,32 @@ app.post("/vendor/return-requests/:id/rate-check", vendorAuth, async (req, res) 
     const credRow = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: req.vendor, partner, active: 1 });
     if (!credRow) return res.status(404).json({ error: `${partner} not connected` });
     const creds = JSON.parse(credRow.credentials);
-    if (partner === 'delhivery') {
-      // Same missing fallback as the admin-side rate-check — customer_pincode
-      // is rarely persisted on the RR doc itself, so pull it from the live
-      // Shopify order when it's not there.
-      let destPin = rr.customer_pincode || '';
-      if (!destPin && rr.shopify_order_id) {
-        try {
-          const { order } = await shopifyREST(`/orders/${rr.shopify_order_id}.json?fields=id,shipping_address,billing_address`);
-          destPin = order?.shipping_address?.zip || order?.billing_address?.zip || '';
-        } catch {}
-      }
-      const originPin = creds.return_pincode || creds.pickup_pincode || '';
-      const md = parseFloat(weight) || 0.5;
-      const vol = (parseFloat(length)||15) * (parseFloat(breadth)||12) * (parseFloat(height)||8) / 5000;
-      const chargeable = Math.max(md, vol).toFixed(2);
-      const mdCode = shipMode === 'Express' ? 'E' : 'S';
-      const url = `https://track.delhivery.com/api/kinko/v1/invoice/charges/.json?md=${mdCode}&ss=Delivered&d_pin=${destPin}&o_pin=${originPin}&cgm=${Math.round(parseFloat(chargeable)*1000)}&pt=Pre-paid&cod=0`;
-      const r = await fetch(url, { headers: { Authorization: `Token ${creds.api_token}` } });
-      const d = await r.json();
-      const rates = parseDelhiveryRates(d);
-      return res.json({ rates, chargeable_weight: chargeable });
-    }
-    if (partner === 'shipmozo') {
-      const result = await shipmozoRateCheckForRR(creds, rr, { direction, weight, length, breadth, height });
-      return res.json(result.error ? { rates: [], error: result.error } : { rates: result.rates });
-    }
-    res.json({ rates: [], message: 'Rate check only available for Delhivery and ShipMozo' });
+    const result = await rrRateCheck(rr, { partner, creds, weight, length, breadth, height, direction, shipMode });
+    res.json(result);
   } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── Vendor: per-request courier coverage for a bulk-ship batch ──────────
+// Same idea as the admin coverage endpoint, vendor-scoped.
+app.post("/vendor/return-requests/bulk-ship/coverage", vendorAuth, async (req, res) => {
+  try {
+    const { request_ids, direction, partner, weight, length, breadth, height, shipMode } = req.body || {};
+    if (!Array.isArray(request_ids) || !request_ids.length) return res.status(400).json({ error: 'request_ids array required' });
+    if (!direction || !partner) return res.status(400).json({ error: 'direction and partner required' });
+
+    const vendorRegex = new RegExp('^' + req.vendor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
+    const credRow = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: req.vendor, partner, active: 1 });
+    const results = {};
+    for (const requestId of request_ids) {
+      const rr = await mdb.collection('return_requests').findOne({ request_id: requestId, vendor_name: { $regex: vendorRegex } }, { projection: { _id: 0 } });
+      if (!rr) { results[requestId] = { rates: [], error: 'Request not found' }; continue; }
+      if (!credRow) { results[requestId] = { rates: [], error: `${partner} not connected` }; continue; }
+      const creds = JSON.parse(credRow.credentials);
+      results[requestId] = await rrRateCheck(rr, { partner, creds, weight, length, breadth, height, direction, shipMode }).catch(e => ({ rates: [], error: e.message }));
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    res.json({ results });
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 // Vendor-scoped counterpart to createAndFinalizeAdminRRShipment — only
