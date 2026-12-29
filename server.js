@@ -34049,28 +34049,80 @@ app.post("/admin/return-requests/:id/rate-check", requirePermission('returns'), 
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post("/admin/return-requests/:id/create-shipment", requirePermission('returns'), async (req, res) => {
+// ── Shared finalize step for a just-created RR shipment (courier-API path)
+// ───────────────────────────────────────────────────────────────────────
+// One place for every post-creation side effect (save field, ShipSagar
+// push+register, email, customer WA, vendor WA when ADMIN booked it on
+// their behalf, status advance/history, auto-QC-on-forward-dispatch) so
+// the single-request endpoints (admin/vendor) and the bulk-ship endpoints
+// below can never drift out of sync — each used to hand-roll its own copy
+// of this exact block.
+async function finalizeRRShipmentCreated({ rr, direction, result, partner, destination, actor, draftField }) {
+  const field = direction === 'reverse' ? 'reverse_shipment' : 'forward_shipment';
+  await mdb.collection('return_requests').updateOne(
+    { request_id: rr.request_id },
+    { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: actor, ...(destination ? { destination } : {}), created_at: new Date().toISOString(), ...(direction === 'forward' ? { stage: 'pickup' } : {}) }, updated_at: new Date().toISOString() }, $unset: { [draftField]: '' } }
+  );
+  // ShipSagar stays the PRIMARY/active tracker here too — ShipMozo's own
+  // tracking is just logged alongside it in parallel (see
+  // shipmozoRegisterTracking) for a few weeks of comparison.
+  if (partner === 'shipmozo') {
+    shipmozoRegisterTracking({ request_id: rr.request_id, direction, vendor_name: rr.vendor_name, awb: result.awb, smOrderId: result.smOrderId, courier: result.courier, credsSource: actor === 'vendor' ? 'vendor' : (destination === 'vendor' ? 'vendor' : 'global') }).catch(() => {});
+  }
+  // Suffixed (-RET/-EXC) so this doesn't show the same ShipSagar "Order
+  // No" as the order's own forward dispatch.
+  shipsagarPushShipment({ awb: result.awb, courierCode: result.courier, orderNo: `${rr.order_name || rr.request_id}-${direction === 'reverse' ? 'RET' : 'EXC'}`, customerName: rr.customer_name || '', email: rr.customer_email || '', mobileNo: (rr.customer_phone || '').replace(/\D/g,'').slice(-10) }).catch(() => {});
+  sendRRShipmentEmail(rr, direction, result.awb, result.courier);
+  if (direction === 'reverse') {
+    sendRRWANotif(rr, 'pickup_scheduled', { awb: result.awb, courier: result.courier }).catch(() => {});
+    if (actor === 'admin') sendRRVendorWANotif(rr, 'pickup_generated', { awb: result.awb, courier: result.courier }).catch(() => {});
+    await rrAdvanceStatus(rr, 'pickup_scheduled', `Shipment booked via ${partner} by ${actor} — AWB ${result.awb}`, actor);
+  } else {
+    sendRRWANotif(rr, 'exchange_dispatched', { awb: result.awb, courier: result.courier }).catch(() => {});
+    if (actor === 'admin') sendRRVendorWANotif(rr, 'replacement_generated', { awb: result.awb, courier: result.courier }).catch(() => {});
+    await rrPushHistory(rr.request_id, { event: 'forward_shipment_created', note: `Shipment booked via ${partner} by ${actor} — AWB ${result.awb}`, source: actor });
+    maybeAutoQcOnForwardDispatch(rr).catch(() => {});
+  }
+}
+
+// Eligibility check shared by the bulk-ship endpoints below — mirrors the
+// Returns page's own RR_PILLS predicates for the reverse ("Return/Exchange
+// Pending", pre-"Awaiting Pickup") and forward ("Ship Replacement") buckets
+// exactly, so "eligible for bulk shipping" means the same thing server-side
+// as what the UI shows the user as selectable. Re-checked here (not just
+// trusted from the client) since the page's `requests` state can be a few
+// seconds stale by the time a bulk action actually submits.
+function rrBulkShipEligible(rr, direction) {
+  if (direction === 'reverse') return !rr.reverse_shipment && rr.status === 'approved';
+  if (direction === 'forward') {
+    return rr.type === 'exchange' && !rr.forward_shipment &&
+      (rr.received_at_cc || rr.received_at_vendor || rr.reverse_delivered_at) &&
+      !['completed', 'rejected', 'cancelled'].includes(rr.status);
+  }
+  return false;
+}
+
+// Books ONE request's shipment via courier API and finalizes it — the
+// common body of both the single-request and bulk create-shipment
+// endpoints (admin variant; see createAndFinalizeVendorRRShipment below
+// for the vendor variant). Returns {success:true,awb,courier} or
+// {success:false,error} — never throws, so a bulk loop's one bad row can
+// never take the rest of the batch down with it.
+async function createAndFinalizeAdminRRShipment(requestId, { direction, partner, weight, length, breadth, height, shipMode, warehouseId, warehouseName, destination, courier_id, requireEligible }) {
   try {
-    const { direction, partner, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', warehouseId, warehouseName, destination = 'cc', courier_id } = req.body || {};
-    if (!direction || !partner) return res.status(400).json({ error: 'direction and partner required' });
-    if (!['reverse','forward'].includes(direction)) return res.status(400).json({ error: 'direction must be reverse or forward' });
+    const rr = await mdb.collection('return_requests').findOne({ request_id: requestId }, { projection: { _id: 0 } });
+    if (!rr) return { success: false, request_id: requestId, error: 'Request not found' };
+    if (direction === 'forward' && rr.type !== 'exchange') return { success: false, request_id: requestId, order_name: rr.order_name, error: 'Forward shipment only valid for exchange requests' };
+    if (requireEligible && !rrBulkShipEligible(rr, direction)) {
+      return { success: false, request_id: requestId, order_name: rr.order_name, error: direction === 'reverse' ? 'Not approved, or already has a pickup shipment' : 'Not ready for replacement (item not back yet, or already has a forward shipment)' };
+    }
 
-    const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id }, { projection: { _id: 0 } });
-    if (!rr) return res.status(404).json({ error: 'Request not found' });
-    if (direction === 'forward' && rr.type !== 'exchange') return res.status(400).json({ error: 'Forward shipment only valid for exchange requests' });
-
-    // "CC Inventory" (default) books through CROSCROW's own platform account
-    // — the return physically comes back to CC's own warehouse. "Vendor
-    // Inventory" books through the VENDOR's own connected account instead,
-    // same pattern bulk-ship uses for admin acting on a vendor's behalf —
-    // the return goes straight back to the vendor, never touching CC stock.
     const credRow = destination === 'vendor'
       ? await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: rr.vendor_name, partner, active: 1 })
       : await mdb.collection('global_shipping_creds').findOne({ partner });
-    if (!credRow) return res.status(404).json({ error: `${partner} not connected${destination === 'vendor' ? ` for ${rr.vendor_name}` : ''}. Go to Shipping Settings.` });
+    if (!credRow) return { success: false, request_id: requestId, order_name: rr.order_name, error: `${partner} not connected${destination === 'vendor' ? ` for ${rr.vendor_name}` : ''}` };
     const creds = JSON.parse(credRow.credentials);
 
-    // For reverse, also pull customer address from Shopify order if not on RR doc
     if (!rr.customer_address1 || !rr.customer_phone) {
       try {
         const { order } = await shopifyREST(`/orders/${rr.shopify_order_id}.json?fields=id,shipping_address,billing_address,phone`);
@@ -34094,50 +34146,70 @@ app.post("/admin/return-requests/:id/create-shipment", requirePermission('return
 
     let result;
     try {
-      result = await createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode: shipMode||'Surface', warehouseId, warehouseName, courierId: courier_id, existingSmOrderId });
+      result = await createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode: shipMode || 'Surface', warehouseId, warehouseName, courierId: courier_id, existingSmOrderId });
     } catch (shipErr) {
       if (shipErr.smOrderId) {
         await mdb.collection('return_requests').updateOne(
-          { request_id: req.params.id },
+          { request_id: requestId },
           { $set: { [draftField]: { sm_order_id: shipErr.smOrderId, partner, created_at: new Date().toISOString() } } }
         );
       }
-      throw shipErr;
+      return { success: false, request_id: requestId, order_name: rr.order_name, error: shipErr.message || 'Shipment creation failed' };
     }
 
-    // Save AWB to return_request doc, clear the draft now that it succeeded
-    const field = direction === 'reverse' ? 'reverse_shipment' : 'forward_shipment';
-    await mdb.collection('return_requests').updateOne(
-      { request_id: req.params.id },
-      { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'admin', destination, created_at: new Date().toISOString(), ...(direction === 'forward' ? { stage: 'pickup' } : {}) }, updated_at: new Date().toISOString() }, $unset: { [draftField]: '' } }
-    );
-    // ShipSagar stays the PRIMARY/active tracker here too — ShipMozo's own
-    // tracking is just logged alongside it in parallel (see
-    // shipmozoRegisterTracking) for a few weeks of comparison.
-    if (partner === 'shipmozo') {
-      shipmozoRegisterTracking({ request_id: rr.request_id, direction, vendor_name: rr.vendor_name, awb: result.awb, smOrderId: result.smOrderId, courier: result.courier, credsSource: destination === 'vendor' ? 'vendor' : 'global' }).catch(() => {});
-    }
-    // Suffixed (-RET/-EXC) so this doesn't show the same ShipSagar "Order
-    // No" as the order's own forward dispatch.
-    shipsagarPushShipment({ awb: result.awb, courierCode: result.courier, orderNo: `${rr.order_name || rr.request_id}-${direction === 'reverse' ? 'RET' : 'EXC'}`, customerName: rr.customer_name || '', email: rr.customer_email || '', mobileNo: (rr.customer_phone || '').replace(/\D/g,'').slice(-10) }).catch(() => {});
-    sendRRShipmentEmail(rr, direction, result.awb, result.courier);
-    if (direction === 'reverse') {
-      sendRRWANotif(rr, 'pickup_scheduled', { awb: result.awb, courier: result.courier }).catch(() => {});
-      sendRRVendorWANotif(rr, 'pickup_generated', { awb: result.awb, courier: result.courier }).catch(() => {});
-      await rrAdvanceStatus(rr, 'pickup_scheduled', `Shipment booked via ${partner} — AWB ${result.awb}`, 'admin');
-    }
-    if (direction === 'forward') {
-      sendRRWANotif(rr, 'exchange_dispatched', { awb: result.awb, courier: result.courier }).catch(() => {});
-      sendRRVendorWANotif(rr, 'replacement_generated', { awb: result.awb, courier: result.courier }).catch(() => {});
-      await rrPushHistory(rr.request_id, { event: 'forward_shipment_created', note: `Shipment booked via ${partner} — AWB ${result.awb}`, source: 'admin' });
-      maybeAutoQcOnForwardDispatch(rr).catch(() => {});
-    }
-    res.json({ success: true, awb: result.awb, courier: result.courier });
+    await finalizeRRShipmentCreated({ rr, direction, result, partner, destination, actor: 'admin', draftField });
+    return { success: true, request_id: requestId, order_name: rr.order_name, awb: result.awb, courier: result.courier };
   } catch (err) {
-    console.error('❌ admin create-shipment RR:', err.message);
-    waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nRR SHIPMENT CREATE FAILED\n────────────────\nREQUEST ${req.params.id}\nREASON  ${err.message || 'Unknown error (no message) — check server logs.'}\n\`\`\``).catch(() => {});
-    res.status(500).json({ error: err.message || 'Shipment creation failed — see admin WhatsApp alert for the exact reason.' });
+    return { success: false, request_id: requestId, error: err.message || 'Unknown error' };
   }
+}
+
+app.post("/admin/return-requests/:id/create-shipment", requirePermission('returns'), async (req, res) => {
+  const { direction, partner, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', warehouseId, warehouseName, destination = 'cc', courier_id } = req.body || {};
+  if (!direction || !partner) return res.status(400).json({ error: 'direction and partner required' });
+  if (!['reverse','forward'].includes(direction)) return res.status(400).json({ error: 'direction must be reverse or forward' });
+  const r = await createAndFinalizeAdminRRShipment(req.params.id, { direction, partner, weight, length, breadth, height, shipMode, warehouseId, warehouseName, destination, courier_id, requireEligible: false });
+  if (r.success) return res.json({ success: true, awb: r.awb, courier: r.courier });
+  console.error('❌ admin create-shipment RR:', r.error);
+  waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nRR SHIPMENT CREATE FAILED\n────────────────\nREQUEST ${req.params.id}\nREASON  ${r.error || 'Unknown error (no message) — check server logs.'}\n\`\`\``).catch(() => {});
+  res.status(500).json({ error: r.error || 'Shipment creation failed — see admin WhatsApp alert for the exact reason.' });
+});
+
+// ── Admin: BULK create shipments for return/exchange requests ───────────
+// The bulk-action counterpart to the single endpoint above — books a
+// courier-API shipment for every request_id given, one at a time
+// (sequential with a short pause between each, not Promise.all — these
+// are real external API calls, several per request, and hammering a
+// courier's API in parallel is how rate-limit errors get misread as
+// random failures). Every row is independent: one failure never aborts
+// the rest of the batch, and every row's success/failure comes back in
+// the response for the UI to render as a results table. `direction` is
+// fixed for the whole batch (reverse pickups and forward replacements
+// need different serviceability checks, so mixing them in one call would
+// silently apply the wrong one to half the rows) — the UI is expected to
+// only ever send ids that are actually that direction's eligible bucket,
+// but `requireEligible: true` here re-validates that server-side anyway,
+// since the page's own list can be a few seconds stale.
+app.post("/admin/return-requests/bulk-ship", requirePermission('returns'), async (req, res) => {
+  try {
+    const { request_ids, direction, partner, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', warehouseId, warehouseName, destination = 'cc', courier_id } = req.body || {};
+    if (!Array.isArray(request_ids) || !request_ids.length) return res.status(400).json({ error: 'request_ids array required' });
+    if (request_ids.length > 200) return res.status(400).json({ error: 'Max 200 requests per bulk run.' });
+    if (!direction || !partner) return res.status(400).json({ error: 'direction and partner required' });
+    if (!['reverse','forward'].includes(direction)) return res.status(400).json({ error: 'direction must be reverse or forward' });
+
+    const results = [];
+    for (const requestId of request_ids) {
+      const r = await createAndFinalizeAdminRRShipment(requestId, { direction, partner, weight, length, breadth, height, shipMode, warehouseId, warehouseName, destination, courier_id, requireEligible: true });
+      results.push(r);
+      await new Promise(resolve => setTimeout(resolve, 350));
+    }
+    const failed = results.filter(r => !r.success);
+    if (failed.length) {
+      waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nBULK RR SHIPMENT — ${results.length - failed.length}/${results.length} OK\n────────────────\n${failed.slice(0, 10).map(f => `${f.order_name || f.request_id}: ${f.error}`).join('\n')}${failed.length > 10 ? `\n…and ${failed.length - 10} more` : ''}\n\`\`\``).catch(() => {});
+    }
+    res.json({ results });
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 // ── Vendor: create shipment for return/exchange request ────────────────────
@@ -34217,20 +34289,22 @@ app.post("/vendor/return-requests/:id/rate-check", vendorAuth, async (req, res) 
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post("/vendor/return-requests/:id/create-shipment", vendorAuth, async (req, res) => {
+// Vendor-scoped counterpart to createAndFinalizeAdminRRShipment — only
+// ever resolves creds from vendor_shipping_partners for THIS vendor, and
+// every DB lookup is scoped by vendor_name so one vendor's bulk run can
+// never touch another vendor's request even if a stray id got mixed in.
+async function createAndFinalizeVendorRRShipment(vendorName, requestId, { direction, partner, weight, length, breadth, height, shipMode, warehouseId, warehouseName, courier_id, requireEligible }) {
   try {
-    const { direction, partner, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', warehouseId, warehouseName, courier_id } = req.body || {};
-    if (!direction || !partner) return res.status(400).json({ error: 'direction and partner required' });
-    if (!['reverse','forward'].includes(direction)) return res.status(400).json({ error: 'direction must be reverse or forward' });
+    const vendorRegex = new RegExp('^' + vendorName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
+    const rr = await mdb.collection('return_requests').findOne({ request_id: requestId, vendor_name: { $regex: vendorRegex } }, { projection: { _id: 0 } });
+    if (!rr) return { success: false, request_id: requestId, error: 'Request not found' };
+    if (direction === 'forward' && rr.type !== 'exchange') return { success: false, request_id: requestId, order_name: rr.order_name, error: 'Forward shipment only valid for exchange requests' };
+    if (requireEligible && !rrBulkShipEligible(rr, direction)) {
+      return { success: false, request_id: requestId, order_name: rr.order_name, error: direction === 'reverse' ? 'Not approved, or already has a pickup shipment' : 'Not ready for replacement (item not back yet, or already has a forward shipment)' };
+    }
 
-    const vendorRegex = new RegExp('^' + req.vendor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i');
-    const rr = await mdb.collection('return_requests').findOne({ request_id: req.params.id, vendor_name: { $regex: vendorRegex } }, { projection: { _id: 0 } });
-    if (!rr) return res.status(404).json({ error: 'Request not found' });
-    if (direction === 'forward' && rr.type !== 'exchange') return res.status(400).json({ error: 'Forward shipment only valid for exchange requests' });
-
-    // Get creds — vendor uses vendor_shipping_partners
-    const credRow = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: req.vendor, partner, active: 1 });
-    if (!credRow) return res.status(404).json({ error: `${partner} not connected. Go to Shipping Settings.` });
+    const credRow = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: vendorName, partner, active: 1 });
+    if (!credRow) return { success: false, request_id: requestId, order_name: rr.order_name, error: `${partner} not connected` };
     const creds = JSON.parse(credRow.credentials);
 
     if (!rr.customer_address1 || !rr.customer_phone) {
@@ -34255,46 +34329,55 @@ app.post("/vendor/return-requests/:id/create-shipment", vendorAuth, async (req, 
 
     let result;
     try {
-      result = await createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode: shipMode||'Surface', warehouseId, warehouseName, courierId: courier_id, existingSmOrderId });
+      result = await createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode: shipMode || 'Surface', warehouseId, warehouseName, courierId: courier_id, existingSmOrderId });
     } catch (shipErr) {
       if (shipErr.smOrderId) {
         await mdb.collection('return_requests').updateOne(
-          { request_id: req.params.id },
+          { request_id: requestId },
           { $set: { [draftField]: { sm_order_id: shipErr.smOrderId, partner, created_at: new Date().toISOString() } } }
         );
       }
-      throw shipErr;
+      return { success: false, request_id: requestId, order_name: rr.order_name, error: shipErr.message || 'Shipment creation failed' };
     }
 
-    const field = direction === 'reverse' ? 'reverse_shipment' : 'forward_shipment';
-    await mdb.collection('return_requests').updateOne(
-      { request_id: req.params.id },
-      { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: 'vendor', created_at: new Date().toISOString(), ...(direction === 'forward' ? { stage: 'pickup' } : {}) }, updated_at: new Date().toISOString() }, $unset: { [draftField]: '' } }
-    );
-    // ShipSagar stays the PRIMARY/active tracker here too — ShipMozo's own
-    // tracking is just logged alongside it in parallel (see
-    // shipmozoRegisterTracking) for a few weeks of comparison.
-    if (partner === 'shipmozo') {
-      shipmozoRegisterTracking({ request_id: rr.request_id, direction, vendor_name: req.vendor, awb: result.awb, smOrderId: result.smOrderId, courier: result.courier, credsSource: 'vendor' }).catch(() => {});
-    }
-    // Suffixed (-RET/-EXC) so this doesn't show the same ShipSagar "Order
-    // No" as the order's own forward dispatch.
-    shipsagarPushShipment({ awb: result.awb, courierCode: result.courier, orderNo: `${rr.order_name || rr.request_id}-${direction === 'reverse' ? 'RET' : 'EXC'}`, customerName: rr.customer_name || '', email: rr.customer_email || '', mobileNo: (rr.customer_phone || '').replace(/\D/g,'').slice(-10) }).catch(() => {});
-    sendRRShipmentEmail(rr, direction, result.awb, result.courier);
-    if (direction === 'reverse') {
-      sendRRWANotif(rr, 'pickup_scheduled', { awb: result.awb, courier: result.courier }).catch(() => {});
-      await rrAdvanceStatus(rr, 'pickup_scheduled', `Shipment booked via ${partner} by vendor — AWB ${result.awb}`, 'vendor');
-    } else {
-      sendRRWANotif(rr, 'exchange_dispatched', { awb: result.awb, courier: result.courier }).catch(() => {});
-      await rrPushHistory(rr.request_id, { event: 'forward_shipment_created', note: `Shipment booked via ${partner} by vendor — AWB ${result.awb}`, source: 'vendor' });
-      maybeAutoQcOnForwardDispatch(rr).catch(() => {});
-    }
-    res.json({ success: true, awb: result.awb, courier: result.courier });
+    await finalizeRRShipmentCreated({ rr, direction, result, partner, destination: 'vendor', actor: 'vendor', draftField });
+    return { success: true, request_id: requestId, order_name: rr.order_name, awb: result.awb, courier: result.courier };
   } catch (err) {
-    console.error('❌ vendor create-shipment RR:', err.message);
-    waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nRR SHIPMENT CREATE FAILED\n(vendor: ${req.vendor})\n────────────────\nREQUEST ${req.params.id}\nREASON  ${err.message || 'Unknown error (no message) — check server logs.'}\n\`\`\``).catch(() => {});
-    res.status(500).json({ error: err.message || 'Shipment creation failed — see admin WhatsApp alert for the exact reason.' });
+    return { success: false, request_id: requestId, error: err.message || 'Unknown error' };
   }
+}
+
+app.post("/vendor/return-requests/:id/create-shipment", vendorAuth, async (req, res) => {
+  const { direction, partner, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', warehouseId, warehouseName, courier_id } = req.body || {};
+  if (!direction || !partner) return res.status(400).json({ error: 'direction and partner required' });
+  if (!['reverse','forward'].includes(direction)) return res.status(400).json({ error: 'direction must be reverse or forward' });
+  const r = await createAndFinalizeVendorRRShipment(req.vendor, req.params.id, { direction, partner, weight, length, breadth, height, shipMode, warehouseId, warehouseName, courier_id, requireEligible: false });
+  if (r.success) return res.json({ success: true, awb: r.awb, courier: r.courier });
+  console.error('❌ vendor create-shipment RR:', r.error);
+  waAdminAlert(`\`\`\`\n▪ C R O S C R O W ▪\nRR SHIPMENT CREATE FAILED\n(vendor: ${req.vendor})\n────────────────\nREQUEST ${req.params.id}\nREASON  ${r.error || 'Unknown error (no message) — check server logs.'}\n\`\`\``).catch(() => {});
+  res.status(500).json({ error: r.error || 'Shipment creation failed — see admin WhatsApp alert for the exact reason.' });
+});
+
+// ── Vendor: BULK create shipments for return/exchange requests ──────────
+// Same shape as the admin bulk endpoint, vendor-scoped. Sequential with a
+// short pause between each (real external courier API calls), one bad
+// row never aborts the rest of the batch.
+app.post("/vendor/return-requests/bulk-ship", vendorAuth, async (req, res) => {
+  try {
+    const { request_ids, direction, partner, weight = 0.5, length = 15, breadth = 12, height = 8, shipMode = 'Surface', warehouseId, warehouseName, courier_id } = req.body || {};
+    if (!Array.isArray(request_ids) || !request_ids.length) return res.status(400).json({ error: 'request_ids array required' });
+    if (request_ids.length > 200) return res.status(400).json({ error: 'Max 200 requests per bulk run.' });
+    if (!direction || !partner) return res.status(400).json({ error: 'direction and partner required' });
+    if (!['reverse','forward'].includes(direction)) return res.status(400).json({ error: 'direction must be reverse or forward' });
+
+    const results = [];
+    for (const requestId of request_ids) {
+      const r = await createAndFinalizeVendorRRShipment(req.vendor, requestId, { direction, partner, weight, length, breadth, height, shipMode, warehouseId, warehouseName, courier_id, requireEligible: true });
+      results.push(r);
+      await new Promise(resolve => setTimeout(resolve, 350));
+    }
+    res.json({ results });
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 // ── Admin: get vendor return config ──────────────────────────────────────

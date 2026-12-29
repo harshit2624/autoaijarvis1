@@ -8212,6 +8212,235 @@
     );
   }
 
+  // Bulk-ship a checked selection of return/exchange requests in one go —
+  // the Returns-page counterpart to the Orders page's Bulk Shipping tool.
+  // Scoped to ONE direction per run (reverse pickup vs forward replacement
+  // dispatch need different courier serviceability checks — customer↔
+  // warehouse roles are swapped between the two), and when shipping to
+  // Vendor Inventory with a mixed-vendor selection, to ONE vendor per run
+  // (credentials differ per vendor) — both are UX guardrails on top of the
+  // server already re-validating eligibility and resolving creds per row,
+  // not the only thing keeping this safe.
+  function RRBulkShipModal({ token, requests, onClose, onDone }) {
+    const bulkShipDirection = rq => {
+      if (!rq.reverse_shipment && rq.status === 'approved') return 'reverse';
+      if (rq.type==='exchange' && !rq.forward_shipment && (rq.received_at_cc||rq.received_at_vendor||rq.reverse_delivered_at) && !['completed','rejected','cancelled'].includes(rq.status)) return 'forward';
+      return null;
+    };
+    const withDir = requests.map(rq => ({ rq, dir: bulkShipDirection(rq) }));
+    const reverseCount = withDir.filter(x=>x.dir==='reverse').length;
+    const forwardCount = withDir.filter(x=>x.dir==='forward').length;
+    const [direction, setDirection] = useState(reverseCount>=forwardCount ? 'reverse' : 'forward');
+    const eligible = withDir.filter(x=>x.dir===direction).map(x=>x.rq);
+    const excluded = withDir.filter(x=>x.dir!==direction);
+
+    const [destination, setDestination] = useState('cc');
+    const vendorNames = [...new Set(eligible.map(rq=>rq.vendor_name))];
+    const multiVendor = vendorNames.length > 1;
+    const [vendorScope, setVendorScope] = useState('');
+    const finalList = destination==='vendor'
+      ? (multiVendor ? (vendorScope ? eligible.filter(rq=>rq.vendor_name===vendorScope) : []) : eligible)
+      : eligible;
+    const vendorForPartners = destination==='vendor' ? (vendorScope || vendorNames[0] || '') : '';
+
+    const [partners, setPartners] = useState([]);
+    const [partner, setPartner] = useState('');
+    const [weight, setWeight] = useState('0.5');
+    const [length, setLength] = useState('15');
+    const [breadth, setBreadth] = useState('12');
+    const [height, setHeight] = useState('8');
+    const [warehouses, setWarehouses] = useState([]);
+    const [warehouse, setWarehouse] = useState(null);
+    const [whLoading, setWhLoading] = useState(false);
+    const [courier, setCourier] = useState('');
+    const [ssCouriers, setSsCouriers] = useState([]);
+    const [creating, setCreating] = useState(false);
+    const [results, setResults] = useState(null);
+    const [msg, setMsg] = useState(null);
+
+    useEffect(()=>{
+      fetch(`${API}/admin/shipsagar/couriers`,{headers:{Authorization:`Bearer ${token}`}})
+        .then(r=>r.json()).then(d=>{ const list=d.getCourier||[]; if(list.length && (list[0].CourierName||list[0].CourierCode)) setSsCouriers(list); }).catch(()=>{});
+    },[]);
+
+    useEffect(()=>{
+      setPartners([]); setPartner('');
+      if (destination==='vendor' && multiVendor && !vendorScope) return;
+      const url = destination === 'vendor'
+        ? `${API}/admin/bulk-ship/shipping-partners?vendor_name=${encodeURIComponent(vendorForPartners)}`
+        : `${API}/admin/shipping-creds`;
+      fetch(url, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>{
+          const raw = destination === 'vendor' ? (d.partners||[]).filter(p=>p.active) : (d.partners||[]);
+          const ps = raw.map(p=>p.partner||p);
+          setPartners(ps); if(ps.length) setPartner(ps[0]);
+        }).catch(()=>{});
+    },[destination, vendorScope]);
+
+    useEffect(()=>{
+      if (!partner) { setWarehouses([]); setWarehouse(null); return; }
+      setWarehouses([]); setWarehouse(null); setWhLoading(true);
+      const vendorQs = destination === 'vendor' ? `&vendor_name=${encodeURIComponent(vendorForPartners)}` : '';
+      fetch(`${API}/admin/shipping/warehouses?partner=${partner}${vendorQs}`, { headers:{ Authorization:`Bearer ${token}` } })
+        .then(r=>r.json()).then(d=>{ const wh=d.warehouses||[]; setWarehouses(wh); setWarehouse(wh[0]||null); }).catch(()=>{}).finally(()=>setWhLoading(false));
+    },[partner, destination, vendorScope]);
+
+    const runBulkShip = async (ids) => {
+      const picked = ssCouriers.find(c => (c.CourierCode||c.CourierName) === courier);
+      const r = await fetch(`${API}/admin/return-requests/bulk-ship`, {
+        method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
+        body: JSON.stringify({
+          request_ids: ids, direction, partner, destination,
+          weight: parseFloat(weight)||0.5, length: parseFloat(length)||15, breadth: parseFloat(breadth)||12, height: parseFloat(height)||8,
+          warehouseId: warehouse?.id, warehouseName: warehouse?.name,
+          courier_id: picked?.id || courier || undefined,
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'Bulk ship failed');
+      return d.results || [];
+    };
+
+    const createShipments = async () => {
+      if (!finalList.length) { setMsg({type:'error', text:'No eligible requests to ship.'}); return; }
+      if (!partner) { setMsg({type:'error', text:'Pick a courier partner first.'}); return; }
+      setCreating(true); setMsg(null); setResults(null);
+      try { setResults(await runBulkShip(finalList.map(rq=>rq.request_id))); }
+      catch(e) { setMsg({type:'error', text:e.message}); }
+      setCreating(false);
+    };
+
+    const retryFailed = async () => {
+      const failedIds = (results||[]).filter(r=>!r.success).map(r=>r.request_id);
+      if (!failedIds.length) return;
+      setCreating(true); setMsg(null);
+      try {
+        const newResults = await runBulkShip(failedIds);
+        const newById = Object.fromEntries(newResults.map(x=>[x.request_id,x]));
+        setResults(prev => prev.map(x => newById[x.request_id] ? newById[x.request_id] : x));
+      } catch(e) { setMsg({type:'error', text:e.message}); }
+      setCreating(false);
+    };
+
+    const successCount = results ? results.filter(r=>r.success).length : 0;
+    const failCount = results ? results.filter(r=>!r.success).length : 0;
+
+    return (
+      <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.6)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:999}} onClick={onClose}>
+        <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:20,width:640,maxWidth:'95vw',maxHeight:'88vh',overflowY:'auto'}} onClick={e=>e.stopPropagation()}>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12}}>
+            <div style={{fontSize:14,fontWeight:700,color:'var(--text)'}}>📦 Bulk Ship — {requests.length} selected</div>
+            <button onClick={onClose} style={{background:'none',border:'none',color:'var(--text-muted)',cursor:'pointer',fontSize:16}}>✕</button>
+          </div>
+
+          {!results ? (
+            <>
+              <div style={{display:'inline-flex',gap:4,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:7,padding:3,marginBottom:12}}>
+                <button onClick={()=>{setDirection('reverse');setVendorScope('');}} style={{padding:'6px 12px',borderRadius:5,border:'none',cursor:'pointer',fontSize:12,fontWeight:700,fontFamily:'var(--font-family)',background:direction==='reverse'?'var(--indigo)':'transparent',color:direction==='reverse'?'#fff':'var(--text-muted)'}}>
+                  ↩ Reverse Pickup ({reverseCount})
+                </button>
+                <button onClick={()=>{setDirection('forward');setVendorScope('');}} style={{padding:'6px 12px',borderRadius:5,border:'none',cursor:'pointer',fontSize:12,fontWeight:700,fontFamily:'var(--font-family)',background:direction==='forward'?'var(--indigo)':'transparent',color:direction==='forward'?'#fff':'var(--text-muted)'}}>
+                  🔁 Replacement Dispatch ({forwardCount})
+                </button>
+              </div>
+
+              {excluded.length>0 && (
+                <details style={{marginBottom:12,fontSize:11,color:'var(--text-muted)'}}>
+                  <summary style={{cursor:'pointer'}}>{excluded.length} of {requests.length} selected won't be included here</summary>
+                  <div style={{marginTop:6,display:'flex',flexDirection:'column',gap:3}}>
+                    {excluded.map(({rq,dir})=>(
+                      <div key={rq.request_id}>{rq.order_name} — {dir ? `is a ${dir==='reverse'?'pickup':'replacement'} request (switch tabs above)` : 'not ready yet (not approved / already shipped / item not received back)'}</div>
+                    ))}
+                  </div>
+                </details>
+              )}
+
+              <div style={{marginBottom:10}}>
+                <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Ships Back To / From</div>
+                <div style={{display:'inline-flex',gap:4,background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:7,padding:3}}>
+                  <button onClick={()=>{setDestination('cc');setVendorScope('');}} style={{padding:'5px 12px',borderRadius:5,border:'none',cursor:'pointer',fontSize:11,fontWeight:700,fontFamily:'var(--font-family)',background:destination==='cc'?'var(--teal)':'transparent',color:destination==='cc'?'#fff':'var(--text-muted)'}}>📦 CC Inventory</button>
+                  <button onClick={()=>setDestination('vendor')} style={{padding:'5px 12px',borderRadius:5,border:'none',cursor:'pointer',fontSize:11,fontWeight:700,fontFamily:'var(--font-family)',background:destination==='vendor'?'var(--teal)':'transparent',color:destination==='vendor'?'#fff':'var(--text-muted)'}}>🏭 Vendor Inventory</button>
+                </div>
+              </div>
+
+              {destination==='vendor' && multiVendor && (
+                <div style={{marginBottom:10,background:'var(--yellow-bg)',border:'1px solid var(--yellow)',borderRadius:8,padding:'8px 10px'}}>
+                  <div style={{fontSize:11,color:'var(--yellow)',marginBottom:6}}>Selected requests span {vendorNames.length} vendors — vendor-inventory shipping needs one vendor's own credentials at a time. Pick which vendor to run now; the rest stay unshipped for a separate run.</div>
+                  <select value={vendorScope} onChange={e=>setVendorScope(e.target.value)} style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:11}}>
+                    <option value="">— choose vendor —</option>
+                    {vendorNames.map(v=><option key={v} value={v}>{v} ({eligible.filter(rq=>rq.vendor_name===v).length})</option>)}
+                  </select>
+                </div>
+              )}
+
+              <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:10}}>{finalList.length} request{finalList.length!==1?'s':''} will be shipped.</div>
+
+              <div style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'flex-end',marginBottom:10}}>
+                <div>
+                  <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Partner</div>
+                  <select value={partner} onChange={e=>setPartner(e.target.value)} style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:11}}>
+                    {partners.length===0 && <option value="">No partners connected</option>}
+                    {partners.map(p=><option key={p} value={p}>{p.charAt(0).toUpperCase()+p.slice(1)}</option>)}
+                  </select>
+                </div>
+                <div style={{minWidth:160}}>
+                  <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Warehouse{whLoading?' …':''}</div>
+                  {warehouses.length>0 ? (
+                    <select value={warehouse?.id||''} onChange={e=>setWarehouse(warehouses.find(w=>w.id===e.target.value)||null)} style={{width:'100%',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:11}}>
+                      {warehouses.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
+                    </select>
+                  ) : <div style={{fontSize:10,color:'var(--text-muted)',padding:'6px 0'}}>{whLoading?'Loading…':'—'}</div>}
+                </div>
+                <div>
+                  <div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Courier (optional — blank = auto-assign)</div>
+                  <select value={courier} onChange={e=>setCourier(e.target.value)} style={{background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 10px',color:'var(--text)',fontFamily:'var(--font-family)',fontSize:11,minWidth:160}}>
+                    <option value="">— Auto-assign —</option>
+                    {ssCouriers.map(c=><option key={c.CourierCode||c.CourierName} value={c.CourierCode||c.CourierName}>{c.CourierName||c.CourierCode}</option>)}
+                  </select>
+                </div>
+              </div>
+
+              <div style={{display:'flex',gap:8,marginBottom:14}}>
+                <div><div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>Weight (kg)</div><input value={weight} onChange={e=>setWeight(e.target.value)} style={{width:60,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 8px',color:'var(--text)',fontSize:11}}/></div>
+                <div><div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>L (cm)</div><input value={length} onChange={e=>setLength(e.target.value)} style={{width:60,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 8px',color:'var(--text)',fontSize:11}}/></div>
+                <div><div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>B (cm)</div><input value={breadth} onChange={e=>setBreadth(e.target.value)} style={{width:60,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 8px',color:'var(--text)',fontSize:11}}/></div>
+                <div><div style={{fontSize:10,color:'var(--text-muted)',marginBottom:3}}>H (cm)</div><input value={height} onChange={e=>setHeight(e.target.value)} style={{width:60,boxSizing:'border-box',background:'var(--bg-card2)',border:'1px solid var(--border)',borderRadius:6,padding:'6px 8px',color:'var(--text)',fontSize:11}}/></div>
+              </div>
+
+              {msg && <div className={`alert alert-${msg.type}`} style={{marginBottom:12}}>{msg.type==='success'?'✓':'⚠'} {msg.text}</div>}
+
+              <div style={{display:'flex',justifyContent:'flex-end',gap:8}}>
+                <button className="btn btn-ghost btn-sm" onClick={onClose}>Cancel</button>
+                <button className="btn btn-primary btn-sm" disabled={creating || !finalList.length || !partner} onClick={createShipments}>
+                  {creating ? <><span className="spin">↻</span> Creating…</> : `Create ${finalList.length} Shipment${finalList.length!==1?'s':''}`}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div style={{fontSize:12,fontWeight:700,marginBottom:10,color:failCount?'var(--yellow)':'var(--green)'}}>
+                {successCount} succeeded{failCount?`, ${failCount} failed`:''}
+              </div>
+              <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:14,maxHeight:320,overflowY:'auto'}}>
+                {results.map(r=>(
+                  <div key={r.request_id} style={{display:'flex',justifyContent:'space-between',gap:8,fontSize:11,background:'var(--bg-card2)',border:`1px solid ${r.success?'var(--green)':'var(--red)'}`,borderRadius:6,padding:'6px 10px'}}>
+                    <span>{r.success?'✅':'❌'} {r.order_name||r.request_id}</span>
+                    <span style={{color:'var(--text-muted)',textAlign:'right'}}>{r.success ? `${r.courier} · ${r.awb}` : r.error}</span>
+                  </div>
+                ))}
+              </div>
+              {msg && <div className={`alert alert-${msg.type}`} style={{marginBottom:12}}>{msg.type==='success'?'✓':'⚠'} {msg.text}</div>}
+              <div style={{display:'flex',justifyContent:'flex-end',gap:8}}>
+                {failCount>0 && <button className="btn btn-ghost btn-sm" disabled={creating} onClick={retryFailed}>{creating?<><span className="spin">↻</span> Retrying…</>:`↻ Retry ${failCount} Failed`}</button>}
+                <button className="btn btn-primary btn-sm" onClick={onDone}>Done</button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   // Admin-only address book management (vendors can read, not edit).
   function ReturnAddressBookModal({ token, onClose }) {
     const [addresses, setAddresses] = useState(null);
@@ -9043,6 +9272,7 @@
     const [addressBookOpen, setAddressBookOpen] = useState(false);
     const [checkedIds, setCheckedIds] = useState(() => new Set());
     const [bulkBusy, setBulkBusy] = useState(false);
+    const [bulkShipOpen, setBulkShipOpen] = useState(false);
     // Vendor-initiated "courier unserviceable" requests awaiting admin
     // approval before anything reaches the customer.
     const [csrPending, setCsrPending] = useState([]);
@@ -9353,6 +9583,7 @@
             <button className="btn btn-ghost btn-sm" style={{borderColor:'var(--red)',color:'var(--red)'}} disabled={bulkBusy} onClick={()=>bulkUpdate({status:'rejected'}, 'Reject {n} selected requests?')}>✗ Reject</button>
             <button className="btn btn-ghost btn-sm" style={{borderColor:'var(--teal)',color:'var(--teal)'}} disabled={bulkBusy} onClick={()=>bulkUpdate({status:'completed'}, 'Mark {n} selected requests completed? This sends the normal completion email/WhatsApp to each.')}>✓ Mark Completed</button>
             <button className="btn btn-ghost btn-sm" style={{borderColor:'var(--text-muted)',color:'var(--text-muted)'}} disabled={bulkBusy} onClick={()=>bulkUpdate({status:'completed', silent:true}, 'Mark {n} selected requests completed WITHOUT notifying anyone? Use this only for backfilling old requests.')}>🔇 Mark Completed (No Message)</button>
+            <button className="btn btn-ghost btn-sm" style={{borderColor:'var(--indigo)',color:'var(--indigo)'}} disabled={bulkBusy} onClick={()=>setBulkShipOpen(true)}>📦 Bulk Ship</button>
             <span style={{flex:1}}></span>
             <button className="btn btn-ghost btn-sm" disabled={bulkBusy} onClick={()=>setCheckedIds(new Set())}>Clear</button>
             {bulkBusy && <span className="spin" style={{fontSize:14}}>↻</span>}
@@ -9730,6 +9961,14 @@
             onDone={()=>{ setMsg({type:'success',text:'✓ Customer notified to self-ship via their own courier.'}); load(); }}/>
         )}
         {addressBookOpen && <ReturnAddressBookModal token={token} onClose={()=>setAddressBookOpen(false)}/>}
+        {bulkShipOpen && (
+          <RRBulkShipModal
+            token={token}
+            requests={requests.filter(rq=>checkedIds.has(rq.request_id))}
+            onClose={()=>setBulkShipOpen(false)}
+            onDone={()=>{ setBulkShipOpen(false); setCheckedIds(new Set()); load(); }}
+          />
+        )}
       </div>
     );
   }
