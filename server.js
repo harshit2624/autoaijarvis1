@@ -25877,7 +25877,11 @@ async function sendRRVendorWANotif(rr, event, extra = {}) {
     // Admin just booked the forward/replacement dispatch AWB on the
     // vendor's behalf — vendor needs to pack and hand over the NEW item,
     // not the returned one, so this is worded distinctly from pickup_generated.
-    msg = `🔁 *Replacement Booked — Will Be Picked Up Soon — ${orderName}*\n\nHi ${rr.vendor_name},\n\nA courier pickup has been booked to collect the replacement item from you for this *exchange*.\n\n🛍️ New item to send: ${itemNames}\n📝 Reason for exchange: ${reasonText}\n🆔 Request: ${rr.request_id}\n🚚 AWB: ${extra.awb || ''} (${extra.courier || 'Courier'})\n\nPlease pack it and keep it ready — the courier will collect it soon.${trackUrl ? `\n\n🔗 ${trackUrl}` : ''}\n\n_CROSCROW Operations Team_`;
+    // The price-diff line is static template copy, never a per-send param —
+    // Meta template params can't be conditionally blank, and we never want
+    // actual rupee figures in this message (settlement handles the real
+    // number; this is just so the vendor isn't left wondering).
+    msg = `🔁 *Replacement Booked — Will Be Picked Up Soon — ${orderName}*\n\nHi ${rr.vendor_name},\n\nA courier pickup has been booked to collect the replacement item from you for this *exchange/swap*.\n\n🛍️ New item to send: ${itemNames}\n📝 Reason: ${reasonText}\n🆔 Request: ${rr.request_id}\n🚚 AWB: ${extra.awb || ''} (${extra.courier || 'Courier'})\n💰 Any price difference between the two items will be automatically adjusted in your settlement.\n\nPlease pack it and keep it ready — the courier will collect it soon.${trackUrl ? `\n\n🔗 ${trackUrl}` : ''}\n\n_CROSCROW Operations Team_`;
     cloudResult = await sendWACloudTemplate({ phone10: rawPhone, templateName: WA_TPL.VENDOR_RR_REPLACEMENT_GENERATED, bodyParams: [orderName, itemNames, reasonText, extra.awb || '', extra.courier || 'Courier'] });
   }
 
