@@ -30718,6 +30718,32 @@ function shipmentItemDesc(li) {
   return hasRealSize ? `${li.title} - ${size}` : li.title;
 }
 
+// Forward (replacement) leg of an exchange ships whatever the customer is
+// SWAPPING INTO, not the original item — a product swap (it.swap_product_title)
+// or a plain size exchange (it.exchange_size_label/it.exchange_for) both
+// change what's actually being packed and sent. Every courier payload for
+// the forward leg previously built its item description straight from the
+// original rr.items (it.title/it.variant_title), so the shipping label and
+// product_detail sent to the courier described the item being returned, not
+// the one being shipped out — confirmed live, order #4902 (exchanged out of
+// a waffle tee into "Rubic Grey", shipment still said "waffle"). Reverse
+// (pickup from the customer) is unaffected — that leg genuinely IS the
+// original item, so it's passed through unchanged.
+function rrForwardShipItem(it) {
+  if (it.swap_product_title) {
+    return {
+      ...it,
+      title: it.swap_product_title,
+      variant_title: it.swap_variant_title || '',
+      price: (parseFloat(it.price || 0) + parseFloat(it.price_diff || 0)) || it.price,
+    };
+  }
+  if (it.exchange_size_label || it.exchange_for) {
+    return { ...it, variant_title: it.exchange_size_label || it.exchange_for };
+  }
+  return it;
+}
+
 // 3-letter code from a vendor name, for multi-vendor order refs (e.g. "Sicos" -> "SIC")
 function vendorCodeFor(name) {
   return (name || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3) || 'VEN';
@@ -33617,6 +33643,10 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
   // direction: 'reverse' = customer→vendor (pickup from customer)
   //            'forward' = vendor→customer (send exchange item out)
   const isReverse = direction === 'reverse';
+  // What's actually being shipped on this leg — reverse ships the original
+  // item back to the vendor, forward ships whatever it was swapped into (see
+  // rrForwardShipItem's own comment).
+  const shipItems = isReverse ? (rr.items || []) : (rr.items || []).map(rrForwardShipItem);
 
   // Addresses. Forward (exchange replacement) leg ships to exchange_new_address
   // when the customer gave one at request time — reverse (pickup) always
@@ -33665,8 +33695,8 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
   // same unique suffix (still needed so a re-creation after cancellation
   // gets a fresh order ID, same reasoning as above), just a shorter prefix.
   const orderId   = isOddgrab ? `CC-${orderNum}-${direction.toUpperCase()[0]}${rrSuffix}` : `CROSCROW-${orderNum}-${direction.toUpperCase()[0]}${rrSuffix}`;
-  const desc     = (rr.items||[]).map(shipmentItemDesc).join(', ').slice(0,250) || 'Return/Exchange items';
-  const itemVal  = (rr.items||[]).reduce((s,it)=>s+parseFloat(it.price||0)*it.qty,0);
+  const desc     = shipItems.map(shipmentItemDesc).join(', ').slice(0,250) || 'Return/Exchange items';
+  const itemVal  = shipItems.reduce((s,it)=>s+parseFloat(it.price||0)*it.qty,0);
 
   if (partner === 'shiprocket') {
     const authRes = await fetch('https://apiv2.shiprocket.in/v1/external/auth/login', {
@@ -33690,7 +33720,7 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       billing_email:           pickup.email || '',
       billing_phone:           (pickup.phone||'').replace(/\D/g,'').slice(-10),
       shipping_is_billing:     true,
-      order_items: (rr.items||[]).map(it=>({ name: it.title, sku: it.line_item_id||it.title.slice(0,40), units: it.qty, selling_price: parseFloat(it.price||0) })),
+      order_items: shipItems.map(it=>({ name: shipmentItemDesc(it), sku: it.line_item_id||it.title.slice(0,40), units: it.qty, selling_price: parseFloat(it.price||0) })),
       payment_method: 'Prepaid',
       sub_total: itemVal,
       length, breadth, height, weight,
@@ -33755,7 +33785,7 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
         order_date:    orderDateStr,
         total_amount:  itemVal,
         seller_inv:    orderId,
-        quantity:      String((rr.items||[]).reduce((s,it)=>s+it.qty,0)||1),
+        quantity:      String(shipItems.reduce((s,it)=>s+it.qty,0)||1),
         shipment_length: String(length),
         shipment_width:  String(breadth),
         shipment_height: String(height),
@@ -33826,7 +33856,7 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
         payment_type:              'PREPAID',
         weight:                    String(Math.round(parseFloat(weight)*1000)) || '500',
         length: String(length), width: String(breadth), height: String(height),
-        product_detail:            (rr.items||[]).map(it => ({ name: shipmentItemDesc(it), sku_number: String(it.sku || it.line_item_id || it.title || '').slice(0,20), quantity: it.qty || 1, unit_price: parseFloat(it.price||0) })),
+        product_detail:            shipItems.map(it => ({ name: shipmentItemDesc(it), sku_number: String(it.sku || it.line_item_id || it.title || '').slice(0,20), quantity: it.qty || 1, unit_price: parseFloat(it.price||0) })),
         ...(warehouseId || creds.warehouse_id ? { warehouse_id: warehouseId || creds.warehouse_id } : {}),
       };
       // Reuse an already-pushed ShipMozo order instead of pushing a brand
@@ -33898,7 +33928,7 @@ async function createRRShipment({ rr, direction, partner, creds, weight, length,
       consignee_pin_code:         String(delivery.zip||''),
       consignee_city:             delivery.city  || '',
       consignee_state:            delivery.state || '',
-      product_detail:             (rr.items||[]).map(it => ({ name: shipmentItemDesc(it), sku_number: String(it.sku || it.line_item_id || it.title || '').slice(0,20), quantity: it.qty || 1, unit_price: parseFloat(it.price||0) || 1 })),
+      product_detail:             shipItems.map(it => ({ name: shipmentItemDesc(it), sku_number: String(it.sku || it.line_item_id || it.title || '').slice(0,20), quantity: it.qty || 1, unit_price: parseFloat(it.price||0) || 1 })),
       payment_type:               'PREPAID',
       cod_amount:                 '0',
       weight:                     String(Math.round(parseFloat(weight)*1000)),
