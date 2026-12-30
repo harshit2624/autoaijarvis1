@@ -4585,6 +4585,195 @@
     );
   }
 
+  // ── Fulfillment Waterfall — single-funnel view of the same fulfillStats
+  // data the 3-card breakdown above already shows, laid out stage-by-stage
+  // (Total → Confirmed → Dispatched → In Transit → Delivered → RTO) with a
+  // revenue chip on every stage, a collapsible "not confirmed" detail, an
+  // overall revenue-breakdown bar, and a forward-looking ETA bar projecting
+  // where in-transit orders land. Additive — sits below the existing cards.
+  function FulfillmentWaterfall({ fs }) {
+    const [showNC, setShowNC] = useState(false);
+    if (!fs || !fs.total) return null;
+    const sm = fs.stageMap || {};
+    const inr = v => fmtCur(v || 0);
+
+    const confirmedRev = (fs.revDispatched||0) + (fs.revPending||0);
+    const totalOrderRev = confirmedRev + (fs.revNotConfirmed||0);
+    const rtoPct = fs.rto_rate || 0;
+    const revAtRisk = Math.round((fs.revDispatched||0) * rtoPct / 100);
+    const revSafe = (fs.revDispatched||0) - revAtRisk;
+    const lostRev = (fs.revCancelled||0) + (fs.revNotConfirmed||0);
+
+    const confPct = fs.total>0 ? Math.round((fs.active||0)/fs.total*100) : 0;
+    const dispPct = fs.active>0 ? Math.round((fs.dispatched||0)/fs.active*100) : 0;
+    const delivPct = fs.dispatched>0 ? Math.round((fs.delivered||0)/fs.dispatched*100) : 0;
+    const rtoOfDispPct = fs.dispatched>0 ? Math.round((fs.rto||0)/fs.dispatched*100) : 0;
+    const delivOfAllPct = fs.total>0 ? Math.round((fs.delivered||0)/fs.total*100) : 0;
+    const rtoOfAllPct = fs.total>0 ? Math.round((fs.rto||0)/fs.total*100) : 0;
+
+    const transitSegs = [
+      {label:'Ready to ship', val:sm.ready||0, color:'#8b5cf6'},
+      {label:'Pickup pending', val:sm.pickup||0, color:'#d97706'},
+      {label:'In transit', val:sm.transit||0, color:'#60a5fa'},
+      {label:'Out for delivery', val:sm.ofd||0, color:'#0ea5e9'},
+      {label:'Stuck', val:sm.stuck||0, color:'#f87171'},
+    ];
+    const transitTotal = transitSegs.reduce((a,s)=>a+s.val,0);
+    const transitPctOfDisp = fs.dispatched>0 ? Math.round(transitTotal/fs.dispatched*100) : 0;
+
+    // revenue breakdown of today's order value — sums to totalOrderRev
+    const revBarSegs = [
+      {label:'Not confirmed', val:fs.revNotConfirmed||0, color:'#9ca3af'},
+      {label:'Pending dispatch', val:fs.revPending||0, color:'#d97706'},
+      {label:'In transit', val:fs.revInTransit||0, color:'#60a5fa'},
+      {label:'RTO', val:fs.revRto||0, color:'#f87171'},
+      {label:'Delivered', val:fs.revDelivered||0, color:'#10b981'},
+    ];
+    const revBarTotal = revBarSegs.reduce((a,s)=>a+s.val,0) || 1;
+
+    // ETA: project where the still-active (in-transit) orders land, at today's delivered:RTO ratio
+    const resolvedTotal = (fs.delivered||0) + (fs.rto||0);
+    const deliverRate = resolvedTotal>0 ? (fs.delivered||0)/resolvedTotal : 0;
+    const rtoRate = resolvedTotal>0 ? (fs.rto||0)/resolvedTotal : 0;
+    const projDelivered = Math.round(transitTotal * deliverRate);
+    const projRTO = transitTotal - projDelivered;
+    const finalDelivered = (fs.delivered||0) + projDelivered;
+    const finalRTO = (fs.rto||0) + projRTO;
+    const finalDeliveredRev = fs.dispatched>0 ? Math.round(finalDelivered/fs.dispatched*(fs.revDispatched||0)) : 0;
+    const finalRTORev = (fs.revDispatched||0) - finalDeliveredRev;
+
+    const chip = (txt,color)=>(<span style={{display:'inline-block',padding:'2px 8px',borderRadius:999,fontSize:11,fontWeight:700,background:color+'22',color}}>{txt}</span>);
+    const outcomeTotal = (revSafe + revAtRisk + lostRev) || 1;
+    const outcomeSegs = [
+      {label:'Safe', val:revSafe, color:'#10b981'},
+      {label:'At risk (RTO)', val:revAtRisk, color:'#f59e0b'},
+      {label:'Lost (cancelled/not confirmed)', val:lostRev, color:'#f87171'},
+    ];
+
+    const Row = ({label, val, max, color, note, flag, barSegs, children}) => {
+      const pct = max>0 ? Math.round(val/max*100) : 0;
+      return (
+        <div style={{padding:'10px 0',borderBottom:'1px dashed var(--border)'}}>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',gap:8,flexWrap:'wrap'}}>
+            <span style={{fontSize:12,fontWeight:700,color:'var(--text)'}}>{label}</span>
+            <span style={{fontSize:13,fontWeight:800,color}}>{barSegs?`${pct}%`:`${pct}%`}</span>
+          </div>
+          {barSegs ? (
+            <div style={{height:8,borderRadius:5,overflow:'hidden',display:'flex',marginTop:6}}>
+              {barSegs.map((s,i)=>(<div key={i} style={{width:(transitTotal>0?(s.val/transitTotal*100):0)+'%',height:'100%',background:s.color}}/>))}
+            </div>
+          ) : (
+            <div className="prog" style={{marginTop:6}}><div className="prog-fill" style={{width:pct+'%',background:color}}/></div>
+          )}
+          <div style={{display:'flex',alignItems:'center',flexWrap:'wrap',gap:7,marginTop:7,fontSize:11,color:'var(--text-muted)'}}>
+            <b style={{color:'var(--text)'}}>{val}</b>{note}
+          </div>
+          {flag && <div style={{marginTop:3,fontSize:11,fontWeight:700,color:'var(--warn,#f59e0b)'}}>{flag}</div>}
+          {children}
+        </div>
+      );
+    };
+
+    return (
+      <div className="card" style={{marginTop:14,background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'16px 18px'}}>
+        <div style={{fontSize:13,fontWeight:800,marginBottom:2}}>🌊 Fulfillment Waterfall</div>
+        <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:14}}>One funnel, every stage, every rupee — same numbers as the cards above, read top to bottom.</div>
+
+        {/* Projected outcome of all orders' revenue */}
+        <div style={{marginBottom:18,paddingBottom:16,borderBottom:'1px solid var(--border)'}}>
+          <div style={{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:0.5,color:'var(--text-muted)',marginBottom:8}}>Projected outcome of all {fs.total} orders — revenue</div>
+          <div style={{display:'flex',height:30,borderRadius:8,overflow:'hidden'}}>
+            {outcomeSegs.map((s,i)=>{
+              const pct = s.val/outcomeTotal*100;
+              return <div key={i} style={{width:pct+'%',background:s.color,display:'flex',alignItems:'center',justifyContent:'center',color:'#fff',fontSize:11,fontWeight:700}}>{pct>10?Math.round(pct)+'%':''}</div>;
+            })}
+          </div>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(140px,1fr))',gap:10,marginTop:10}}>
+            {outcomeSegs.map((s,i)=>(
+              <div key={i} style={{borderRadius:8,padding:'10px 12px',background:s.color+'15'}}>
+                <div style={{fontSize:10,fontWeight:700,textTransform:'uppercase',color:'var(--text-muted)'}}>{s.label}</div>
+                <div style={{fontSize:16,fontWeight:800,color:s.color,marginTop:4}}>{inr(s.val)}</div>
+                <div style={{fontSize:10,color:'var(--text-muted)',marginTop:2}}>{Math.round(s.val/outcomeTotal*100)}% of order value</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Waterfall stages */}
+        <Row label="Total orders" val={fs.total} max={fs.total} color="#818cf8"
+          note={<>of {fs.total} · {chip(inr(totalOrderRev),'#818cf8')}</>} />
+
+        <Row label="Confirmed" val={fs.active||0} max={fs.total} color="#6366f1"
+          note={<>of {fs.total} · {chip(inr(confirmedRev),'#6366f1')}</>}
+          flag={<span style={{cursor:'pointer',textDecoration:'underline dotted'}} onClick={()=>setShowNC(v=>!v)}>−{fs.notConfirmed||0} not confirmed {showNC?'▴':'▾'}</span>}>
+          {showNC && (
+            <div style={{marginTop:8,padding:'10px 12px',background:'rgba(255,255,255,.03)',border:'1px solid var(--border)',borderRadius:8,display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(110px,1fr))',gap:8}}>
+              <div style={{gridColumn:'1/-1',paddingBottom:7,marginBottom:2,borderBottom:'1px solid var(--border)',fontSize:11,color:'var(--text-muted)'}}>
+                Revenue tied up in "not confirmed" bucket <b style={{color:'var(--text)'}}>{inr(fs.revNotConfirmed)}</b>
+              </div>
+              <div><div style={{fontSize:13,fontWeight:700}}>{fs.cancelled||0}</div><div style={{fontSize:11,color:'var(--text-muted)'}}>Cancelled</div><div style={{fontSize:11,fontWeight:700,color:'#f87171',marginTop:2}}>{inr(fs.revCancelled)}</div></div>
+              <div><div style={{fontSize:13,fontWeight:700}}>{sm.misc||0}</div><div style={{fontSize:11,color:'var(--text-muted)'}}>Misc</div></div>
+            </div>
+          )}
+        </Row>
+
+        <Row label="Dispatched" val={fs.dispatched||0} max={fs.active||0} color="#60a5fa"
+          note={<>of {fs.active||0} confirmed · {chip(inr(fs.revDispatched),'#60a5fa')}</>}
+          flag={<>−{fs.pending||0} still pending dispatch · {inr(fs.revPending)}</>} />
+
+        <Row label="In transit" val={transitTotal} max={fs.dispatched||0} color="#60a5fa" barSegs={transitSegs}
+          note={<>of {fs.dispatched||0} dispatched · {chip(inr(fs.revInTransit),'#60a5fa')}</>}
+          flag={<span style={{color:'var(--text-muted)',fontWeight:500}}>active · includes {sm.stuck||0} stuck</span>}>
+          <div style={{display:'flex',gap:12,flexWrap:'wrap',marginTop:7,fontSize:10.5,color:'var(--text-muted)'}}>
+            {transitSegs.map((s,i)=>(<span key={i}><span style={{display:'inline-block',width:7,height:7,borderRadius:'50%',background:s.color,marginRight:4,verticalAlign:'middle'}}/>{s.label} <b style={{color:'var(--text)'}}>{s.val}</b></span>))}
+          </div>
+        </Row>
+
+        <Row label="Delivered" val={fs.delivered||0} max={fs.dispatched||0} color="#10b981"
+          note={<>of {fs.dispatched||0} dispatched · <b style={{color:'var(--text)'}}>{delivOfAllPct}%</b> of all {fs.total} · {chip(inr(fs.revDelivered),'#10b981')}</>} />
+
+        <Row label="RTO" val={fs.rto||0} max={fs.dispatched||0} color="#f87171"
+          note={<>of {fs.dispatched||0} dispatched · <b style={{color:'var(--text)'}}>{rtoOfAllPct}%</b> of all {fs.total} · {chip(inr(fs.revRto),'#f87171')}</>}
+          flag={rtoOfDispPct>=15?`${rtoOfDispPct}% — above 15% target`:null} />
+
+        {/* Overall revenue breakdown bar — where every rupee of order value stands today */}
+        <div style={{marginTop:16,paddingTop:16,borderTop:'1px solid var(--border)'}}>
+          <div style={{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:0.5,color:'var(--text-muted)'}}>Total revenue breakdown — where all {fs.total} orders' value stands today</div>
+          <div style={{fontSize:11,color:'var(--text-muted)',marginTop:4}}>{inr(totalOrderRev)} total order value, split by where each rupee currently sits</div>
+          <div style={{display:'flex',height:34,borderRadius:8,overflow:'hidden',marginTop:10}}>
+            {revBarSegs.map((s,i)=>{
+              const pct = s.val/revBarTotal*100;
+              return <div key={i} style={{width:pct+'%',background:s.color,display:'flex',alignItems:'center',justifyContent:'center',color:'#fff',fontSize:10.5,fontWeight:700}}>{pct>9?Math.round(pct)+'%':''}</div>;
+            })}
+          </div>
+          <div style={{display:'flex',gap:12,flexWrap:'wrap',marginTop:8,fontSize:10.5,color:'var(--text-muted)'}}>
+            {revBarSegs.map((s,i)=>(<span key={i}><span style={{display:'inline-block',width:7,height:7,borderRadius:'50%',background:s.color,marginRight:4,verticalAlign:'middle'}}/>{s.label} <b style={{color:'var(--text)'}}>{inr(s.val)}</b></span>))}
+          </div>
+        </div>
+
+        {/* ETA bar — projected final delivered vs RTO revenue split */}
+        <div style={{marginTop:16,paddingTop:16,borderTop:'1px solid var(--border)'}}>
+          <div style={{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:0.5,color:'var(--text-muted)'}}>ETA — delivered vs RTO, final revenue split</div>
+          <div style={{fontSize:11,color:'var(--text-muted)',marginTop:4,lineHeight:1.5}}>
+            If the {transitTotal} in-transit orders resolve at today's delivered:RTO ratio ({Math.round(deliverRate*100)}:{Math.round(rtoRate*100)}),
+            {' '}{projDelivered} more deliver and {projRTO} more bounce back — ending near <b style={{color:'var(--text)'}}>{finalDelivered}</b> delivered /
+            {' '}<b style={{color:'#f87171'}}>{finalRTO}</b> RTO out of all {fs.dispatched||0} dispatched.
+          </div>
+          <div style={{display:'flex',height:46,borderRadius:10,overflow:'hidden',marginTop:12}}>
+            <div style={{width:(fs.dispatched>0?finalDelivered/fs.dispatched*100:0)+'%',background:'linear-gradient(135deg,#10b981,#059669)',display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',color:'#fff'}}>
+              <b style={{fontSize:14}}>{inr(finalDeliveredRev)}</b>
+              <span style={{fontSize:10,opacity:.9}}>{fs.dispatched>0?Math.round(finalDelivered/fs.dispatched*100):0}% · {finalDelivered} delivered</span>
+            </div>
+            <div style={{width:(fs.dispatched>0?finalRTO/fs.dispatched*100:0)+'%',background:'linear-gradient(135deg,#dc2626,#b91c1c)',display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',color:'#fff'}}>
+              <b style={{fontSize:14}}>{inr(finalRTORev)}</b>
+              <span style={{fontSize:10,opacity:.9}}>{fs.dispatched>0?Math.round(finalRTO/fs.dispatched*100):0}% · {finalRTO} RTO</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   function Dashboard({ token, onStageClick, iconStyle, dashCache }) {
     const [analytics, setAnalytics] = useState(()=> dashCache?.current?.analytics?.[PERIOD_PRESETS[3]?.label] || null);
     const [aLoading,  setALoading]  = useState(()=> !(dashCache?.current?.analytics?.[PERIOD_PRESETS[3]?.label]));
@@ -5259,6 +5448,8 @@
             </div>
           );
         })()}
+
+        {!aLoading && a && fs && <FulfillmentWaterfall fs={fs} />}
 
         {/* ── Meta Ads Overview — Meta's own numbers vs what the store actually
             kept, reconciled against the real order outcomes already computed
