@@ -37778,6 +37778,73 @@ app.get('/admin/shopify-product-search', adminAuth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// GET /admin/product-variants?title=Harlow Jacket — lists every variant (id,
+// option values, current inventory_quantity, inventory_policy) for the first
+// matching product, so a bulk restock/OOS-policy update can be scripted.
+app.get('/admin/product-variants', adminAuth, async (req, res) => {
+  try {
+    const title = (req.query.title || '').trim();
+    if (!title) return res.status(400).json({ error: 'title required' });
+    const data = await shopifyGQL(`{ products(first: 3, query: "title:*${title.replace(/"/g, '')}*") {
+      edges { node { id title variants(first: 100) { edges { node {
+        id title inventoryQuantity inventoryPolicy
+        selectedOptions { name value }
+        inventoryItem { id }
+      } } } } } } }`);
+    const products = (data.data?.products?.edges || []).map(e => ({
+      id: e.node.id.replace('gid://shopify/Product/', ''),
+      title: e.node.title,
+      variants: e.node.variants.edges.map(v => ({
+        variant_id: v.node.id.replace('gid://shopify/ProductVariant/', ''),
+        inventory_item_id: v.node.inventoryItem.id.replace('gid://shopify/InventoryItem/', ''),
+        title: v.node.title,
+        options: v.node.selectedOptions,
+        inventory_quantity: v.node.inventoryQuantity,
+        inventory_policy: (v.node.inventoryPolicy || '').toLowerCase(),
+      })),
+    }));
+    res.json({ products });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// POST /admin/product-variants/update — body: { updates: [{ variant_id, inventory_item_id, quantity, policy }] }
+// policy: 'continue' | 'deny'. Sets absolute on-hand quantity (not additive) at the first location.
+app.post('/admin/product-variants/update', adminAuth, async (req, res) => {
+  try {
+    const { updates } = req.body || {};
+    if (!Array.isArray(updates) || !updates.length) return res.status(400).json({ error: 'updates array required' });
+    const token = await getAccessToken();
+    const locData = await shopifyREST('/locations.json');
+    const locationId = locData.locations?.[0]?.id;
+    if (!locationId) return res.status(500).json({ error: 'No location found.' });
+
+    const results = [];
+    for (const u of updates) {
+      const out = { variant_id: u.variant_id };
+      try {
+        if (u.quantity != null) {
+          const setRes = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/inventory_levels/set.json`, {
+            method: 'POST',
+            headers: { 'X-Shopify-Access-Token': token, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ location_id: locationId, inventory_item_id: u.inventory_item_id, available: parseInt(u.quantity) }),
+          });
+          const setData = await setRes.json();
+          if (!setRes.ok) throw new Error(JSON.stringify(setData.errors || setData));
+          out.quantity_set = parseInt(u.quantity);
+        }
+        if (u.policy) {
+          await shopifyREST(`/variants/${u.variant_id}.json`, 'PUT', { variant: { id: Number(u.variant_id), inventory_policy: u.policy } });
+          out.policy_set = u.policy;
+        }
+        out.ok = true;
+      } catch (e) { out.ok = false; out.error = e.message; }
+      results.push(out);
+    }
+    auditLog('admin', 'bulk_variant_inventory_update', 'harlow_jacket', { count: updates.length });
+    res.json({ results });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/admin/vendor-chats', adminAuth, async (req, res) => {
   try {
     const chats = await mdb.collection('vendor_wa_chats').find({}).sort({ updated_at: -1 }).limit(100).toArray();
