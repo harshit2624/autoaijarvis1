@@ -27427,21 +27427,78 @@ async function finalizeShipmozoVendorAssignedShipment(pending, smHeaders) {
 async function shipmozoPendingRegistrationCron() {
   try {
     const pending = await mdb.collection('shipmozo_pending_registration').find({ status: 'awaiting_courier' }).toArray();
-    if (!pending.length) return;
-    const byVendor = {};
-    for (const p of pending) (byVendor[p.vendor_name] = byVendor[p.vendor_name] || []).push(p);
+    if (pending.length) {
+      const byVendor = {};
+      for (const p of pending) (byVendor[p.vendor_name] = byVendor[p.vendor_name] || []).push(p);
 
-    for (const [vendorName, rows] of Object.entries(byVendor)) {
-      const row = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: vendorName, partner: 'shipmozo', active: 1 });
-      if (!row) continue;
-      const creds = JSON.parse(row.credentials);
-      const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
-      for (const p of rows) {
-        try { await finalizeShipmozoVendorAssignedShipment(p, smHeaders); }
-        catch (e) { console.error('shipmozoPendingRegistrationCron item failed:', p.shopify_id, e.message); }
+      for (const [vendorName, rows] of Object.entries(byVendor)) {
+        const row = await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: vendorName, partner: 'shipmozo', active: 1 });
+        if (!row) continue;
+        const creds = JSON.parse(row.credentials);
+        const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
+        for (const p of rows) {
+          try { await finalizeShipmozoVendorAssignedShipment(p, smHeaders); }
+          catch (e) { console.error('shipmozoPendingRegistrationCron item failed:', p.shopify_id, e.message); }
+        }
       }
     }
   } catch (e) { console.error('❌ shipmozoPendingRegistrationCron:', e.message); }
+
+  // Same recovery path, for return/exchange shipments — previously nothing
+  // ever polled reverse_shipment_draft/forward_shipment_draft once a
+  // courier-pick failed, so an admin/vendor manually assigning a courier on
+  // ShipMozo's own panel for an RR shipment had NO way back into our system
+  // (confirmed live: order #4605's forward leg — "ID not valid" on retry,
+  // and a manually-assigned AWB on ShipMozo's panel never showed up here,
+  // while the exact same manual-pickup path already worked fine for normal
+  // orders via shipmozo_pending_registration above). Reuses the same
+  // finalizeRRShipmentCreated every other RR-shipment path already calls.
+  try { await pollRRShipmozoDrafts(); } catch (e) { console.error('❌ pollRRShipmozoDrafts:', e.message); }
+}
+
+async function pollRRShipmozoDrafts() {
+  const drafts = await mdb.collection('return_requests').find({
+    $or: [
+      { 'reverse_shipment_draft.sm_order_id': { $exists: true }, reverse_shipment: { $exists: false } },
+      { 'forward_shipment_draft.sm_order_id': { $exists: true }, forward_shipment: { $exists: false } },
+    ],
+  }, { projection: { request_id: 1, vendor_name: 1, reverse_shipment_draft: 1, forward_shipment_draft: 1, reverse_shipment: 1, forward_shipment: 1, _id: 0 } }).toArray();
+  if (!drafts.length) return;
+
+  const credsCache = {};
+  async function getCreds(destination, vendorName) {
+    const key = `${destination}:${vendorName || ''}`;
+    if (key in credsCache) return credsCache[key];
+    const row = destination === 'vendor'
+      ? await mdb.collection('vendor_shipping_partners').findOne({ vendor_name: vendorName, partner: 'shipmozo', active: 1 })
+      : await mdb.collection('global_shipping_creds').findOne({ partner: 'shipmozo' });
+    return (credsCache[key] = row ? JSON.parse(row.credentials) : null);
+  }
+
+  for (const draftRow of drafts) {
+    for (const direction of ['reverse', 'forward']) {
+      const draftField = direction === 'reverse' ? 'reverse_shipment_draft' : 'forward_shipment_draft';
+      const shipField = direction === 'reverse' ? 'reverse_shipment' : 'forward_shipment';
+      const draft = draftRow[draftField];
+      if (!draft?.sm_order_id || draftRow[shipField]) continue;
+      if (draft.partner !== 'shipmozo') continue; // only ShipMozo supports this manual-pickup path right now
+      try {
+        const creds = await getCreds(draft.destination || 'cc', draftRow.vendor_name);
+        if (!creds) continue;
+        const smHeaders = { 'Content-Type': 'application/json', 'public-key': creds.public_key, 'private-key': creds.private_key || creds.api_key };
+        const od = await smSafeJson(fetch(`https://shipping-api.com/app/api/v1/get-order-detail/${draft.sm_order_id}`, { headers: smHeaders }));
+        const rec = shipmozoOrderDetailRecord(od.data);
+        const sd = Array.isArray(rec?.shipping_details) ? (rec.shipping_details[0] || {}) : (rec?.shipping_details || {});
+        const awb = sd.awb_number;
+        if (!awb) continue; // nobody's picked a courier yet on ShipMozo's panel
+        const courier = sd.courier_company || 'ShipMozo';
+        const fullRr = await mdb.collection('return_requests').findOne({ request_id: draftRow.request_id });
+        if (!fullRr || fullRr[shipField]) continue; // already resolved by the time we got here
+        await finalizeRRShipmentCreated({ rr: fullRr, direction, result: { awb, courier }, partner: 'shipmozo', destination: draft.destination, actor: draft.destination === 'vendor' ? 'vendor' : 'admin', draftField });
+        waAdminAlert(`✅ A courier was picked on ShipMozo's own panel for *${draftRow.request_id}* (${direction} leg) — AWB *${awb}* (${courier}) pulled in automatically.`, 'shipmozo_pending_registration').catch(() => {});
+      } catch (e) { console.error('pollRRShipmozoDrafts item failed:', draftRow.request_id, direction, e.message); }
+    }
+  }
 }
 
 let _shipmozoPendingRegRunning = false;
@@ -34320,9 +34377,15 @@ async function createAndFinalizeAdminRRShipment(requestId, { direction, partner,
       result = await createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode: shipMode || 'Surface', warehouseId, warehouseName, courierId: courier_id, existingSmOrderId });
     } catch (shipErr) {
       if (shipErr.smOrderId) {
+        // Same recovery path as the normal-order bulk-ship fallback: the
+        // order is still real on ShipMozo's side even though we couldn't
+        // get an AWB — save destination (vendor vs global creds) alongside
+        // it so shipmozoPendingRegistrationCron can pick a courier back up
+        // automatically once admin/vendor assigns one on ShipMozo's own
+        // panel, instead of this shipment just sitting invisible forever.
         await mdb.collection('return_requests').updateOne(
           { request_id: requestId },
-          { $set: { [draftField]: { sm_order_id: shipErr.smOrderId, partner, created_at: new Date().toISOString() } } }
+          { $set: { [draftField]: { sm_order_id: shipErr.smOrderId, partner, destination, created_at: new Date().toISOString() } } }
         );
       }
       return { success: false, request_id: requestId, order_name: rr.order_name, error: shipErr.message || 'Shipment creation failed' };
@@ -34501,9 +34564,10 @@ async function createAndFinalizeVendorRRShipment(vendorName, requestId, { direct
       result = await createRRShipment({ rr, direction, partner, creds, weight, length, breadth, height, shipMode: shipMode || 'Surface', warehouseId, warehouseName, courierId: courier_id, existingSmOrderId });
     } catch (shipErr) {
       if (shipErr.smOrderId) {
+        // Same recovery path as admin's — see its identical fix for the reason.
         await mdb.collection('return_requests').updateOne(
           { request_id: requestId },
-          { $set: { [draftField]: { sm_order_id: shipErr.smOrderId, partner, created_at: new Date().toISOString() } } }
+          { $set: { [draftField]: { sm_order_id: shipErr.smOrderId, partner, destination: 'vendor', created_at: new Date().toISOString() } } }
         );
       }
       return { success: false, request_id: requestId, order_name: rr.order_name, error: shipErr.message || 'Shipment creation failed' };
