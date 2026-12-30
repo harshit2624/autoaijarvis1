@@ -412,6 +412,7 @@ html,body{
 .rr-req-status{
   font-size:10px;font-weight:700;padding:3px 8px;border-radius:100px;
   letter-spacing:.06em;text-transform:uppercase;border:1px solid;
+  display:inline-block;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:center;
 }
 .rr-req-status.pending{background:var(--amber-light);color:var(--amber);border-color:var(--amber-border)}
 .rr-req-status.approved{background:var(--green-light);color:var(--green-dark);border-color:var(--green-border)}
@@ -419,9 +420,11 @@ html,body{
 
 /* rr rich card */
 .rr-card-track{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px;margin-top:12px;box-shadow:0 1px 3px rgba(0,0,0,.04)}
-.rr-card-head2{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:14px}
+.rr-card-head2{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+.rr-card-head2>div:first-child{min-width:0;flex:1 1 auto}
+.rr-card-head2>div:last-child{min-width:0;max-width:100%;text-align:right;flex:0 1 auto}
 .rr-card-title{font-size:13px;font-weight:700;color:var(--text)}
-.rr-card-sub{font-size:11px;color:var(--muted);margin-top:2px;line-height:1.5}
+.rr-card-sub{font-size:11px;color:var(--muted);margin-top:2px;line-height:1.5;overflow-wrap:anywhere}
 .rr-prog-row{display:flex;align-items:center;margin-bottom:10px}
 .rr-step-wrap{display:flex;flex-direction:column;align-items:center;flex-shrink:1;min-width:0}
 .rr-dot{width:9px;height:9px;border-radius:50%;border:1.5px solid;flex-shrink:0}
@@ -1736,8 +1739,15 @@ const RR_STAGE_RANK = { pending:0, approved:1, pickup_scheduled:2, pickup:2, pic
 function renderRR(d) {
   const existing = d.return_requests||[];
   if (!existing.length) return;
-  const statusChip = {pending:'pending',approved:'approved',rejected:'rejected',completed:'approved',cancelled:'rejected'};
-  const statusLabel = {pending:'Pending',approved:'Approved',rejected:'Rejected',completed:'Completed',cancelled:'Cancelled'};
+  // These two maps previously only covered the request's own terminal
+  // statuses — any in-progress backend status (pickup_scheduled, picked_up,
+  // in_transit, received, received_at_warehouse) fell through to the raw
+  // snake_case string, which has no spaces to wrap on and pushed the badge
+  // (and the whole card) past the phone viewport width. Covering every
+  // RR_STAGE_RANK key here means the badge only ever needs the CSS wrap
+  // fallback for a genuinely unknown future status, not routinely.
+  const statusChip = {pending:'pending',approved:'approved',rejected:'rejected',completed:'approved',cancelled:'rejected',pickup_scheduled:'approved',pickup:'approved',picked_up:'approved',in_transit:'approved',received:'approved',received_at_warehouse:'approved'};
+  const statusLabel = {pending:'Pending',approved:'Approved',rejected:'Rejected',completed:'Completed',cancelled:'Cancelled',pickup_scheduled:'Pickup Scheduled',pickup:'Picked Up',picked_up:'Picked Up',in_transit:'In Transit',received:'Received',received_at_warehouse:'Received'};
 
   document.getElementById('rr-existing-list').innerHTML = existing.map(r => {
     const isTerminalNeg = r.status==='rejected' || r.status==='cancelled';
