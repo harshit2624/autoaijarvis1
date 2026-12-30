@@ -165,11 +165,13 @@ img,svg{max-width:100%}
 .rr-card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);
   overflow:hidden;margin-bottom:10px;box-shadow:0 1px 4px rgba(0,0,0,.04)}
 .rr-card-head{padding:14px 16px;display:flex;align-items:center;justify-content:space-between;
-  border-bottom:1px solid var(--border)}
-.rr-card-id{font-size:12px;font-weight:700;color:var(--text)}
+  border-bottom:1px solid var(--border);flex-wrap:wrap;gap:8px}
+.rr-card-head>div:first-child{min-width:0;flex:1 1 auto}
+.rr-card-id{font-size:12px;font-weight:700;color:var(--text);overflow-wrap:anywhere}
 .rr-card-date{font-size:11px;color:var(--muted)}
 .rr-status{font-size:10px;font-weight:700;padding:4px 10px;border-radius:100px;
-  letter-spacing:.06em;text-transform:uppercase;border:1px solid}
+  letter-spacing:.06em;text-transform:uppercase;border:1px solid;
+  display:inline-block;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:center;flex:0 1 auto}
 .rr-status.pending{background:var(--amber-light);color:var(--amber);border-color:var(--amber-border)}
 .rr-status.approved{background:var(--green-light);color:var(--green);border-color:var(--green-border)}
 .rr-status.rejected{background:var(--red-light);color:var(--red);border-color:var(--red-border)}
@@ -1320,6 +1322,12 @@ async function refreshRRShipmentUpdates(btn, requestId, direction) {
 const IC_CHECK_SM = `<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
 const IC_SWAP_ARROW = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>`;
 
+// rr.status was rendered raw (snake_case, no spaces to wrap on) — any
+// in-progress backend status (pickup_scheduled, received_at_warehouse, etc.)
+// pushed the badge, and the whole card, past the phone viewport width. Mirrors
+// the same fix in order.html's renderRR.
+const RR_STATUS_LABEL = {pending:'Pending',approved:'Approved',rejected:'Rejected',completed:'Completed',cancelled:'Cancelled',pickup_scheduled:'Pickup Scheduled',pickup:'Picked Up',picked_up:'Picked Up',in_transit:'In Transit',received:'Received',received_at_warehouse:'Received'};
+const RR_STATUS_CHIP = {pending:'pending',approved:'approved',rejected:'rejected',completed:'completed',cancelled:'rejected',pickup_scheduled:'approved',pickup:'approved',picked_up:'approved',in_transit:'approved',received:'approved',received_at_warehouse:'approved'};
 function renderRRCard(rr) {
   const date = new Date(rr.created_at).toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'});
   const isTerminalNeg = rr.status==='rejected' || rr.status==='cancelled';
@@ -1474,7 +1482,7 @@ function renderRRCard(rr) {
         <div class="rr-card-id">${esc(rr.request_id)} · ${rr.type === 'return' ? 'Return' : 'Exchange'}</div>
         <div class="rr-card-date">${date}</div>
       </div>
-      <div class="rr-status ${rr.status}">${rr.status}</div>
+      <div class="rr-status ${RR_STATUS_CHIP[rr.status]||'pending'}">${RR_STATUS_LABEL[rr.status]||rr.status}</div>
     </div>
     <div class="rr-progress">${progressSteps}</div>
     <div class="rr-timeline">
