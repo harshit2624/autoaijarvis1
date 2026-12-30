@@ -34,6 +34,7 @@ html,body{
   min-height:100%;background:var(--bg);color:var(--text);
   font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',system-ui,sans-serif;
   -webkit-font-smoothing:antialiased;overscroll-behavior:none;
+  overflow-x:hidden;width:100%;
 }
 
 /* ── LOOKUP ──────────────────────────────────────────────────── */
@@ -307,8 +308,8 @@ html,body{
 
 /* ── Scan log timeline ── */
 .scan-log{margin-top:10px;border-radius:12px;border:1px solid var(--border);background:var(--card);overflow:hidden}
-.scan-log-header{display:flex;align-items:center;justify-content:space-between;padding:13px 16px;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
-.scan-log-title{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--muted)}
+.scan-log-header{display:flex;align-items:center;justify-content:space-between;padding:13px 16px;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent;flex-wrap:wrap;gap:8px;row-gap:6px}
+.scan-log-title{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);min-width:0;overflow-wrap:anywhere}
 .scan-log-toggle{font-size:11px;color:var(--indigo,#6366f1);font-weight:600;display:flex;align-items:center;gap:4px}
 .scan-log-toggle svg{transition:transform .2s}
 .scan-log-toggle.open svg{transform:rotate(180deg)}

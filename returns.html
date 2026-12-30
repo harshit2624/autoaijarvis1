@@ -244,8 +244,8 @@ img,svg{max-width:100%}
 /* Real courier scan log — ported from order.html so return/exchange
    shipments get the same live tracking detail as forward orders. */
 .scan-log{margin:0 16px 14px;border-radius:12px;border:1px solid var(--border);background:var(--bg);overflow:hidden}
-.scan-log-header{display:flex;align-items:center;justify-content:space-between;padding:11px 14px;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
-.scan-log-title{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.scan-log-header{display:flex;align-items:center;justify-content:space-between;padding:11px 14px;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent;flex-wrap:wrap;gap:8px;row-gap:6px}
+.scan-log-title{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);min-width:0;overflow-wrap:anywhere}
 .scan-log-toggle{font-size:11px;color:var(--blue);font-weight:600;display:flex;align-items:center;gap:4px}
 .scan-log-toggle svg{transition:transform .2s}
 .scan-log-toggle.open svg{transform:rotate(180deg)}
