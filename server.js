@@ -34287,9 +34287,19 @@ app.post("/admin/return-requests/bulk-ship/coverage", requirePermission('returns
 // of this exact block.
 async function finalizeRRShipmentCreated({ rr, direction, result, partner, destination, actor, draftField }) {
   const field = direction === 'reverse' ? 'reverse_shipment' : 'forward_shipment';
+  // ShipMozo is an aggregator — its "courier" is whichever one it actually
+  // dispatched through underneath, and that courier's OWN tracking site
+  // frequently doesn't even recognize ShipMozo's AWB format (different
+  // numbering scheme). ShipMozo's own panel link always works for a
+  // ShipMozo-booked shipment, so save that explicitly instead of leaving it
+  // to the client-side courier-name guess (trackingUrlFromCourier in
+  // order.html/returns.html), which is still the right fallback for every
+  // other partner (Shiprocket/Delhivery) where the courier's own site is
+  // the correct, authoritative tracker.
+  const trackingUrl = partner === 'shipmozo' ? `https://panel.shipmozo.com/track-order?awb=${result.awb}` : undefined;
   await mdb.collection('return_requests').updateOne(
     { request_id: rr.request_id },
-    { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: actor, ...(destination ? { destination } : {}), created_at: new Date().toISOString(), ...(direction === 'forward' ? { stage: 'pickup' } : {}) }, updated_at: new Date().toISOString() }, $unset: { [draftField]: '' } }
+    { $set: { [field]: { awb: result.awb, courier: result.courier, partner, created_by: actor, ...(destination ? { destination } : {}), ...(trackingUrl ? { tracking_url: trackingUrl } : {}), created_at: new Date().toISOString(), ...(direction === 'forward' ? { stage: 'pickup' } : {}) }, updated_at: new Date().toISOString() }, $unset: { [draftField]: '' } }
   );
   // ShipSagar stays the PRIMARY/active tracker here too — ShipMozo's own
   // tracking is just logged alongside it in parallel (see
