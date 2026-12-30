@@ -4650,35 +4650,43 @@
       {label:'Lost (cancelled/not confirmed)', val:lostRev, color:'#f87171'},
     ];
 
-    const Row = ({label, val, max, color, note, flag, barSegs, children}) => {
+    const TINT = 'rgba(99,102,241,.08)';
+    const colLabel = {width:150,flexShrink:0,fontSize:13,fontWeight:600,color:'var(--text-muted)'};
+    const colNum = {width:150,flexShrink:0,textAlign:'right',fontWeight:700,fontVariantNumeric:'tabular-nums',fontSize:13,color:'var(--text)'};
+    const colDrop = {width:150,flexShrink:0,textAlign:'right',fontSize:11,color:'#dc2626',fontWeight:700,lineHeight:1.4};
+
+    const WRow = ({label, val, max, color, revTag, drop, barSegs, children}) => {
       const pct = max>0 ? Math.round(val/max*100) : 0;
       return (
-        <div style={{padding:'10px 0',borderBottom:'1px dashed var(--border)'}}>
-          <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',gap:8,flexWrap:'wrap'}}>
-            <span style={{fontSize:12,fontWeight:700,color:'var(--text)'}}>{label}</span>
-            <span style={{fontSize:13,fontWeight:800,color}}>{barSegs?`${pct}%`:`${pct}%`}</span>
-          </div>
+        <>
+        <div style={{display:'flex',alignItems:'center',gap:18,padding:'14px 0',borderBottom:'1px dashed var(--border)'}}>
+          <div style={colLabel}>{label}</div>
           {barSegs ? (
-            <div style={{height:8,borderRadius:5,overflow:'hidden',display:'flex',marginTop:6}}>
+            <div style={{flex:1,height:30,borderRadius:8,overflow:'hidden',display:'flex',minWidth:0}}>
               {barSegs.map((s,i)=>(<div key={i} style={{width:(transitTotal>0?(s.val/transitTotal*100):0)+'%',height:'100%',background:s.color}}/>))}
             </div>
           ) : (
-            <div className="prog" style={{marginTop:6}}><div className="prog-fill" style={{width:pct+'%',background:color}}/></div>
+            <div style={{flex:1,height:30,background:TINT,borderRadius:8,position:'relative',minWidth:0}}>
+              <div style={{height:'100%',width:pct+'%',borderRadius:8,background:color,display:'flex',alignItems:'center',justifyContent:'flex-end',paddingRight:10,color:'#fff',fontWeight:700,fontSize:12}}>{pct}%</div>
+            </div>
           )}
-          <div style={{display:'flex',alignItems:'center',flexWrap:'wrap',gap:7,marginTop:7,fontSize:11,color:'var(--text-muted)'}}>
-            <b style={{color:'var(--text)'}}>{val}</b>{note}
+          <div style={colNum}>
+            {val}<small style={{display:'block',color:'var(--text-muted)',fontWeight:500,fontSize:11}}>of {max}</small>
+            {revTag && <span style={{display:'inline-block',marginTop:5,padding:'3px 9px',borderRadius:999,fontSize:11,fontWeight:700,background:color+'22',color}}>{revTag}</span>}
           </div>
-          {flag && <div style={{marginTop:3,fontSize:11,fontWeight:700,color:'var(--warn,#f59e0b)'}}>{flag}</div>}
-          {children}
+          <div style={colDrop}>{drop}</div>
         </div>
+        {children}
+        </>
       );
     };
 
     return (
-      <div className="card" style={{marginTop:14,background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'16px 18px'}}>
+      <div className="card" style={{marginTop:14,background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'16px 18px',overflowX:'auto'}}>
         <div style={{fontSize:13,fontWeight:800,marginBottom:2}}>🌊 Fulfillment Waterfall</div>
         <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:14}}>One funnel, every stage, every rupee — same numbers as the cards above, read top to bottom.</div>
 
+        <div style={{minWidth:860}}>
         {/* Projected outcome of all orders' revenue */}
         <div style={{marginBottom:18,paddingBottom:16,borderBottom:'1px solid var(--border)'}}>
           <div style={{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:0.5,color:'var(--text-muted)',marginBottom:8}}>Projected outcome of all {fs.total} orders — revenue</div>
@@ -4688,7 +4696,7 @@
               return <div key={i} style={{width:pct+'%',background:s.color,display:'flex',alignItems:'center',justifyContent:'center',color:'#fff',fontSize:11,fontWeight:700}}>{pct>10?Math.round(pct)+'%':''}</div>;
             })}
           </div>
-          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(140px,1fr))',gap:10,marginTop:10}}>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:10,marginTop:10}}>
             {outcomeSegs.map((s,i)=>(
               <div key={i} style={{borderRadius:8,padding:'10px 12px',background:s.color+'15'}}>
                 <div style={{fontSize:10,fontWeight:700,textTransform:'uppercase',color:'var(--text-muted)'}}>{s.label}</div>
@@ -4700,41 +4708,36 @@
         </div>
 
         {/* Waterfall stages */}
-        <Row label="Total orders" val={fs.total} max={fs.total} color="#818cf8"
-          note={<>of {fs.total} · {chip(inr(totalOrderRev),'#818cf8')}</>} />
+        <WRow label="Total orders" val={fs.total} max={fs.total} color="#818cf8" revTag={inr(totalOrderRev)} />
 
-        <Row label="Confirmed" val={fs.active||0} max={fs.total} color="#6366f1"
-          note={<>of {fs.total} · {chip(inr(confirmedRev),'#6366f1')}</>}
-          flag={<span style={{cursor:'pointer',textDecoration:'underline dotted'}} onClick={()=>setShowNC(v=>!v)}>−{fs.notConfirmed||0} not confirmed {showNC?'▴':'▾'}</span>}>
+        <WRow label="Confirmed" val={fs.active||0} max={fs.total} color="#6366f1" revTag={inr(confirmedRev)}
+          drop={<span style={{cursor:'pointer',textDecoration:'underline dotted'}} onClick={()=>setShowNC(v=>!v)}>−{fs.notConfirmed||0} not confirmed {showNC?'▴':'▾'}</span>}>
           {showNC && (
-            <div style={{marginTop:8,padding:'10px 12px',background:'rgba(255,255,255,.03)',border:'1px solid var(--border)',borderRadius:8,display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(110px,1fr))',gap:8}}>
+            <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:8,margin:'10px 0 18px 168px',padding:'12px 14px',background:TINT,borderRadius:10}}>
               <div style={{gridColumn:'1/-1',paddingBottom:7,marginBottom:2,borderBottom:'1px solid var(--border)',fontSize:11,color:'var(--text-muted)'}}>
-                Revenue tied up in "not confirmed" bucket <b style={{color:'var(--text)'}}>{inr(fs.revNotConfirmed)}</b>
+                Revenue tied up in "not confirmed" bucket <b style={{color:'var(--text)',fontSize:14}}>{inr(fs.revNotConfirmed)}</b>
               </div>
-              <div><div style={{fontSize:13,fontWeight:700}}>{fs.cancelled||0}</div><div style={{fontSize:11,color:'var(--text-muted)'}}>Cancelled</div><div style={{fontSize:11,fontWeight:700,color:'#f87171',marginTop:2}}>{inr(fs.revCancelled)}</div></div>
-              <div><div style={{fontSize:13,fontWeight:700}}>{sm.misc||0}</div><div style={{fontSize:11,color:'var(--text-muted)'}}>Misc</div></div>
+              <div><b style={{display:'block',fontSize:13,color:'var(--text)'}}>{fs.cancelled||0}</b><span style={{fontSize:11,color:'var(--text-muted)'}}>Cancelled</span><span style={{display:'block',marginTop:2,color:'#dc2626',fontWeight:700,fontSize:11}}>{inr(fs.revCancelled)}</span></div>
+              <div><b style={{display:'block',fontSize:13,color:'var(--text)'}}>{sm.misc||0}</b><span style={{fontSize:11,color:'var(--text-muted)'}}>Misc</span></div>
             </div>
           )}
-        </Row>
+        </WRow>
 
-        <Row label="Dispatched" val={fs.dispatched||0} max={fs.active||0} color="#60a5fa"
-          note={<>of {fs.active||0} confirmed · {chip(inr(fs.revDispatched),'#60a5fa')}</>}
-          flag={<>−{fs.pending||0} still pending dispatch · {inr(fs.revPending)}</>} />
+        <WRow label="Dispatched" val={fs.dispatched||0} max={fs.active||0} color="#60a5fa" revTag={inr(fs.revDispatched)}
+          drop={<>−{fs.pending||0} pending dispatch<br/>{inr(fs.revPending)}</>} />
 
-        <Row label="In transit" val={transitTotal} max={fs.dispatched||0} color="#60a5fa" barSegs={transitSegs}
-          note={<>of {fs.dispatched||0} dispatched · {chip(inr(fs.revInTransit),'#60a5fa')}</>}
-          flag={<span style={{color:'var(--text-muted)',fontWeight:500}}>active · includes {sm.stuck||0} stuck</span>}>
-          <div style={{display:'flex',gap:12,flexWrap:'wrap',marginTop:7,fontSize:10.5,color:'var(--text-muted)'}}>
-            {transitSegs.map((s,i)=>(<span key={i}><span style={{display:'inline-block',width:7,height:7,borderRadius:'50%',background:s.color,marginRight:4,verticalAlign:'middle'}}/>{s.label} <b style={{color:'var(--text)'}}>{s.val}</b></span>))}
+        <WRow label="In transit" val={transitTotal} max={fs.dispatched||0} color="#60a5fa" revTag={inr(fs.revInTransit)} barSegs={transitSegs}
+          drop={<span style={{color:'var(--text-muted)',fontWeight:500}}>active · includes {sm.stuck||0} stuck</span>}>
+          <div style={{display:'flex',gap:14,flexWrap:'wrap',margin:'-2px 0 14px 168px',fontSize:11,color:'var(--text-muted)'}}>
+            {transitSegs.map((s,i)=>(<span key={i} style={{display:'inline-flex',alignItems:'center',gap:5}}><span style={{display:'inline-block',width:8,height:8,borderRadius:'50%',background:s.color}}/>{s.label} <b style={{color:'var(--text)'}}>{s.val}</b></span>))}
           </div>
-        </Row>
+        </WRow>
 
-        <Row label="Delivered" val={fs.delivered||0} max={fs.dispatched||0} color="#10b981"
-          note={<>of {fs.dispatched||0} dispatched · <b style={{color:'var(--text)'}}>{delivOfAllPct}%</b> of all {fs.total} · {chip(inr(fs.revDelivered),'#10b981')}</>} />
+        <WRow label="Delivered" val={fs.delivered||0} max={fs.dispatched||0} color="#10b981" revTag={inr(fs.revDelivered)}
+          drop={<span style={{color:'var(--text-muted)'}}>{delivPct}% of dispatched<br/>{delivOfAllPct}% of all {fs.total}</span>} />
 
-        <Row label="RTO" val={fs.rto||0} max={fs.dispatched||0} color="#f87171"
-          note={<>of {fs.dispatched||0} dispatched · <b style={{color:'var(--text)'}}>{rtoOfAllPct}%</b> of all {fs.total} · {chip(inr(fs.revRto),'#f87171')}</>}
-          flag={rtoOfDispPct>=15?`${rtoOfDispPct}% — above 15% target`:null} />
+        <WRow label="RTO" val={fs.rto||0} max={fs.dispatched||0} color="#f87171" revTag={inr(fs.revRto)}
+          drop={<span style={{color:'#dc2626'}}>{rtoOfDispPct}%{rtoOfDispPct>=15?' — above 15% target':''}<br/>{rtoOfAllPct}% of all {fs.total}</span>} />
 
         {/* Overall revenue breakdown bar — where every rupee of order value stands today */}
         <div style={{marginTop:16,paddingTop:16,borderTop:'1px solid var(--border)'}}>
@@ -4769,6 +4772,7 @@
               <span style={{fontSize:10,opacity:.9}}>{fs.dispatched>0?Math.round(finalRTO/fs.dispatched*100):0}% · {finalRTO} RTO</span>
             </div>
           </div>
+        </div>
         </div>
       </div>
     );
