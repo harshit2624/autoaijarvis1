@@ -28155,10 +28155,28 @@ async function pinWinterProductsToTopOf(targetHandle) {
   )).collectionByHandle;
   if (!source) { console.log(`📌 Winter pin: source collection "${WINTER_PIN_SOURCE_HANDLE}" not found, skipping`); return; }
 
-  const target = (await shopifyGraphQL(
-    `query($h: String!) { collectionByHandle(handle: $h) { id products(first: 250) { edges { node { id } } } } }`,
-    { h: targetHandle }
-  )).collectionByHandle;
+  // "All" alone runs well past 1,700 products — a single first:250 page (no
+  // pagination) only ever covered the first 250, so any Winters product
+  // sitting past that point in "All"'s own manual order silently fell out of
+  // targetIds and stopped being pinned at all. Worse, that's self-reinforcing:
+  // once a product drifted below #250 for any reason, it could never be
+  // re-recognized as "already in target" again, so the whole pin quietly
+  // stopped doing anything for most of Winters' lineup — confirmed live,
+  // "All"'s actual top order didn't match Winters' order at all. Paginate the
+  // full collection instead of trusting one page.
+  let target = null;
+  const targetProductIds = [];
+  let targetCursor = null;
+  do {
+    const page = (await shopifyGraphQL(
+      `query($h: String!, $after: String) { collectionByHandle(handle: $h) { id products(first: 250, after: $after) { edges { node { id } } pageInfo { hasNextPage endCursor } } } }`,
+      { h: targetHandle, after: targetCursor }
+    )).collectionByHandle;
+    if (!page) { target = null; break; }
+    target = page;
+    targetProductIds.push(...page.products.edges.map(e => e.node.id));
+    targetCursor = page.products.pageInfo.hasNextPage ? page.products.pageInfo.endCursor : null;
+  } while (targetCursor);
   if (!target) { console.log(`📌 Winter pin: target collection "${targetHandle}" not found, skipping`); return; }
 
   const winterIds = source.products.edges.map(e => e.node.id);
@@ -28167,7 +28185,7 @@ async function pinWinterProductsToTopOf(targetHandle) {
   // Only pin products that already exist in the target — Sale in particular
   // is a subset of Winters 003, so pinning an id Sale doesn't have would
   // either error or silently add it there, neither of which we want.
-  const targetIds = new Set(target.products.edges.map(e => e.node.id));
+  const targetIds = new Set(targetProductIds);
   const pinIds = winterIds.filter(id => targetIds.has(id));
   if (!pinIds.length) { console.log(`📌 Winter pin: no overlap between "${WINTER_PIN_SOURCE_HANDLE}" and "${targetHandle}", skipping`); return; }
 
