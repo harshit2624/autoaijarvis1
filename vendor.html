@@ -5203,6 +5203,20 @@
       }
       return { leg: 'reverse', stage: rq.status };
     }
+    // Mirrors admin.html's identical helper — only exchanges can ever have
+    // two legs, so returns are left untouched (no ambiguity to clarify).
+    function rrLegTag(rq) {
+      if (rq.type !== 'exchange') return null;
+      const al = rrActiveLeg(rq);
+      const isFwd = al.leg === 'forward';
+      const label = isFwd ? (ORDER_STAGE_LABEL[al.stage] || al.stage) : (al.stage || '').replace(/_/g, ' ');
+      const color = isFwd ? (ORDER_STAGE_COLOR[al.stage] || 'var(--text-muted)') : (STATUS_COLOR[al.stage] || 'var(--text-muted)');
+      return (
+        <span className="badge-pill sm" title={isFwd ? "Forward (replacement) shipment leg" : "Reverse (pickup) shipment leg"} style={pillStyle(color)}>
+          {isFwd ? '🔁 Forward' : '↩ Reverse'}: {label}
+        </span>
+      );
+    }
     const RR_PILLS = [
       { key:'all',              label:'All',               icon:'📋', pred: () => true },
       { key:'pending',          label:'New',                icon:'🆕', pred: rq => rq.status==='pending' },
@@ -5313,9 +5327,7 @@
                             <td>
                               <div style={{display:'flex',flexDirection:'column',gap:3,alignItems:'flex-start'}}>
                                 <span className="badge-pill sm" style={pillStyle(STATUS_COLOR[rq.status]||'var(--text-muted)')}>{rq.status.replace(/_/g,' ')}</span>
-                                {(() => { const al = rrActiveLeg(rq); return al.leg==='forward' && (
-                                  <span className="badge-pill sm" title="This request's forward (replacement) shipment is the one currently moving" style={pillStyle(ORDER_STAGE_COLOR[al.stage]||'var(--text-muted)')}>🔁 Forward: {ORDER_STAGE_LABEL[al.stage]||al.stage}</span>
-                                ); })()}
+                                {rrLegTag(rq)}
                                 {rrIsPickupOverdue(rq) && <span style={{fontSize:9.5,color:'var(--red)',fontWeight:700}}>⏰ pickup overdue</span>}
                                 {rq.type==='exchange' && rq.status==='received' && <span style={{fontSize:9.5,color:'var(--green)',fontWeight:700}}>🚚 ship now</span>}
                                 {overdueReview && <span style={{fontSize:9.5,color:'var(--red)',fontWeight:700}}>⚠ review overdue</span>}
@@ -5342,9 +5354,7 @@
                     </div>
                     <div style={{display:'flex',flexDirection:'column',gap:3,alignItems:'flex-end'}}>
                       <span className="badge-pill" style={pillStyle(STATUS_COLOR[rq.status]||'var(--text-muted)')}>{rq.status.replace(/_/g,' ')}</span>
-                      {(() => { const al = rrActiveLeg(rq); return al.leg==='forward' && (
-                        <span className="badge-pill sm" title="This request's forward (replacement) shipment is the one currently moving" style={pillStyle(ORDER_STAGE_COLOR[al.stage]||'var(--text-muted)')}>🔁 Forward: {ORDER_STAGE_LABEL[al.stage]||al.stage}</span>
-                      ); })()}
+                      {rrLegTag(rq)}
                     </div>
                   </div>
                   <div className="rr-ticket-meta">
