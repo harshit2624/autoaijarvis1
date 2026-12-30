@@ -18986,6 +18986,61 @@ async function vendorShopifyRESTPaginated(conn, path, arrayKey) {
   return all;
 }
 
+// Single source of truth for "make CROSCROW's variant match the vendor's
+// current stock state" — used by the products-update webhook, the
+// inventory-update webhook, AND the 15-min resync cron, so there is exactly
+// one place that decides what tracked/policy/quantity should be instead of
+// three separately-maintained copies of the same logic (which is how the
+// "tracked" field alone ended up never being checked by any of them — see
+// the Bloom Sweatpant incident, 2026-12-30). Unconditionally stamps every
+// call: no "did this field actually change" branching, since that's exactly
+// the kind of per-field bookkeeping that let this drift happen unnoticed in
+// the first place. Shopify no-ops a PUT that doesn't change anything, so
+// the extra calls cost nothing but an API request.
+// vendorTracked/vendorRawQty must be the vendor's LIVE current values (not
+// cached) — caller's responsibility to fetch those first.
+async function syncVendorStockToCC(mapping, vendorTracked, vendorRawQty) {
+  const ccToken = await getAccessToken();
+  const ccVarData = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/variants/${mapping.croscrow_variant_id}.json?fields=inventory_item_id`, { headers: { 'X-Shopify-Access-Token': ccToken } }).then(r => r.json());
+  const ccInvItemId = ccVarData.variant?.inventory_item_id;
+  if (!ccInvItemId) return { ok: false, reason: 'no_cc_inventory_item' };
+
+  // inventory_management on the variant PUT silently no-ops on this API
+  // version (confirmed live) — tracked on/off can only actually be changed
+  // through PUT /inventory_items/{id}.json.
+  await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/inventory_items/${ccInvItemId}.json`, {
+    method: 'PUT',
+    headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ inventory_item: { id: ccInvItemId, tracked: vendorTracked } }),
+  }).catch(() => {});
+
+  await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/variants/${mapping.croscrow_variant_id}.json`, {
+    method: 'PUT',
+    headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ variant: { id: mapping.croscrow_variant_id, inventory_policy: vendorTracked ? 'deny' : 'continue' } }),
+  }).catch(() => {});
+
+  let liveQty = null;
+  if (vendorTracked) {
+    liveQty = Math.max(0, parseInt(vendorRawQty ?? 0));
+    const locData = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/locations.json`, { headers: { 'X-Shopify-Access-Token': ccToken } }).then(r => r.json());
+    const ccLocationId = locData.locations?.[0]?.id;
+    if (ccLocationId) {
+      await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/inventory_levels/set.json`, {
+        method: 'POST',
+        headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ location_id: ccLocationId, inventory_item_id: ccInvItemId, available: liveQty }),
+      }).catch(() => {});
+    }
+  }
+
+  await mdb.collection('vendor_product_mappings').updateOne(
+    { _id: mapping._id },
+    { $set: { vendor_tracks_inventory: vendorTracked, _last_known_qty: vendorTracked ? parseInt(vendorRawQty ?? 0) : null, last_synced_at: Date.now() } }
+  );
+  return { ok: true, liveQty };
+}
+
 // Privacy policy page (required by Shopify)
 app.get('/privacy', (req, res) => {
   res.send(`<!DOCTYPE html><html><head><title>MARKETPLACE SYNC by Antortiq — Privacy Policy</title>
@@ -19738,8 +19793,6 @@ app.post('/vendor/shopify/webhook/products-update', async (req, res) => {
     logVendorSync(conn.vendor_name, shop, 'products-update', 'received', { product_id: product.id, title: product.title });
 
     const ccToken = await getAccessToken();
-    const locData = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/locations.json`, { headers: { 'X-Shopify-Access-Token': ccToken } }).then(r=>r.json());
-    const ccLocationId = locData.locations?.[0]?.id;
 
     // Collected across all variants in this webhook payload so only ONE
     // WA alert goes out per product update, not one per S/M/L/XL variant.
@@ -19809,53 +19862,15 @@ app.post('/vendor/shopify/webhook/products-update', async (req, res) => {
       }
 
       // Sync inventory (skip if sync_inventory disabled on this mapping).
-      // When the vendor has inventory tracking OFF for this variant, Shopify
-      // treats it as always purchasable regardless of whatever stale/zero
-      // quantity number sits on the untracked item — copying that number
-      // over literally would wrongly show it out of stock on our side even
-      // though the vendor's own page shows it available. Mirror that by
-      // switching our variant to "sell when out of stock" instead of
-      // pushing the quantity; switch back to enforcing stock (and push the
-      // real quantity) the moment the vendor turns tracking back on.
-      // Declared here (not inside the branch below) so it's always in scope
-      // for the log line at the end of this loop iteration — it used to be
-      // declared only inside the `else` (vendor-tracks) branch, so every
-      // single webhook call that hit an untracked variant threw
-      // "ReferenceError: qty is not defined" on that log line and aborted
-      // the rest of the loop, leaving every variant AFTER the untracked one
-      // in that payload stuck on stale data. Confirmed via vendor_sync_log:
-      // 20+ of these crashes in a few hours, same signature every time.
+      // Single shared function (syncVendorStockToCC) stamps tracked state +
+      // policy + quantity unconditionally every time — see its own comment
+      // for why this replaced three separately-maintained copies of this
+      // logic (the Bloom Sweatpant incident, 2026-12-30).
       let qty = null;
       if (mapping.sync_inventory) {
         const vendorTracksNow = vVariant.inventory_management === 'shopify';
-        if (!vendorTracksNow) {
-          await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/variants/${mapping.croscrow_variant_id}.json`, {
-            method: 'PUT',
-            headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ variant: { id: mapping.croscrow_variant_id, inventory_policy: 'continue' } }),
-          });
-        } else {
-          qty = parseInt(vVariant.inventory_quantity ?? 0);
-          const ccVarData = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/variants/${mapping.croscrow_variant_id}.json?fields=inventory_item_id,inventory_policy`, { headers: { 'X-Shopify-Access-Token': ccToken } }).then(r=>r.json());
-          const ccInvItemId = ccVarData.variant?.inventory_item_id;
-          if (ccVarData.variant?.inventory_policy !== 'deny') {
-            await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/variants/${mapping.croscrow_variant_id}.json`, {
-              method: 'PUT',
-              headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ variant: { id: mapping.croscrow_variant_id, inventory_policy: 'deny' } }),
-            });
-          }
-          if (ccInvItemId && ccLocationId) {
-            await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/inventory_levels/set.json`, {
-              method: 'POST',
-              headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ location_id: ccLocationId, inventory_item_id: ccInvItemId, available: qty }),
-            });
-          }
-        }
-        if (vendorTracksNow !== mapping.vendor_tracks_inventory) {
-          await mdb.collection('vendor_product_mappings').updateOne({ _id: mapping._id }, { $set: { vendor_tracks_inventory: vendorTracksNow } });
-        }
+        const result = await syncVendorStockToCC(mapping, vendorTracksNow, vVariant.inventory_quantity);
+        qty = result.liveQty;
       }
 
       // Backfill vendor_inventory_item_id
@@ -19969,23 +19984,16 @@ app.post('/vendor/shopify/webhook/inventory-update', async (req, res) => {
     }
 
     if (mapping?.croscrow_variant_id) {
-      const token = await getAccessToken();
-      const locData = await shopifyREST('/locations.json');
-      const locationId = locData.locations?.[0]?.id;
-      const invItem = await shopifyREST(`/variants/${mapping.croscrow_variant_id}.json?fields=inventory_item_id`);
-      const ccInvItemId = invItem?.variant?.inventory_item_id;
-      if (locationId && ccInvItemId) {
-        await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/inventory_levels/set.json`, {
-          method: 'POST',
-          headers: { 'X-Shopify-Access-Token': token, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ location_id: locationId, inventory_item_id: ccInvItemId, available }),
-        });
+      // This webhook topic only fires for tracked vendor inventory items —
+      // if we got here, the vendor is tracking. Shared function (also used
+      // by the products-update webhook and the resync cron) stamps
+      // tracked/policy/quantity unconditionally — see its own comment.
+      const result = await syncVendorStockToCC(mapping, true, available);
+      if (result.ok) {
         console.log(`✅ Auto-synced: ${conn.vendor_name} → CC variant ${mapping.croscrow_variant_id} qty=${available}`);
         logVendorSync(conn.vendor_name, shop, 'inventory-update', 'synced', { croscrow_variant_id: mapping.croscrow_variant_id, qty: available });
-        await mdb.collection('vendor_product_mappings').updateOne(
-          { _id: mapping._id },
-          { $set: { last_synced_at: Date.now() } }
-        );
+      } else {
+        logVendorSync(conn.vendor_name, shop, 'inventory-update', 'sync_failed', { croscrow_variant_id: mapping.croscrow_variant_id, reason: result.reason });
       }
     } else {
       console.log(`⚠ No mapping found for ${conn.vendor_name} inventory_item ${inventory_item_id}`);
@@ -27243,11 +27251,11 @@ async function vendorInventoryResyncCron() {
       // corruption it didn't itself cause. Checking the real current policy
       // closes that loophole regardless of how it got wrong.
       const ccGids = mappings.map(m => `gid://shopify/ProductVariant/${m.croscrow_variant_id}`);
-      const ccPolicyMap = {}; // croscrow_variant_id -> current policy on CC store
+      const ccStateMap = {}; // croscrow_variant_id -> { policy, tracked } currently on CC store
       for (let j = 0; j < ccGids.length; j += 200) {
         try {
           const ccBatch = ccGids.slice(j, j + 200);
-          const ccQuery = `{ nodes(ids: ${JSON.stringify(ccBatch)}) { ... on ProductVariant { id inventoryPolicy } } }`;
+          const ccQuery = `{ nodes(ids: ${JSON.stringify(ccBatch)}) { ... on ProductVariant { id inventoryPolicy inventoryItem { tracked } } } }`;
           const ccRes = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/graphql.json`, {
             method: 'POST',
             headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
@@ -27256,9 +27264,9 @@ async function vendorInventoryResyncCron() {
           const ccData = await ccRes.json();
           for (const node of (ccData.data?.nodes || [])) {
             if (!node) continue;
-            ccPolicyMap[gidToNumeric(node.id)] = (node.inventoryPolicy || '').toLowerCase();
+            ccStateMap[gidToNumeric(node.id)] = { policy: (node.inventoryPolicy || '').toLowerCase(), tracked: !!node.inventoryItem?.tracked };
           }
-        } catch (e) { runLog.errors.push({ vendor: vkey, error: 'CC policy pre-check failed: ' + e.message }); }
+        } catch (e) { runLog.errors.push({ vendor: vkey, error: 'CC state pre-check failed: ' + e.message }); }
       }
       for (let i = 0; i < gids.length; i += 200) {
         const batch = gids.slice(i, i + 200);
@@ -27296,30 +27304,15 @@ async function vendorInventoryResyncCron() {
           const storedTracked = !!m.vendor_tracks_inventory;
           const qtyDrifted = liveTracked && (m._last_known_qty !== rawQty);
           const targetPolicy = liveTracked ? 'deny' : 'continue';
-          const ccPolicyWrong = ccPolicyMap[m.croscrow_variant_id] !== undefined && ccPolicyMap[m.croscrow_variant_id] !== targetPolicy;
-          if (liveTracked === storedTracked && !qtyDrifted && !ccPolicyWrong) continue;
+          const ccState = ccStateMap[m.croscrow_variant_id];
+          const ccWrong = ccState && (ccState.policy !== targetPolicy || ccState.tracked !== liveTracked);
+          if (liveTracked === storedTracked && !qtyDrifted && !ccWrong) continue;
 
           try {
-            await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/variants/${m.croscrow_variant_id}.json`, {
-              method: 'PUT',
-              headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ variant: { id: m.croscrow_variant_id, inventory_policy: targetPolicy } }),
-            });
-            if (liveTracked) {
-              const ccVarData = await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/variants/${m.croscrow_variant_id}.json?fields=inventory_item_id`, { headers: { 'X-Shopify-Access-Token': ccToken } }).then(r => r.json());
-              const invItemId = ccVarData.variant?.inventory_item_id;
-              if (invItemId) {
-                await fetch(`https://${SHOP}.myshopify.com/admin/api/2025-01/inventory_levels/set.json`, {
-                  method: 'POST',
-                  headers: { 'X-Shopify-Access-Token': ccToken, 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ location_id: ccLocationId, inventory_item_id: invItemId, available: liveQty }),
-                });
-              }
-            }
-            await mdb.collection('vendor_product_mappings').updateOne(
-              { _id: m._id },
-              { $set: { vendor_tracks_inventory: liveTracked, _last_known_qty: liveTracked ? rawQty : null, last_synced_at: Date.now() } }
-            );
+            // Shared function (also used by both vendor webhooks) stamps
+            // tracked/policy/quantity unconditionally — see its own comment.
+            const result = await syncVendorStockToCC(m, liveTracked, rawQty);
+            if (!result.ok) throw new Error(result.reason || 'sync failed');
             runLog.corrected++;
             if (liveTracked && liveQty <= 0) {
               runLog.oos_caught++;
