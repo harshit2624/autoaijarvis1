@@ -5175,19 +5175,25 @@
     // owes a refund (admin's job) and an exchange owes a replacement
     // shipment (this is where the vendor acts — see Ship Replacement).
     //
-    // Return/Exchange Pending vs. In Progress: "Dispatched" in a courier
-    // scan means a pickup executive was assigned, not that it's been
-    // collected yet (same "manifested = pickup pending" rule as the
-    // forward-shipment side) — approved/pickup_scheduled/pickup is still
-    // "waiting on the courier"; picked_up/in_transit is "actually moving".
-    const PICKUP_PENDING_STATUSES = ['approved','pickup_scheduled','pickup'];
+    // Return/Exchange Pending vs. Awaiting Pickup vs. In Progress: "approved"
+    // means admin signed off but no courier has been booked yet (still needs
+    // scheduling); pickup_scheduled/pickup means a pickup executive was
+    // assigned/dispatched but hasn't collected it yet (same "manifested =
+    // pickup pending" rule as the forward-shipment side) — that's its own
+    // bucket, not lumped into "pending"; picked_up/in_transit is "actually
+    // moving". Split out to match admin.html's RR_PILLS exactly (previously
+    // pickup_scheduled/pickup stayed stuck under Return/Exchange Pending
+    // here with no Awaiting Pickup pill at all on this page).
+    const NEEDS_SCHEDULING_STATUSES = ['approved'];
+    const AWAITING_PICKUP_STATUSES = ['pickup_scheduled','pickup'];
     const MOVING_STATUSES = ['picked_up','in_transit'];
     const RR_PILLS = [
       { key:'all',              label:'All',               icon:'📋', pred: () => true },
       { key:'pending',          label:'New',                icon:'🆕', pred: rq => rq.status==='pending' },
-      { key:'return_pending',   label:'Return Pending',     icon:'↩',  pred: rq => rq.type==='return'   && PICKUP_PENDING_STATUSES.includes(rq.status) && !rq.courier_unserviceable },
-      { key:'exchange_pending', label:'Exchange Pending',   icon:'⇄',  pred: rq => rq.type==='exchange' && PICKUP_PENDING_STATUSES.includes(rq.status) && !rq.courier_unserviceable },
+      { key:'return_pending',   label:'Return Pending',     icon:'↩',  pred: rq => rq.type==='return'   && NEEDS_SCHEDULING_STATUSES.includes(rq.status) && !rq.courier_unserviceable },
+      { key:'exchange_pending', label:'Exchange Pending',   icon:'⇄',  pred: rq => rq.type==='exchange' && NEEDS_SCHEDULING_STATUSES.includes(rq.status) && !rq.courier_unserviceable },
       { key:'self_ship',        label:'Self-Ship',          icon:'📪', pred: rq => !!rq.courier_unserviceable && !['completed','rejected','cancelled'].includes(rq.status) },
+      { key:'awaiting_pickup',  label:'Awaiting Pickup',    icon:'⏳', pred: rq => AWAITING_PICKUP_STATUSES.includes(rq.status) },
       { key:'ship_pending',     label:'Ship Replacement',   icon:'🔁', pred: rq => rq.type==='exchange' && !rq.forward_shipment && (rq.received_at_cc||rq.received_at_vendor||rq.reverse_delivered_at) && !['completed','rejected','cancelled'].includes(rq.status) },
       { key:'in_progress',      label:'In Progress',        icon:'🚚', pred: rq => MOVING_STATUSES.includes(rq.status) },
       { key:'qc_pending',       label:'QC Pending',         icon:'🔍', pred: rq => ['received','received_at_warehouse'].includes(rq.status) && !rq.received_at_cc && !rq.received_at_vendor },
