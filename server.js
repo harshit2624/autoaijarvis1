@@ -3062,15 +3062,46 @@ async function sendCustomerEditNotice(rawPhone, customerName, kind, ctx) {
 // for "did the customer actually hear their order was cancelled" instead
 // of each call site inventing its own (or, as found, not sending anything
 // at all).
-async function notifyCustomerOrderCancelled(rawPhone, orderName) {
+async function notifyCustomerOrderCancelled(rawPhone, orderName, reasonCode) {
+  const phone10 = (rawPhone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
+  if (phone10.length !== 10) return { sent: false, reason: 'invalid_phone' };
+  // oos/vendor_delay cancellations get their own wording (makes clear it
+  // wasn't the customer's fault, mentions the refund timeline) — every
+  // other reason (customer request, duplicate, fraud, courier coverage,
+  // pricing error, other) keeps the plain generic notice.
+  const isStockIssue = reasonCode === 'oos' || reasonCode === 'vendor_delay';
+  let result;
+  if (await waCustomerHasOpenSession(phone10)) {
+    const text = isStockIssue
+      ? `Your order ${orderName} has been cancelled as the item became unavailable (stock/size issue) on our end — this wasn't anything you did. If you've already paid, your refund has been initiated and will reflect in 3-5 business days.`
+      : `Your order ${orderName} has been successfully cancelled. Sorry for the inconvenience caused! 🙏`;
+    result = await waCloudSendSession(`91${phone10}@s.whatsapp.net`, { text });
+  }
+  if (!result?.sent) {
+    const templateName = isStockIssue ? WA_TPL.ORDER_CANCELLED_OOS : WA_TPL.ORDER_CANCELLED_NOTICE;
+    result = await sendWACloudTemplate({ phone10, templateName, bodyParams: [orderName] });
+  }
+  return result;
+}
+
+// Single-item/vendor-portion cancellation notice (rest of the order still
+// ships). oos/vendor_delay reason codes get the dedicated ITEM_CANCELLED_OOS
+// wording naming the item + refund timeline; every other reason keeps the
+// existing composeEditNotice('remove_partial')/CUSTOMER_ITEM_REMOVED flow.
+async function notifyCustomerItemCancelled(rawPhone, customerName, orderName, itemLabel, reasonCode) {
+  const isStockIssue = reasonCode === 'oos' || reasonCode === 'vendor_delay';
+  if (!isStockIssue) {
+    return sendCustomerEditNotice(rawPhone, customerName, 'remove_partial', { orderName, itemLabel });
+  }
   const phone10 = (rawPhone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
   if (phone10.length !== 10) return { sent: false, reason: 'invalid_phone' };
   let result;
   if (await waCustomerHasOpenSession(phone10)) {
-    result = await waCloudSendSession(`91${phone10}@s.whatsapp.net`, { text: `Your order ${orderName} has been successfully cancelled. Sorry for the inconvenience caused! 🙏` });
+    const text = `One item from order ${orderName} has been cancelled as it became unavailable (stock/size issue) on our end — this wasn't anything you did.\n\nITEM: ${itemLabel}\n\nThe rest of your order is unaffected and will ship as usual. If you've already paid for this item, your refund has been initiated and will reflect in 3-5 business days.`;
+    result = await waCloudSendSession(`91${phone10}@s.whatsapp.net`, { text });
   }
   if (!result?.sent) {
-    result = await sendWACloudTemplate({ phone10, templateName: WA_TPL.ORDER_CANCELLED_NOTICE, bodyParams: [orderName] });
+    result = await sendWACloudTemplate({ phone10, templateName: WA_TPL.ITEM_CANCELLED_OOS, bodyParams: [orderName, itemLabel] });
   }
   return result;
 }
@@ -11424,7 +11455,7 @@ app.put("/admin/orders/:id/stage", requirePermission('orders'), async (req, res)
   // when appropriate.
   if (stage === 'cancelled' && notify_customer !== false) {
     mdb.collection('order_meta').findOne({ shopify_id: String(id) }, { projection: { order_name: 1, customer_phone: 1 } })
-      .then(meta => meta?.customer_phone && notifyCustomerOrderCancelled(meta.customer_phone, meta.order_name || `#${id}`))
+      .then(meta => meta?.customer_phone && notifyCustomerOrderCancelled(meta.customer_phone, meta.order_name || `#${id}`, reason_code))
       .catch(e => console.error('order cancel customer notice error:', e.message));
   }
   res.json({ success: true, stage });
@@ -11519,7 +11550,7 @@ app.post("/admin/orders/bulk-update", requirePermission('orders'), async (req, r
           // true) so admin can bulk-cancel silently when appropriate.
           if (stage === 'cancelled' && notify_customer !== false) {
             mdb.collection('order_meta').findOne({ shopify_id: String(id) }, { projection: { customer_phone: 1 } })
-              .then(meta => meta?.customer_phone && notifyCustomerOrderCancelled(meta.customer_phone, orderName || `#${id}`))
+              .then(meta => meta?.customer_phone && notifyCustomerOrderCancelled(meta.customer_phone, orderName || `#${id}`, reason_code))
               .catch(e => console.error('bulk cancel customer notice error:', e.message));
           }
         } catch(e) { /* non-fatal */ }
@@ -11857,7 +11888,7 @@ app.put("/admin/orders/:id/vendor-stage", requirePermission('orders'), async (re
             itemsLabel = vendorItems.map(li => `${li.title}${li.variant_title && li.variant_title !== 'Default Title' ? ` (${li.variant_title})` : ''} x ${li.quantity}`).join(', ');
           }
         } catch {}
-        await sendCustomerEditNotice(meta.customer_phone, meta.customer_name || 'there', 'remove_partial', { orderName: meta.order_name || `#${id}`, itemLabel: itemsLabel });
+        await notifyCustomerItemCancelled(meta.customer_phone, meta.customer_name || 'there', meta.order_name || `#${id}`, itemsLabel, reason_code);
       } catch (e) { console.error('vendor-stage cancel customer notice error:', e.message); }
     })();
   }
@@ -12065,7 +12096,7 @@ app.post("/admin/tracking/manual-review/bulk", requirePermission('orders'), asyn
                 const vendorItems = (order?.line_items || []).filter(li => li.vendor === vendor_name);
                 if (vendorItems.length) itemsLabel = vendorItems.map(li => `${li.title}${li.variant_title && li.variant_title !== 'Default Title' ? ` (${li.variant_title})` : ''} x ${li.quantity}`).join(', ');
               } catch {}
-              await sendCustomerEditNotice(meta.customer_phone, meta.customer_name || 'there', 'remove_partial', { orderName: meta.order_name || `#${shopify_id}`, itemLabel: itemsLabel });
+              await notifyCustomerItemCancelled(meta.customer_phone, meta.customer_name || 'there', meta.order_name || `#${shopify_id}`, itemsLabel, reason_code);
             } catch (e) { console.error('manual-review bulk cancel customer notice error:', e.message); }
           })();
         }
@@ -39659,12 +39690,20 @@ const WA_TPL = {
   // per standing process. 6 body params: first name, order name, reason
   // label, eta_date, delivery_start, delivery_end.
   ORDER_DELAY_UPDATE: 'order_delay_update_v1',
-  // NOT YET submitted to Meta — awaiting free-form WA preview + admin
-  // go-ahead. Fallback for /admin/delays/cancel-order when the customer's
-  // 24h session is closed — previously that path had no fallback at all,
-  // so a cancellation outside the window never reached the customer.
+  // Generic whole-order cancellation fallback (customer_request, duplicate,
+  // fraud, courier coverage, pricing error, other). NOT YET submitted to
+  // Meta — still needs its own preview + go-ahead (separate from the two
+  // oos-specific templates approved 2026-12-30).
   // 1 body param: order name.
   ORDER_CANCELLED_NOTICE: 'order_cancelled_notice_v1',
+  // Whole-order cancellation fallback specifically for oos/vendor_delay
+  // reason codes — names the stock/size issue and the refund timeline.
+  // Submitted to Meta 2026-12-30, PENDING review. 1 body param: order name.
+  ORDER_CANCELLED_OOS: 'order_cancelled_oos_v1',
+  // Single-item/vendor-portion cancellation in a multi-item/vendor order,
+  // oos/vendor_delay reason codes only. Submitted to Meta 2026-12-30,
+  // PENDING review. 2 body params: order name, item label.
+  ITEM_CANCELLED_OOS: 'item_cancelled_oos_v1',
 };
 
 // Readable preview for customer-facing template sends, mirrored into the
